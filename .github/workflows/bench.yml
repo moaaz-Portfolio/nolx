@@ -1,0 +1,66 @@
+name: bench
+
+# المقياس الثابت (tests/bench) محتاج قرار رد حقيقي مسجّل من الموديل، عشان
+# يقيس المنتج مش الموديل الوهمي. التسجيل بيتعمل هنا مرة واحدة بمفتاح الـCI،
+# وبعدها المقياس بيشتغل على التسجيل من غير أي مفتاح.
+#
+# تشغيل يدوي: Actions → bench → Run workflow (record = true).
+on:
+  workflow_dispatch:
+    inputs:
+      record:
+        description: 'سجّل قرارات reply-mode من الموديل الحقيقي وارفعها كـartifact'
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - 'tests/bench/**'
+      - 'tests/fixtures/bench/**'
+
+jobs:
+  record-decisions:
+    if: github.event_name == 'workflow_dispatch' && inputs.record
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: install deps
+        run: npm install --no-audit --no-fund --omit=optional
+      - name: record reply-mode decisions
+        env:
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          MODEL_NAME: ${{ vars.BENCH_MODEL_NAME || 'gemini-3.5-flash-lite' }}
+          MODEL_BASE_URL: ${{ vars.BENCH_MODEL_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
+          BENCH_RECORD: '1'
+        run: node tests/bench/record-decisions.js
+      - name: show what is unscored
+        run: node tests/bench/run.js || true
+      - name: upload the recording
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-decisions
+          path: tests/bench/decisions.json
+          if-no-files-found: error
+      # التسجيل بيتحط في الريبو بمراجعة بشرية، مش commit تلقائي: القرارات
+      # اللي المقياس بيقيس عليها لازم تبقى مرئية في الفرق.
+
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: install deps
+        run: npm install --no-audit --no-fund --omit=optional
+      - name: score
+        run: node tests/bench/run.js --out bench.json
+      - name: upload the score
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-score
+          path: bench.json

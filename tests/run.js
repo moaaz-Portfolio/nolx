@@ -238,7 +238,7 @@ async function main() {
       'browser_select', 'browser_snapshot', 'browser_tabs', 'browser_type', 'browser_upload',
       'browser_wait_for', 'list_files', 'view_image', 'read_document', 'plan', 'read_file', 'read_url', 'recall', 'remember',
       'run_command', 'run_python', 'schedule_task', 'site_login', 'web_search', 'write_file',
-      'note_loop', 'close_loop', 'note_resume', 'start_job', 'job_status', 'sysinfo'];
+      'note_loop', 'close_loop', 'note_resume', 'start_job', 'job_status', 'sysinfo', 'whatsapp_group'];
     for (const name of expected) assert.ok(tools.has(name), `ناقصة أداة: ${name}`);
     assert.strictEqual(names.length, expected.length, `عدد الأدوات ${names.length} مش ${expected.length}`);
     for (const t of tools.values()) {
@@ -1431,10 +1431,12 @@ module.exports = {
       }
     });
     const got = [];
+    const logs = [];
     const wa = createWhatsApp({
       config: { whatsapp: { authDir: tmpdir('wa-owner-'), ownerNumbers: ['201000000001'], ownerLids: [], qrMinIntervalMs: 0, pairTimeoutMs: 60000 } },
       logger: quiet,
       onInbound: async (e) => got.push(e),
+      onLog: (a, d) => logs.push(`${a} ${d || ''}`),
       socketFactory: () => fake.sock
     });
     await wa.start();
@@ -1447,10 +1449,11 @@ module.exports = {
     await sleep(400);
 
     const owners = got.filter((g) => g.isOwner);
-    const strangers = got.filter((g) => !g.isOwner);
     assert.deepStrictEqual(owners.map((o) => o.text), ['أهلاً', 'من LID'], 'المالك بس، سواء بالرقم أو بالـLID');
-    assert.strictEqual(strangers.length, 1, 'رسالة الغريب لازم تتسجل كرفض');
-    assert.strictEqual(strangers[0].isOwner, false);
+    // الحاجز البنيوي: الشات اللي برّه النطاق (الغريب، والجروب اللي مش في
+    // القايمة) مبيوصلش للمعالج خالص، وبيتسجل في التدقيق بس.
+    assert.strictEqual(got.filter((g) => !g.isOwner).length, 0, 'رسالة من شات برّه النطاق عدّت الحاجز');
+    assert.ok(logs.some((l) => l.includes('wa.out_of_scope')), 'الرفض لازم يتسجل: ' + logs.join(' | '));
     assert.strictEqual(owners[0].chatKey, 'wa:201000000001@s.whatsapp.net');
     assert.strictEqual(owners[1].chatKey, 'wa:201000000001@s.whatsapp.net', 'الـLID لازم يتحول لنفس الشات بتاع الرقم');
     wa.stop();
@@ -5768,6 +5771,445 @@ module.exports = {
       'الاتصال قفل: مفيش إعلان');
     assert.strictEqual(shouldAnnounceConnected({ ready: true, openedAt: 0, now: t0 }), false, 'مفيش وقت فتح');
     assert.ok(READY_STABLE_MS >= 3000, 'المدة قصيرة أوي: ' + READY_STABLE_MS);
+  });
+
+  // ------------------------------------------- 46) جروب واتساب: الحاجزين
+  // رقم صاحبه حساب تاني غير حساب البوت. البوت على رقم لوحده، وصاحبه بيأمره
+  // من رقمه هو — فالقرار بيتاخد بالرقم اللي في الرسالة، مش بالحساب اللي البوت شايفه.
+  const WA_OWNER = '201156323742';
+  const WA_BOT = '994400000000';
+  const WA_GROUP = '120363000000000001@g.us';
+  const WA_OTHER_GROUP = '120363000000000002@g.us';
+
+  function groupFixture({ members = null } = {}) {
+    const { createChatScope } = require('../src/security/chat-scope');
+    const { createGroupAuthority } = require('../src/security/group-authority');
+    const { createGroupApi } = require('../src/bot/whatsapp-groups');
+    const { createGroupCommands } = require('../src/bot/group-commands');
+    const { createGroupWarnings } = require('../src/memory/group-warnings');
+    const { createWhatsApp } = require('../src/bot/whatsapp');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const config = {
+      whatsapp: {
+        authDir: tmpdir('wa-groups-'),
+        ownerNumbers: [WA_OWNER],
+        ownerLids: [],
+        qrMinIntervalMs: 0,
+        pairTimeoutMs: 60000,
+        botNumber: WA_BOT,
+        groups: {
+          enabled: true,
+          allowlist: [WA_GROUP],
+          commanders: [],
+          byGroup: {},
+          auto: false,
+          confirm: true,
+          confirmTtlSec: 120,
+          replyOnUnknown: false
+        }
+      }
+    };
+    const mainMembers = members || [
+      { id: `${WA_BOT}@s.whatsapp.net`, admin: 'admin', name: 'NOLX' },
+      { id: `${WA_OWNER}@s.whatsapp.net`, admin: null, name: 'أنا' },
+      { id: '201000000002@s.whatsapp.net', admin: null, name: 'محمد' },
+      { id: '201000000003@s.whatsapp.net', admin: 'admin', name: 'أدمن تاني' }
+    ];
+    const fake = fakes.createFakeWhatsAppSocket({
+      me: WA_BOT,
+      groups: {
+        [WA_GROUP]: { subject: 'جروب العيلة', participants: mainMembers },
+        [WA_OTHER_GROUP]: {
+          subject: 'جروب تاني',
+          participants: [
+            { id: `${WA_BOT}@s.whatsapp.net`, admin: 'admin', name: 'NOLX' },
+            { id: `${WA_OWNER}@s.whatsapp.net`, admin: null, name: 'أنا' },
+            { id: '201000000002@s.whatsapp.net', admin: null, name: 'محمد' }
+          ]
+        }
+      }
+    });
+    const dbFile = path.join(tmpdir('wa-group-db-'), 'g.db');
+    const store = openStore(dbFile);
+    const warnings = createGroupWarnings({ db: store.db });
+    const modelCalls = [];
+    const inbound = [];
+    const notes = [];
+    const sent = [];
+    const h = {
+      reply: () => JSON.stringify({ actions: [{ action: 'kick', target: 'محمد' }] }),
+      failSend: false
+    };
+    const provider = {
+      async chat({ messages }) {
+        modelCalls.push(messages);
+        const sys = String(((messages || [])[0] || {}).content || '');
+        if (sys.includes('مستني تأكيد')) return { message: { content: '{"decision":"approve"}' } };
+        return { message: { content: h.reply(messages) } };
+      }
+    };
+    const scope = createChatScope({ config, logger: quiet, note: (a, d) => notes.push(`${a} ${d || ''}`) });
+    const authority = createGroupAuthority({ config, logger: quiet });
+    const api = createGroupApi({ getSock: () => fake.sock, logger: quiet, ownerNumbers: config.whatsapp.ownerNumbers });
+    let ref = null;
+    const wa = createWhatsApp({
+      config,
+      logger: quiet,
+      scope,
+      onGroupMessage: (e) => ref.handle(e),
+      onInbound: (e) => inbound.push(e),
+      onLog: (a, d) => notes.push(`${a} ${d || ''}`),
+      socketFactory: () => fake.sock
+    });
+    const commands = createGroupCommands({
+      config,
+      logger: quiet,
+      db: store.db,
+      provider,
+      authority,
+      groups: api,
+      warnings,
+      send: async (jid, text) => {
+        if (h.failSend) throw new Error('send failed');
+        sent.push({ jid, text });
+        return { message_id: 'X' };
+      },
+      note: (a, d) => notes.push(`${a} ${d || ''}`)
+    });
+    ref = commands;
+    Object.assign(h, { fake, store, provider, modelCalls, inbound, notes, sent, scope, authority, api, wa, commands, config, warnings, dbFile });
+    return h;
+  }
+
+  await test('١٧٢. جروب واتساب: شات برّه القايمة المسموحة مبيوصلش للمعالج ولا للموديل، والقناة بترفض تبعت فيه', async () => {
+    const h = groupFixture();
+    await h.wa.start();
+    // جروب تاني مش في القايمة، وواحد غريب في شات خاص
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_OTHER_GROUP, text: 'اطرد محمد', id: 'M1', participant: `${WA_OWNER}@s.whatsapp.net` })] });
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: '201000000002@s.whatsapp.net', text: 'اطرد محمد', id: 'M2' })] });
+    await sleep(300);
+
+    assert.strictEqual(h.inbound.length, 0, 'رسالة برّه النطاق وصلت للمعالج');
+    assert.strictEqual(h.modelCalls.length, 0, 'فيه نداء للموديل على شات برّه النطاق');
+    assert.strictEqual(h.sent.length, 0, 'البوت رد في شات برّه النطاق');
+    assert.strictEqual(h.fake.state.groupOps.length, 0, 'فيه عملية جروب اتنفذت من شات برّه النطاق');
+    assert.ok(h.notes.some((n) => n.includes('wa.out_of_scope')), 'الرفض لازم يتسجل: ' + h.notes.join(' | '));
+    await assert.rejects(() => h.wa.sendMessage(`wa:${WA_OTHER_GROUP}`, 'كلام'), /النطاق/, 'القناة قبلت تبعت في جروب برّه القايمة');
+    await assert.rejects(() => h.wa.sendMessage('wa:201000000002@s.whatsapp.net', 'كلام'), /النطاق/, 'القناة قبلت تبعت في شات حد تاني');
+    h.store.db.close();
+    h.wa.stop();
+  });
+
+  await test('١٧٣. جروب مسموح: أمر طرد من رقم مش مسموح له مرفوض قبل أي موديل أو تنفيذ', async () => {
+    const h = groupFixture();
+    await h.wa.start();
+    // حتى وهو بينادي البوت بالاسم، الرقم اللي مش مسموح له مبيوصلش للموديل.
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'اطرد محمد', id: 'G1', participant: '201000000002@s.whatsapp.net', mentions: [`${WA_BOT}@s.whatsapp.net`] })] });
+    await sleep(300);
+
+    assert.strictEqual(h.modelCalls.length, 0, 'الموديل اتنادى على أمر من حد مش مسموح له');
+    assert.strictEqual(h.fake.state.groupOps.length, 0, 'عملية جروب اتنفذت من غير سلطة');
+    assert.strictEqual(h.sent.length, 0, 'البوت رد على اللي أمر وهو مش مسموح له');
+    assert.ok(h.notes.some((n) => n.includes('wa.group.denied')), 'الرفض لازم يتسجل: ' + h.notes.join(' | '));
+    const audit = h.store.db.get("SELECT count(*) AS n FROM audit_log WHERE action = 'wa.group.denied'");
+    assert.ok(Number(audit.n) >= 1, 'الرفض لازم يتكتب في التدقيق');
+    h.store.db.close();
+    h.wa.stop();
+  });
+
+  await test('١٧٤. شات صاحب البوت الشخصي: الأمر مبيوصلش لمسار الجروب، ومفيش حاجة بتتنفذ', async () => {
+    const h = groupFixture();
+    await h.wa.start();
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: `${WA_OWNER}@s.whatsapp.net`, text: 'اطرد محمد من الجروب', id: 'D1' })] });
+    await sleep(300);
+
+    assert.strictEqual(h.inbound.length, 1, 'رسالة صاحبه لازم توصل للمعالج العادي');
+    assert.strictEqual(h.modelCalls.length, 0, 'مسار أوامر الجروب اشتغل من شات خاص');
+    assert.strictEqual(h.fake.state.groupOps.length, 0, 'فيه عملية جروب اتنفذت من شات خاص');
+    assert.strictEqual(h.sent.length, 0, 'فيه رد في الجروب جاي من شات خاص');
+    h.store.db.close();
+    h.wa.stop();
+  });
+
+  await test('١٧٥. طرد أدمن أو طرد البوت نفسه: مرفوض، ومفيش استدعاء للجروب', async () => {
+    const h = groupFixture();
+    await h.wa.start();
+    const toBot = [`${WA_BOT}@s.whatsapp.net`];
+    const replyToBot = { quotedId: 'BOT-MSG-1', quotedParticipant: `${WA_BOT}@s.whatsapp.net` };
+
+    // أمر على أدمن: بيتحول لطلب تأكيد، وبعد التأكيد بيترفض
+    h.reply = () => JSON.stringify({ actions: [{ action: 'kick', target: 'أدمن تاني' }] });
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'اطرد أدمن تاني', id: 'A1', participant: `${WA_OWNER}@s.whatsapp.net`, mentions: toBot })] });
+    await sleep(300);
+    assert.ok(h.sent.some((s) => s.text.includes('أيوه')), 'لازم يطلب تأكيد قبل الطرد: ' + JSON.stringify(h.sent));
+    assert.strictEqual(h.fake.state.groupOps.length, 0, 'اتنفذ قبل التأكيد');
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'أيوه', id: 'A2', participant: `${WA_OWNER}@s.whatsapp.net`, ...replyToBot })] });
+    await sleep(300);
+    assert.strictEqual(h.fake.state.groupOps.length, 0, 'الأدمن اتشال — ده مش من حق البوت');
+    assert.ok(h.sent.some((s) => s.text.includes('أدمن')), 'لازم يقول ليه مش هيعملها: ' + JSON.stringify(h.sent));
+
+    // أمر على البوت نفسه
+    h.reply = () => JSON.stringify({ actions: [{ action: 'kick', target: 'NOLX' }] });
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'اطرد نفسك', id: 'B1', participant: `${WA_OWNER}@s.whatsapp.net`, mentions: toBot })] });
+    await sleep(300);
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'أيوه', id: 'B2', participant: `${WA_OWNER}@s.whatsapp.net`, ...replyToBot })] });
+    await sleep(300);
+    assert.strictEqual(h.fake.state.groupOps.length, 0, 'البوت حاول يشيل نفسه');
+    h.store.db.close();
+    h.wa.stop();
+  });
+
+  await test('١٧٦. الطرد بأمر صاحبه: تأكيد الأول، وبعدها طرد ومنشن وتصفير لينك الدعوة', async () => {
+    const h = groupFixture();
+    await h.wa.start();
+    h.reply = () => JSON.stringify({
+      actions: [
+        { action: 'mention', target: 'محمد', text: 'خد بالك' },
+        { action: 'kick', target: 'محمد' },
+        { action: 'revoke' }
+      ]
+    });
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'اطرد محمد واعمله منشن وامنعه يرجع', id: 'K1', participant: `${WA_OWNER}@s.whatsapp.net`, mentions: [`${WA_BOT}@s.whatsapp.net`] })] });
+    await sleep(300);
+
+    assert.ok(h.sent.some((s) => s.text.includes('أيوه')), 'لازم تأكيد قبل أي فعل على شخص: ' + JSON.stringify(h.sent));
+    assert.strictEqual(h.fake.state.groupOps.length, 0, 'اتنفذ قبل التأكيد');
+
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'أيوه', id: 'K2', participant: `${WA_OWNER}@s.whatsapp.net`, quotedId: 'BOT-MSG-2', quotedParticipant: `${WA_BOT}@s.whatsapp.net` })] });
+    await sleep(400);
+
+    const ops = h.fake.state.groupOps;
+    const removed = ops.filter((o) => o.action === 'remove');
+    assert.strictEqual(removed.length, 1, 'الطرد ما اتنفذش: ' + JSON.stringify(ops));
+    assert.deepStrictEqual(removed[0].ids, ['201000000002@s.whatsapp.net'], 'الطرد على الشخص الغلط');
+    assert.ok(ops.some((o) => o.action === 'revoke_invite'), 'لينك الدعوة ماتصفّرش، فاللي اتطرد يقدر يرجع');
+    // المنشن قبل الطرد: اللي اتطرد مش هينفع يتعمله منشن
+    const mentionMsg = h.fake.sent.find((s) => s.content && Array.isArray(s.content.mentions));
+    assert.ok(mentionMsg, 'مفيش منشن اتبعت: ' + JSON.stringify(h.fake.sent));
+    assert.deepStrictEqual(mentionMsg.content.mentions, ['201000000002@s.whatsapp.net']);
+    assert.ok(h.sent.some((s) => s.text.includes('اتنفذ')), 'مفيش رد يقول إنه اتنفذ: ' + JSON.stringify(h.sent));
+    h.store.db.close();
+    h.wa.stop();
+  });
+
+  await test('١٧٧. أداة الجروب في السجل: من شات صاحبه بس، والمنشن مش فعل خطر', async () => {
+    const registryLib = require('../src/tools');
+    const loaded = registryLib.load(path.join(ROOT, 'src', 'tools'), null);
+    const tool = loaded.tools.get('whatsapp_group');
+    assert.ok(tool, 'الأداة مش في السجل: ' + loaded.problems.join(' | '));
+    assert.strictEqual(tool.risk, 3, 'خطر الأداة لازم يبقى 3 (الطرد وتصفير اللينك)');
+    assert.strictEqual(tool.riskFor({ action: 'mention' }), 1, 'المنشن مش فعل على حد');
+    assert.strictEqual(tool.riskFor({ action: 'remove' }), 3);
+    assert.strictEqual(tool.riskFor({ action: 'reset_link' }), 3);
+
+    const h = groupFixture();
+    await h.wa.start();
+    const deps = { api: h.api, scope: h.scope, authority: h.authority };
+
+    // من جوه الجروب: مرفوض، ومفيش أي عملية
+    const fromGroup = await tool.handler({ action: 'remove', target: 'محمد' }, { config: h.config, chatId: `wa:${WA_GROUP}`, whatsappGroups: deps });
+    assert.ok(/شاتك أنت/.test(fromGroup), 'الأداة اشتغلت من جوه الجروب: ' + fromGroup);
+    assert.strictEqual(h.fake.state.groupOps.length, 0, 'فيه عملية جروب من جوه الجروب');
+
+    // من شات صاحبه: بتطرد فعلاً (والموافقة بوابتها هي اللي بتسأل قبل التنفيذ)
+    const ok = await tool.handler({ action: 'remove', target: 'محمد', revoke_link: true }, { config: h.config, chatId: `wa:${WA_OWNER}@s.whatsapp.net`, whatsappGroups: deps });
+    assert.ok(/طردت/.test(ok), 'الأداة ما طردتش: ' + ok);
+    assert.ok(/اتصفّر/.test(ok), 'الأداة ما صفّرت اللينك: ' + ok);
+    assert.strictEqual(h.fake.state.groupOps.filter((o) => o.action === 'remove').length, 1);
+    assert.strictEqual(h.fake.state.groupOps.filter((o) => o.action === 'revoke_invite').length, 1);
+
+    // المنشن من شات صاحبه
+    const mention = await tool.handler({ action: 'mention', target: 'محمد', text: 'خد بالك' }, { config: h.config, chatId: `wa:${WA_OWNER}@s.whatsapp.net`, whatsappGroups: deps });
+    assert.ok(/منشن/.test(mention), 'المنشن ما اشتغلش: ' + mention);
+
+    // ومفيش جروب مسجل: مفيش تنفيذ
+    const { createChatScope } = require('../src/security/chat-scope');
+    const emptyCfg = { whatsapp: { ownerNumbers: [WA_OWNER], groups: { enabled: true, allowlist: [] } } };
+    const emptyScope = createChatScope({ config: emptyCfg, logger: null, note: () => {} });
+    const before = h.fake.state.groupOps.length;
+    const noGroups = await tool.handler({ action: 'remove', target: 'محمد' }, {
+      config: emptyCfg,
+      chatId: `wa:${WA_OWNER}@s.whatsapp.net`,
+      whatsappGroups: { api: h.api, scope: emptyScope, authority: h.authority }
+    });
+    assert.ok(/مفيش جروب/.test(noGroups), 'الأداة اشتغلت من غير جروب مسجل: ' + noGroups);
+    assert.strictEqual(h.fake.state.groupOps.length, before, 'فيه عملية اتنفذت من غير جروب مسجل');
+    h.store.db.close();
+    h.wa.stop();
+  });
+
+  await test('١٧٨. جروب: رسالة من صاحب البوت نفسه من غير منشن ولا رد — مفيش موديل ومفيش فعل', async () => {
+    const h = groupFixture();
+    await h.wa.start();
+
+    // على مستوى القناة: رسالة عادية في الجروب
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'اطرد محمد', id: 'N1', participant: `${WA_OWNER}@s.whatsapp.net` })] });
+    await sleep(300);
+    assert.strictEqual(h.modelCalls.length, 0, 'رسالة من غير منشن وصلت للموديل');
+    assert.strictEqual(h.fake.state.groupOps.length, 0, 'اتنفذ أمر من رسالة مش موجهة للبوت');
+    assert.strictEqual(h.sent.length, 0, 'البوت رد على رسالة مش موجهة له');
+
+    // وعلى مستوى المسار نفسه: الشرط قبل السلطة وقبل الموديل
+    const res = await h.commands.handle({
+      groupJid: WA_GROUP,
+      senderJid: `${WA_OWNER}@s.whatsapp.net`,
+      senderNumber: WA_OWNER,
+      text: 'اطرد محمد',
+      messageId: 'N2'
+    });
+    assert.strictEqual(res.ignored, 'not_addressed', 'الشرط مش قبل السلطة: ' + JSON.stringify(res));
+    assert.strictEqual(h.modelCalls.length, 0, 'الموديل اتنادى من غير منشن');
+    assert.ok(!h.notes.some((n) => n.includes('wa.group.denied')), 'الرسالة غير الموجهة وصلت لفحص السلطة');
+    h.store.db.close();
+    h.wa.stop();
+  });
+
+  await test('١٧٩. أمر من الشات الخاص على الجروب: اسم واحد بيتنفذ، واسمين بيسأل بالمرشحين، واسم مش موجود بيترفض', async () => {
+    const h = groupFixture({
+      members: [
+        { id: `${WA_BOT}@s.whatsapp.net`, admin: 'admin', name: 'NOLX' },
+        { id: `${WA_OWNER}@s.whatsapp.net`, admin: null, name: 'أنا' },
+        { id: '201000000002@s.whatsapp.net', admin: null, name: 'محمد' },
+        { id: '201000000005@s.whatsapp.net', admin: null, name: 'محمد' },
+        { id: '201000000006@s.whatsapp.net', admin: null, name: 'سعيد' }
+      ]
+    });
+    await h.wa.start();
+    const tool = require('../src/tools/whatsapp_group');
+    const ctx = { config: h.config, chatId: `wa:${WA_OWNER}@s.whatsapp.net`, whatsappGroups: { api: h.api, scope: h.scope, authority: h.authority } };
+    const removals = () => h.fake.state.groupOps.filter((o) => o.action === 'remove');
+
+    // ١) اسم بيطابق واحد بالظبط: بيتنفذ
+    const one = await tool.handler({ action: 'remove', target: 'سعيد' }, ctx);
+    assert.ok(/طردت/.test(one), 'الاسم الواحد ما اتنفذش: ' + one);
+    assert.deepStrictEqual(removals().map((o) => o.ids[0]), ['201000000006@s.whatsapp.net']);
+
+    // ٢) اسم بيطابق اتنين: بيسأل، وبيسمّي المرشحين، ومفيش تنفيذ
+    const two = await tool.handler({ action: 'remove', target: 'محمد' }, ctx);
+    assert.ok(/أكتر من واحد/.test(two), 'الاسم المتكرر ما سألش: ' + two);
+    assert.ok(two.includes('201000000002') && two.includes('201000000005'), 'المرشحين مش مذكورين: ' + two);
+    assert.strictEqual(removals().length, 1, 'اتنفذ طرد من اسم متكرر');
+
+    // ٣) اسم مش موجود، ولا حتى جزء من اسم: رفض بكلام واضح، ومفيش تخمين
+    const none = await tool.handler({ action: 'remove', target: 'خالد' }, ctx);
+    assert.ok(/مش لاقي/.test(none), 'الاسم الغايب ما اترفضش: ' + none);
+    const partial = await tool.handler({ action: 'remove', target: 'مح' }, ctx);
+    assert.ok(/مش لاقي/.test(partial), 'اسم جزئي اتعامل كإنه مطابقة: ' + partial);
+    assert.strictEqual(removals().length, 1, 'اتنفذ طرد من مطابقة مش مؤكدة');
+
+    // وبالرقم بالظبط بيتنفذ عادي
+    const byNumber = await tool.handler({ action: 'remove', target: '201000000002' }, ctx);
+    assert.ok(/طردت/.test(byNumber), 'الرقم الصحيح ما اتنفذش: ' + byNumber);
+    assert.strictEqual(removals().length, 2, 'الطرد بالرقم ما اتنفذش');
+    h.store.db.close();
+    h.wa.stop();
+  });
+
+  await test('١٨٠. الحظر منفصل عن الطرد: تأكيد أولًا، وبيحظر الحساب مش بيشيل من الجروب، وفك الحظر معاه', async () => {
+    const h = groupFixture();
+    await h.wa.start();
+    const toBot = [`${WA_BOT}@s.whatsapp.net`];
+    const replyToBot = { quotedId: 'BOT-MSG-3', quotedParticipant: `${WA_BOT}@s.whatsapp.net` };
+    const order = async (text, id) => {
+      h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text, id, participant: `${WA_OWNER}@s.whatsapp.net`, mentions: toBot })] });
+      await sleep(250);
+    };
+    const confirm = async (id) => {
+      h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'أيوه', id, participant: `${WA_OWNER}@s.whatsapp.net`, ...replyToBot })] });
+      await sleep(250);
+    };
+
+    // حد مش مسموح له يطلب حظر: مرفوض قبل أي موديل
+    h.reply = () => JSON.stringify({ actions: [{ action: 'block', target: 'محمد' }] });
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'احظر محمد', id: 'H0', participant: '201000000002@s.whatsapp.net', mentions: toBot })] });
+    await sleep(250);
+    assert.strictEqual(h.modelCalls.length, 0, 'طلب حظر من غير سلطة وصل للموديل');
+    assert.strictEqual(h.fake.state.blockOps.length, 0, 'اتحظر حد من غير سلطة');
+
+    // صاحبه يطلب حظر: تأكيد الأول، وبعدين حظر على الحساب
+    await order('احظر محمد', 'H1');
+    assert.ok(h.sent.some((s) => s.text.includes('أيوه')), 'الحظر ما طلبش تأكيد: ' + JSON.stringify(h.sent));
+    assert.strictEqual(h.fake.state.blockOps.length, 0, 'اتحظر قبل التأكيد');
+    await confirm('H2');
+    assert.deepStrictEqual(h.fake.state.blockOps.map((o) => `${o.action}:${o.jid}`), ['block:201000000002@s.whatsapp.net'], 'الحظر ما اتنفذش صح: ' + JSON.stringify(h.fake.state.blockOps));
+    assert.strictEqual(h.fake.state.groupOps.filter((o) => o.action === 'remove').length, 0, 'الحظر عمل طرد كمان — دول فعلين مختلفين');
+
+    // حظر صاحب البوت نفسه أو البوت: مرفوض
+    h.reply = () => JSON.stringify({ actions: [{ action: 'block', target: 'أنا' }] });
+    await order('احظرني', 'H3');
+    await confirm('H4');
+    assert.strictEqual(h.fake.state.blockOps.length, 1, 'اتحظر صاحب البوت');
+    h.reply = () => JSON.stringify({ actions: [{ action: 'block', target: 'NOLX' }] });
+    await order('احظر نفسك', 'H5');
+    await confirm('H6');
+    assert.strictEqual(h.fake.state.blockOps.length, 1, 'البوت حظر نفسه');
+
+    // فك الحظر: تصليح، بيتنفذ من غير سؤال تاني
+    h.reply = () => JSON.stringify({ actions: [{ action: 'unblock', target: 'محمد' }] });
+    await order('فك الحظر عن محمد', 'H7');
+    assert.ok(h.fake.state.blockOps.some((o) => o.action === 'unblock' && o.jid === '201000000002@s.whatsapp.net'), 'فك الحظر ما اتنفذش: ' + JSON.stringify(h.fake.state.blockOps));
+    h.store.db.close();
+    h.wa.stop();
+  });
+
+  await test('١٨١. التحذيرات: عدّاد بيتخزن، وفشل التحذير مش بيتحسب، والتالت بيطرد ويبلغ، والطرد بيقفل العدّ', async () => {
+    const h = groupFixture();
+    await h.wa.start();
+    const toBot = [`${WA_BOT}@s.whatsapp.net`];
+    const order = async (text, id) => {
+      h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text, id, participant: `${WA_OWNER}@s.whatsapp.net`, mentions: toBot })] });
+      await sleep(250);
+    };
+    h.reply = () => JSON.stringify({ actions: [{ action: 'warn', target: 'محمد', text: 'كلام مش مناسب' }] });
+    const member = '201000000002@s.whatsapp.net';
+
+    // ١) تحذير عادي: بيتسجل، ومفيش طرد
+    await order('حذر محمد', 'W1');
+    assert.strictEqual(h.warnings.count(WA_GROUP, member), 1, 'التحذير ما اتسجلش');
+    assert.strictEqual(h.fake.state.groupOps.filter((o) => o.action === 'remove').length, 0, 'طرد من أول تحذير');
+    assert.ok(h.sent.some((s) => s.text.includes('1 من 3')), 'مفيش رسالة تحذير بالعدّ: ' + JSON.stringify(h.sent));
+
+    // ٢) تحذير فشل إرساله: مش بيتسجل، فالعدّ ما بيرتفعش
+    h.failSend = true;
+    await order('حذر محمد تاني', 'W2');
+    h.failSend = false;
+    assert.strictEqual(h.warnings.count(WA_GROUP, member), 1, 'التحذير اللي فشل اتحسب');
+
+    // ٣) تاني وتالت: التالت بيطرد تلقائي (قراره هو) وبيبلغ بالعدّ
+    await order('حذر محمد تاني', 'W3');
+    assert.strictEqual(h.warnings.count(WA_GROUP, member), 2, 'التحذير التاني ما اتسجلش');
+    await order('حذر محمد تالت', 'W4');
+    const removed = h.fake.state.groupOps.filter((o) => o.action === 'remove');
+    assert.strictEqual(removed.length, 1, 'التحذير التالت ما طردش: ' + JSON.stringify(h.fake.state.groupOps));
+    assert.deepStrictEqual(removed[0].ids, [member]);
+    assert.ok(h.sent.some((s) => s.text.includes('3 من 3')), 'مفيش تبليغ بالطرد والعدّ: ' + JSON.stringify(h.sent));
+
+    // ٤) الطرد بيقفل التحذيرات: الشخص مش بيفضل محسوب كإنه لسه موجود
+    assert.strictEqual(h.warnings.count(WA_GROUP, member), 0, 'العدّ لسه شايل الشخص بعد الطرد');
+    const history = h.warnings.all(WA_GROUP).filter((r) => r.member_jid === member);
+    assert.ok(history.length >= 3, 'تاريخ التحذيرات اتمسح — المفروض يتقفل مش يختفي');
+    assert.ok(history.every((r) => r.status !== 'active'), 'فيه تحذير لسه مفتوح بعد الطرد');
+
+    // ٥) العدّ بيتقرا من الديسك مش من الذاكرة: اتصال تاني على نفس الملف
+    const { createGroupWarnings } = require('../src/memory/group-warnings');
+    const database = require('../src/memory/database');
+    const other = database.open(h.dbFile);
+    const fresh = createGroupWarnings({ db: other });
+    fresh.warn({ groupJid: WA_GROUP, memberJid: '201000000003@s.whatsapp.net', memberName: 'أدمن تاني', by: WA_OWNER, reason: 'test' });
+    assert.strictEqual(fresh.count(WA_GROUP, '201000000003@s.whatsapp.net'), 1);
+    other.close();
+    assert.strictEqual(h.warnings.count(WA_GROUP, '201000000003@s.whatsapp.net'), 1, 'العدّ مش متخزن في القاعدة');
+
+    // ٦) القراءة والتصفير من أداة الشات الخاص
+    const tool = require('../src/tools/whatsapp_group');
+    const ctx = { config: h.config, chatId: `wa:${WA_OWNER}@s.whatsapp.net`, whatsappGroups: { api: h.api, scope: h.scope, authority: h.authority, commands: h.commands, warnings: h.warnings } };
+    const listed = await tool.handler({ action: 'warnings' }, ctx);
+    assert.ok(listed.includes('أدمن تاني'), 'قراءة العدّ مش شايفة الشخص: ' + listed);
+    const reset = await tool.handler({ action: 'reset_warnings', target: 'أدمن تاني' }, ctx);
+    assert.ok(/صفّرت/.test(reset), 'التصفير ما اشتغلش: ' + reset);
+    assert.strictEqual(h.warnings.count(WA_GROUP, '201000000003@s.whatsapp.net'), 0, 'العدّ ما اتصفّرش');
+    h.store.db.close();
+    h.wa.stop();
   });
 
   // ------------------------------------------------------------ التقرير

@@ -102,6 +102,32 @@ function parseNumbers(raw) {
     .filter(Boolean);
 }
 
+// قايمة نصية: فاصلة بين كل عنصر، والفراغات بتتشال. بتستخدم لقايمة الجروبات
+// المسموحة، واللي فيها إما jid (بينتهي بـ@g.us) أو اسم جروب.
+function parseList(raw) {
+  return String(raw || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+// أوامر جروب مخصوصة: "jid=رقم,رقم;jid2=رقم". الجروب اللي مش مذكور بياخد
+// الأرقام العامة بس. صيغة غلط بتتجاهل بدل ما تخترع صلاحية لحد.
+function parseGroupCommanders(raw) {
+  const out = {};
+  for (const chunk of String(raw || '').split(';')) {
+    const part = chunk.trim();
+    if (!part) continue;
+    const eq = part.indexOf('=');
+    if (eq < 1) continue;
+    const jid = part.slice(0, eq).trim();
+    if (!jid.endsWith('@g.us')) continue;
+    const numbers = part.slice(eq + 1).split(',').map((s) => s.replace(/[^0-9]/g, '')).filter(Boolean);
+    if (numbers.length) out[jid] = numbers;
+  }
+  return out;
+}
+
 function load() {
   loadEnvFile();
   const env = process.env;
@@ -119,8 +145,11 @@ function load() {
     whatsapp: {
       // مجلد الجلسة. لازم يتحفظ بين تشغيلات GitHub Actions وإلا الـQR بيتطلب كل مرة.
       authDir: path.resolve(ROOT, env.WA_AUTH_DIR || 'wa-auth'),
-      // أرقام صاحب البوت. فاضية = قناة واتساب مش هتشتغل، وده عن قصد.
-      ownerNumbers: parseNumbers(env.WA_OWNER_NUMBERS),
+      // أرقام صاحب البوت — اللي بيأمر. البوت مش شغال على رقم منهم: الحساب
+      // اللي البوت شغاله عليه هو botNumber تحت. يعني أمر جاي من رقم صاحبه
+      // بيجي من *حساب تاني*، والقرار بيتاخد بالرقم اللي في الرسالة، مش بأن
+      // البوت شايف نفسه.
+      ownerNumbers: [...new Set([...parseNumbers(env.WA_OWNER_NUMBERS), ...parseNumbers(env.WA_COMMANDER_NUMBERS)])],
       // احتياطي: LID بتاع صاحب البوت، لو واتساب مش باعت الرقم في الرسالة.
       ownerLids: String(env.WA_OWNER_LIDS || '')
         .split(',')
@@ -134,6 +163,9 @@ function load() {
       qrFallback: env.WA_QR_FALLBACK === '1',
       // رقم الحساب اللي البوت هيشتغل عليه (الرقم الاحتياطي) — بالكود الدولي، أرقام بس.
       pairNumber: String(env.WA_PAIR_NUMBER || '').replace(/[^0-9]/g, ''),
+      // الحساب اللي البوت شغال عليه كحساب لوحده. هو ده اللي بيتعمل له QR،
+      // وده غير رقم صاحبه اللي بيأمره. فاضي = نفس pairNumber.
+      botNumber: String(env.WA_BOT_NUMBER || env.WA_PAIR_NUMBER || '').replace(/[^0-9]/g, ''),
       // مش بنطلب كود جديد كل ما واتساب يبعت QR؛ الكود الواحد بيكفي دقيقتين.
       pairRetryMs: num(env.WA_PAIR_RETRY_MS, 90000),
       maxPairAttempts: num(env.WA_MAX_PAIR_ATTEMPTS, 3),
@@ -149,7 +181,33 @@ function load() {
       // سقف إعادة المحاولة في التشغيل الواحد. رقم اتحظر قبل كده، فحلقة
       // إعادة اتصال لا نهائية هي أسرع طريق لحظر تاني.
       maxReconnects: num(env.WA_MAX_RECONNECTS, 4),
-      connectTimeoutMs: num(env.WA_CONNECT_TIMEOUT_MS, 60000)
+      connectTimeoutMs: num(env.WA_CONNECT_TIMEOUT_MS, 60000),
+      // ---------------- أوامر الجروب ----------------
+      // كل ده مقفول افتراضيًا: من غير WA_GROUPS_ENABLED=1 و WA_GROUP_ALLOWLIST
+      // مفيش جروب مسموح، فالقناة مش بتقرا ولا بتبعت في أي جروب، ومفيش أمر
+      // بيتنفذ. الافتراضي هو الرفض، مش السماح.
+      groups: {
+        enabled: env.WA_GROUPS_ENABLED === '1',
+        // الجروبات المسموحة: jid، أو اسم جروب بيتحول لـjid من ميتاداتا
+        // الجروبات اللي البوت عضو فيها. الاسم المتكرر أو اللي مش موجود = مرفوض.
+        allowlist: parseList(env.WA_GROUP_ALLOWLIST),
+        // مين يحق له يأمر بأمر إداري. صاحب البوت داخل دايمًا من ownerNumbers،
+        // والقايمة دي بتضيف حد تاني بالاسم. فاضية = صاحب البوت بس.
+        commanders: parseNumbers(env.WA_GROUP_COMMANDERS),
+        byGroup: parseGroupCommanders(env.WA_GROUP_COMMANDERS_BY_GROUP),
+        // auto: بينفذ فعل على شخص من غير سؤال. افتراضيًا بيطلب تأكيد من صاحب
+        // الأمر، والاستثناء الوحيد إنه يقول بالنص إنه مش عايز سؤال.
+        auto: env.WA_GROUP_AUTO === '1',
+        confirm: env.WA_GROUP_CONFIRM !== '0',
+        confirmTtlSec: num(env.WA_GROUP_CONFIRM_TTL_SEC, 120),
+        // التحذيرات: كام تحذير قبل الطرد، وهل الطرد عند الحد بيتنفذ لوحده.
+        // الافتراضي: ٣ تحذيرات، والطرد عند الحد بيتنفذ تلقائي — ده قراره هو،
+        // ومختلف عن أمر مباشر منه ("اطرده") اللي بيسأل قبل التنفيذ.
+        warnLimit: Math.max(1, num(env.WA_GROUP_WARN_LIMIT, 3)),
+        warnAuto: env.WA_GROUP_WARN_AUTO !== '0',
+        // رد على رسالة مش أمر: افتراضيًا سكوت، عشان البوت ميفضلش يتكلم في الجروب.
+        replyOnUnknown: env.WA_GROUP_REPLY_UNKNOWN === '1'
+      }
     },
     model: {
       baseUrl: env.MODEL_BASE_URL || 'https://api.deepseek.com',

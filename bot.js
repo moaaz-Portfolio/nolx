@@ -17,7 +17,12 @@ const { createRecovery } = require('./src/memory/recovery');
 const { createProvider } = require('./src/ai/provider');
 const { createAgent } = require('./src/ai/agent');
 const { createTelegram } = require('./src/bot/telegram');
-const { createWhatsApp } = require('./src/bot/whatsapp');
+const { createWhatsApp, chatKeyOf } = require('./src/bot/whatsapp');
+const { createChatScope } = require('./src/security/chat-scope');
+const { createGroupAuthority } = require('./src/security/group-authority');
+const { createGroupApi } = require('./src/bot/whatsapp-groups');
+const { createGroupCommands } = require('./src/bot/group-commands');
+const { createGroupWarnings } = require('./src/memory/group-warnings');
 const { createChannels } = require('./src/bot/channels');
 const { createHandler } = require('./src/bot/handler');
 const { createApprovals } = require('./src/bot/approvals');
@@ -135,6 +140,30 @@ async function main() {
   const tg = useTelegram ? createTelegram(config, logger) : null;
   const cost = createCostTracker({ db, config, logger });
 
+  // ---------- جروب واتساب: الحاجز، الصلاحية، والعمليات ----------
+  // الحاجز البنيوي بيتعمل هنا مرة واحدة، وبيتمرر للقناة (اللي بتمنع القراءة
+  // والكتابة في أي شات برّه النطاق) وللأداة اللي الموديل بيناديها. مش تعليمة
+  // في البرومبت: الشرط بيتنفذ قبل ما الرسالة توصل للموديل أصلاً.
+  const waNote = (action, detail) => {
+    try {
+      db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
+        [null, 'system', action, String(detail == null ? '' : detail).slice(0, 300), new Date().toISOString()]);
+    } catch (_) {}
+  };
+  const chatScope = createChatScope({ config, logger, note: waNote });
+  // مين يحق له يأمر: أرقام صاحب البوت (اللي هي حساب تاني غير حساب البوت)،
+  // وكل فعل على شخص بيتطلب تأكيد منه إلا لو هو قال غير كده.
+  const groupAuthority = createGroupAuthority({ config, logger });
+  // تحذيرات الأعضاء: في نفس قاعدة البيانات، فبتفضل بعد إعادة التشغيل.
+  const groupWarnings = createGroupWarnings({ db });
+  const groupApi = createGroupApi({
+    getSock: () => (whatsapp ? whatsapp.socket : null),
+    logger,
+    ownerNumbers: config.whatsapp.ownerNumbers
+  });
+  // دايرة: القناة بتحتاج مسار الأوامر، والمسار محتاج القنوات للرد.
+  let groupCommandsRef = null;
+
   // قناة واتساب: الرسايل الداخلة بتروح لنفس المعالج. handlerRef بيتملي بعد
   // شوية عشان الدايرة (المعالج محتاج القنوات، والقنوات محتاجة المعالج).
   let handlerRef = null;
@@ -143,6 +172,10 @@ async function main() {
     ? createWhatsApp({
       config,
       logger,
+      // الحاجز: القناة نفسها بتقرر قبل أي حاجة إذا الشات ده مسموح.
+      scope: chatScope,
+      // رسالة جروب مسموح: بتروح لمسار أوامر الجروب، مش للموديل على طول.
+      onGroupMessage: (event) => (groupCommandsRef ? groupCommandsRef.handle(event) : null),
       onInbound: (event) => handlerRef.handleInbound(event),
       onQr: (qr, meta) => deliverQr(qr, meta),
       onPairingCode: (code, meta) => deliverPairingCode(code, meta),
@@ -151,16 +184,23 @@ async function main() {
       onFatal: (reason) => onWhatsAppFatal(reason),
       // سجل القناة في نفس جدول التدقيق: كل وصل وقطع وسبب، عشان يبان بعدين
       // ليه الجلسة قفلت من غير ما حد يقرا لوج Actions.
-      onLog: (action, detail) => {
-        try {
-          db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
-            [null, 'system', action, String(detail == null ? '' : detail).slice(0, 300), new Date().toISOString()]);
-        } catch (_) {}
-      }
+      onLog: waNote
     })
     : null;
 
   const channels = createChannels({ logger, telegram: tg, whatsapp });
+  // أوامر الجروب: بتقرا رقم اللي كتب قبل أي حاجة، وبعدين تسأل الموديل عن
+  // الأمر، وبعدين تأكيد من صاحب الأمر قبل أي فعل على شخص.
+  const groupCommands = createGroupCommands({
+    config, logger, db, provider,
+    authority: groupAuthority,
+    groups: groupApi,
+    warnings: groupWarnings,
+    // الرد بيرجع للجروب نفسه، بمفتاح الشات اللي القناة بتفهمه.
+    send: (jid, text) => channels.sendMessage(chatKeyOf(jid), text),
+    note: waNote
+  });
+  groupCommandsRef = groupCommands;
   const progress = createProgress({ tg: channels, logger, config });
   const approvals = createApprovals({ db, config, tg: channels, human, logger });
 
@@ -202,7 +242,9 @@ async function main() {
   const jobsRunner = createRunner({ db, config, logger, jobs, channels });
 
   const agent = createAgent({
-    config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg: channels, cost, ask, loops, resume, asks, jobs, jobsRunner
+    config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg: channels, cost, ask, loops, resume, asks, jobs, jobsRunner,
+    // أدوات الجروب بتاخد العمليات الحقيقية والحاجز من هنا، مش من كلام الموديل.
+    whatsappGroups: { api: groupApi, scope: chatScope, authority: groupAuthority, commands: groupCommands, warnings: groupWarnings }
   });
 
   const scheduler = createScheduler({ db, config, agent, tasks, tg: channels, logger });

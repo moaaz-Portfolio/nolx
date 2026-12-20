@@ -40,6 +40,25 @@ jobs:
           fi
           echo "مفيش علامات تعارض"
 
+  bot-switch:
+    # المفتاح اللي بيقفل البوت لازم يقفل كل طرق تشغيله. الشرط القديم كان
+    # بيستثني الجدولة والطلب اليدوي، والبوت اشتغل ساعة كاملة بعد ما الكل
+    # فكره مقفول، على كوميت قديم.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: BOT_ENABLED gates every trigger
+        run: |
+          set -euo pipefail
+          cond=$(grep -E '^    if:' .github/workflows/bot.yml || true)
+          echo "الشرط: $cond"
+          echo "$cond" | grep -q "vars.BOT_ENABLED == '1'" || { echo "::error::شرط التشغيل مش بيقرا BOT_ENABLED"; exit 1; }
+          if echo "$cond" | grep -q "github.event_name"; then
+            echo "::error::الشرط بيستثني نوع حدث — المفتاح لازم يقفل push والجدولة والطلب اليدوي كلهم"
+            exit 1
+          fi
+          echo "المفتاح بيقفل كل الطرق"
+
   tests:
     # السويت لازم يشتغل على main وعلى أي PR. قبل كده كان أي دمج مكسور يبان أخضر.
     runs-on: ubuntu-latest

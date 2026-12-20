@@ -388,17 +388,21 @@ module.exports = { startFakeTelegram, startFakeModel, startTestSite, startStrict
 
 // سوكت واتساب وهمي. بيقلد الجزء اللي القناة بتستخدمه بس: الأحداث، الإرسال،
 // الحضور، وقراءة الرسايل. مفيش أي اتصال حقيقي بواتساب هنا.
-function createFakeWhatsAppSocket({ lidFor = {} } = {}) {
+function createFakeWhatsAppSocket({ lidFor = {}, groups = {}, me = '994400000000' } = {}) {
   const listeners = new Map();
   const sent = [];
   const presence = [];
-  const state = { closed: false, connects: 0, read: [] };
+  const state = { closed: false, connects: 0, read: [], groupOps: [], blockOps: [], inviteRevokes: 0 };
+  // نسخة من الجروبات عشان الاختبار يعدّل الأعضاء براحته من غير ما يلمس الأصل.
+  const groupState = JSON.parse(JSON.stringify(groups || {}));
 
   const emit = (name, payload) => {
     for (const fn of listeners.get(name) || []) fn(payload);
   };
 
   const sock = {
+    // هوية الحساب اللي البوت شغال عليه. ده رقم مختلف عن رقم صاحب البوت.
+    user: { id: `${me}:1@s.whatsapp.net`, name: 'NOLX' },
     ev: {
       on(name, fn) {
         if (!listeners.has(name)) listeners.set(name, []);
@@ -432,6 +436,41 @@ function createFakeWhatsAppSocket({ lidFor = {} } = {}) {
         async getPNForLID(lid) { return lidFor[lid] || null; }
       }
     },
+    // ------- عمليات الجروب (نفس أسماء Baileys 7.2.4) -------
+    async groupMetadata(jid) {
+      const g = groupState[jid];
+      if (!g) {
+        const err = new Error('item-not-found');
+        err.code = 'item-not-found';
+        throw err;
+      }
+      return { id: jid, subject: g.subject || '', participants: (g.participants || []).map((p) => ({ ...p })) };
+    },
+    async groupParticipantsUpdate(jid, ids, action) {
+      state.groupOps.push({ jid, ids: [...ids], action });
+      return ids.map((id) => ({ status: '200', jid: id }));
+    },
+    async groupSettingUpdate(jid, setting) {
+      state.groupOps.push({ jid, setting });
+    },
+    async groupRevokeInvite(jid) {
+      state.groupOps.push({ jid, action: 'revoke_invite' });
+      state.inviteRevokes += 1;
+      return 'NEW-INVITE-CODE';
+    },
+    async groupInviteCode(jid) {
+      return 'INVITE-CODE';
+    },
+    async groupFetchAllParticipating() {
+      const out = {};
+      for (const [jid, g] of Object.entries(groupState)) {
+        out[jid] = { id: jid, subject: g.subject || '', participants: (g.participants || []).map((p) => ({ ...p })) };
+      }
+      return out;
+    },
+    async updateBlockStatus(jid, action) {
+      state.blockOps.push({ jid, action });
+    },
     end() { state.closed = true; }
   };
 
@@ -439,12 +478,27 @@ function createFakeWhatsAppSocket({ lidFor = {} } = {}) {
 }
 
 // رسالة داخلة بالشكل اللي Baileys بيبعته في messages.upsert
-function waInbound({ from, alt = null, text = '', id = null, fromMe = false, pushName = 'owner' }) {
-  return {
-    key: { remoteJid: from, remoteJidAlt: alt || undefined, fromMe, id: id || `MSG-${Math.random().toString(36).slice(2)}` },
-    message: { conversation: text },
-    pushName
+function waInbound({ from, alt = null, text = '', id = null, fromMe = false, pushName = 'owner', participant = null, quotedId = null, quotedParticipant = null, mentions = null }) {
+  const key = {
+    remoteJid: from,
+    remoteJidAlt: alt || undefined,
+    participant: participant || undefined,
+    fromMe,
+    id: id || `MSG-${Math.random().toString(36).slice(2)}`
   };
+  let message;
+  if (quotedId || (Array.isArray(mentions) && mentions.length)) {
+    message = { extendedTextMessage: { text, contextInfo: {} } };
+    const ci = message.extendedTextMessage.contextInfo;
+    if (quotedId) {
+      ci.stanzaId = quotedId;
+      if (quotedParticipant) ci.participant = quotedParticipant;
+    }
+    if (Array.isArray(mentions) && mentions.length) ci.mentionedJid = mentions;
+  } else {
+    message = { conversation: text };
+  }
+  return { key, message, pushName };
 }
 
 module.exports.createFakeWhatsAppSocket = createFakeWhatsAppSocket;

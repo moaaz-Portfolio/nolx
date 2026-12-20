@@ -114,7 +114,7 @@ function storableMessage(msg) {
 }
 
 function createAgent(deps) {
-  const { config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg, cost, loops, resume, asks, jobs, jobsRunner } = deps;
+  const { config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg, cost, loops, resume, asks, jobs, jobsRunner, whatsappGroups } = deps;
 
   function sameCallKey(name, args) {
     return `${name}|${JSON.stringify(args || {})}`;
@@ -225,7 +225,10 @@ function createAgent(deps) {
       asks: asks || null,
       // الشغل الطويل: الأداة بتسجله، والمشغّل بيفتحله عملية
       jobs: jobs || null,
-      jobsRunner: jobsRunner || null
+      jobsRunner: jobsRunner || null,
+      // أدوات جروب واتساب: البوابة بتبعت عمليات الجروب الحقيقية، ومين يحق له
+      // يأمر. اللي مش متظبط في التشغيل بيرجع null والأداة بترفض العملية.
+      whatsappGroups: whatsappGroups || null
     };
 
     let lastError = null;

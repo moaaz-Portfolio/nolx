@@ -336,6 +336,37 @@ const jobs = {
 };
 
 // ---------------------------------------------------------------- حاجات متفرقة
+// أفعال الجروب ومنطق فشلها. المفاتيح دي جاية من عمليات واتساب نفسها
+// (أكواد الأخطاء)، والرد بيقول اللي حصل بالعربي من غير ما يقول أي اسم داخلي.
+const GROUP_VERBS = {
+  kick: 'طرد',
+  ban: 'طرد وحظر',
+  block: 'حظر',
+  unblock: 'فك حظر',
+  restrict: 'تقييد',
+  delete: 'مسح رسالة',
+  pin: 'تثبيت رسالة',
+  mention: 'منشن',
+  warn: 'تحذير',
+  warnings: 'عرض التحذيرات',
+  reset_warn: 'تصفير التحذيرات',
+  revoke: 'تصفير لينك الدعوة',
+  revoke_invite: 'تصفير لينك الدعوة'
+};
+
+const GROUP_FAILURES = {
+  bot_not_admin: 'مش أدمن في الجروب، فمقدرش أنفذ ده. رقّيني أدمن وأنا أنفذه.',
+  target_is_admin: 'اللي طلبته أدمن في الجروب، ومش هشيله.',
+  target_is_bot: 'ده أنا نفسي.',
+  target_is_owner: 'ده رقمك أنت، ومش هعمل ده.',
+  target_not_found: 'مش لاقي الشخص ده في الجروب.',
+  target_ambiguous: 'فيه أكتر من واحد بالاسم ده، ومش هخمن.',
+  unsupported: 'واتساب مش بيسمح بتقييد عضو واحد. أقدر أطرده، أو أخلي الكتابة للأدمن بس.',
+  not_connected: 'واتساب مش متصل دلوقتي، فمفيش حاجة اتنفذت.',
+  not_group: 'الشات ده مش جروب.',
+  bad_target: 'مش واضح مين المقصود، فمفيش حاجة اتنفذت.'
+};
+
 const services = {
   scheduledDone: ({ text = '' } = {}) => (String(text || '').trim() ? String(text) : 'خلصت المهمة المجدولة، ومفيش نتيجة أكتبها.'),
   scheduledFailed: 'المهمة المجدولة وقعت وأنا بنفذها. جرب تاني بعد شوية.',
@@ -371,7 +402,52 @@ const services = {
     connectionReplaced: 'واتساب: نسخة تانية فتحت بنفس الجلسة، فقفلت القناة.',
     reconnectLimit: 'واتساب: الاتصال بيفصل ورا بعضه، فوقفت المحاولات بدل ما الرقم يتحظر. التشغيل الجاي هيحاول من الأول.',
     pairTimeout: 'واتساب: الكود ماتكتبش في الوقت المحدد، فقفلت القناة. شغلني تاني لما تكون جاهز.'
-  }
+  },
+
+  // ------------- أوامر الجروب -------------
+  // كل سطر هنا بيتقال في الجروب، فمخاطبة مباشرة ومفيش أي لغة داخلية.
+  groupConfirmRequest: ({ actions = [], minutes = 2 } = {}) => {
+    const list = actions
+      .map((a) => `• ${GROUP_VERBS[a.action] || 'أمر'}${a.target ? ' ' + String(a.target) : ''}`)
+      .join('\n');
+    return [
+      'هعمل ده:',
+      list,
+      '',
+      'رد «أيوه» لو ده اللي عايزه، أو «لأ» لو مش عايزه.',
+      `لو مردتش في خلال ${count(minutes, 'دقيقة', 'دقيقتين', 'دقايق')}، الطلب بيتلغي لوحده.`
+    ].filter((l) => l !== null && l !== undefined).join('\n');
+  },
+  groupConfirmExpired: 'الطلب اللي كان مستني تأكيد فات وقته واتلغى. اكتب الأمر تاني لو لسه عايزه.',
+  groupCancelled: 'تمام، لغيت الطلب. مفيش حاجة اتنفذت.',
+  groupCantRead: 'مش فاهم الرسالة دي كأمر. اكتبها أوضح، زي: اطرد محمد.',
+  groupNotAnOrder: 'دي مش أمر إداري، فمفيش حاجة هتتنفذ.',
+  groupWarn: ({ name = '', count = 1, limit = 3 } = {}) => `تحذير لـ ${name} (${count} من ${limit}).`,
+  groupWarnRemoved: ({ name = '', count = 3, limit = 3 } = {}) => `${name} وصل ${count} من ${limit} تحذيرات، فطردته.`,
+  groupWarnThreshold: ({ name = '', count = 1, limit = 3 } = {}) => `وصل تحذير ${name} للحد (${limit}). أطرده؟ رد «أيوه» أو «لأ».`,
+  groupWarnReset: ({ name = '' } = {}) => `صفّرت تحذيرات ${name}. العدّ رجع من الأول.`,
+  groupWarnList: ({ rows = [] } = {}) => {
+    if (!rows.length) return 'مفيش تحذيرات مسجلة لحد.';
+    const lines = rows.map((r) => `• ${r.name || r.number || 'عضو'} — ${r.count}`);
+    return ['التحذيرات في الجروب:', ...lines].join('\n');
+  },
+  groupDone: ({ actions = [] } = {}) => `اتنفذ: ${actions.map((a) => GROUP_VERBS[a] || a).join('، ')}.`,
+  groupFailure: ({ code = '', candidates = null } = {}) => {
+    const base = GROUP_FAILURES[String(code || '')] || 'مش قادر أنفذ الطلب ده، ومفيش حاجة اتعملت.';
+    // اسم بيطابق أكتر من واحد: بنسمّي المرشحين بدل ما نختار واحد منهم.
+    if (String(code) !== 'target_ambiguous' || !Array.isArray(candidates) || !candidates.length) return base;
+    const lines = candidates.map((c) => `• ${c.name || '(من غير اسم)'} — ${c.number || ''}`.trimEnd());
+    return [base, ...lines, 'اكتب رقم اللي تقصده.'].join('\n');
+  },
+  groupNoSocket: 'واتساب مش متصل دلوقتي، فمفيش حاجة اتنفذت. جرب بعد شوية.',
+  groupNoGroup: 'مفيش جروب متسجل في الإعدادات، فمفيش جروب أشتغل فيه.',
+  groupWrongChat: 'الأمر ده بيتنفذ من شاتك أنت بس، مش من جوه الجروب.',
+  groupManyGroups: ({ groups = [] } = {}) => [
+    'فيه أكتر من جروب متسجل، ومحتاج أعرف أنهي واحد:',
+    ...groups.map((g) => `• ${g}`),
+    '',
+    'اكتب اسم الجروب اللي عايزه مع الأمر.'
+  ].join('\n')
 };
 
 // كل سطر بيوصل لصاحبه، مفلطح: { key, text, meta }. الدالة دي بتستخدمها
@@ -416,6 +492,15 @@ const SAMPLES = {
   'jobs.waiting': { goal: 'تقرير', why: 'محتاج كود' },
   'jobs.channelFallback': { label: 'واتساب' },
   'services.scheduledDone': { text: 'خلصت' },
+  'services.groupConfirmRequest': { actions: [{ action: 'kick', target: 'محمد' }], minutes: 2 },
+  'services.groupDone': { actions: ['kick', 'mention'] },
+  'services.groupWarn': { name: 'محمد', count: 1, limit: 3 },
+  'services.groupWarnThreshold': { name: 'محمد', count: 3, limit: 3 },
+  'services.groupWarnRemoved': { name: 'محمد', count: 3, limit: 3 },
+  'services.groupWarnReset': { name: 'محمد' },
+  'services.groupWarnList': { rows: [{ name: 'محمد', number: '2010', count: 2 }] },
+  'services.groupFailure': { code: 'target_is_admin', action: 'kick' },
+  'services.groupManyGroups': { groups: ['جروب العيلة'] },
   'services.deployCheckin': { what: 'بيحفظ حالته', hint: 'ابعتله طلب' },
   'services.pairingCode': { code: 'ABCD-EFGH', number: '2010' },
   'services.qrBlocked': { reason: 'الكود فشل' }

@@ -329,6 +329,43 @@ CREATE TABLE IF NOT EXISTS job_messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_job_messages_pending ON job_messages(status, id);
+
+-- أوامر الجروب المستنية تأكيد. كل طلب بيتسجل هنا برقم صاحبه وبالجروب،
+-- والتأكيد بيتقري من نفس الرقم بس. الصفوف بتفضل كسجل ليه اتنفذ وليه اتلغي.
+CREATE TABLE IF NOT EXISTS group_actions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  group_jid TEXT NOT NULL,
+  sender_jid TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target_jid TEXT,
+  target_name TEXT,
+  payload_json TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL,
+  expires_at TEXT,
+  decided_at TEXT,
+  result TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_group_actions_pending ON group_actions(group_jid, sender_jid, status);
+
+-- تحذيرات الأعضاء. العدّاد ده سجل قرار عن شخص، فبيتخزن في نفس قاعدة البيانات
+-- اللي فيها الجلسة: بيفضل بعد إعادة التشغيل. التحذير اللي فشل مش بيتسجل،
+-- والطرد بيقفل التحذيرات المفتوحة عشان الشخص ميفضلش محسوب كإنه لسه موجود.
+CREATE TABLE IF NOT EXISTS group_warnings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  group_jid TEXT NOT NULL,
+  member_jid TEXT NOT NULL,
+  member_number TEXT,
+  member_name TEXT,
+  warned_by TEXT,
+  reason TEXT,
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TEXT NOT NULL,
+  closed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_group_warnings_member ON group_warnings(group_jid, member_jid, status);
 `;
 
 function initSchema(db) {

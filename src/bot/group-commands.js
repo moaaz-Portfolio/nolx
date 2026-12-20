@@ -1,0 +1,384 @@
+'use strict';
+// أوامر الجروب: من رسالة مكتوبة بالمصري لأمر إداري على واتساب.
+//
+// الترتيب مقصود، وكل خطوة بتمنع اللي بعدها:
+//   0) الشرط اللي بيفتح الكلام أصلاً: منشن للبوت أو رد على رسالة منه. مش
+//      متوجه له = مفيش سلطة، مفيش موديل، مفيش رد. الشرط ده قبل السلطة، عشان
+//      رسالة عادية في الجروب عمرها ما توصل للموديل حتى من رقم صاحبه نفسه.
+//   1) الحاجز البنيوي: الرقم ده مسموح له يأمر في الجروب ده؟ لأ = مفيش أي
+//      استدعاء للموديل أصلاً، ومفيش أي رد.
+//   2) لو فيه طلب مستني تأكيد من نفس الرقم: الموديل بيقرا الرسالة الجديدة
+//      ويقول تأكيد ولا إلغاء ولا أمر جديد. الرد مش كلمة في قايمة.
+//   3) غير كده: الموديل بيحوّل الرسالة لأمر. مش فاهم = مفيش تنفيذ.
+//   4) الفعل اللي بيشيل أو بيقيّد شخص بيتحول لطلب تأكيد مكتوب، ومفيش تنفيذ
+//      قبل ما صاحب الأمر يأكد.
+//
+// الموديل بيقرا وبيحوّل، ومش بينفذ. التنفيذ كله في whatsapp-groups، وكل دالة
+// هناك بتتحقق تاني من الأدمن وهوية الهدف.
+const { ACTIONS } = require('../security/group-authority');
+
+function parseJsonObject(text) {
+  const raw = String(text == null ? '' : text).trim();
+  if (!raw) return null;
+  const fenced = raw.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+  const candidates = [fenced];
+  const start = fenced.indexOf('{');
+  const end = fenced.lastIndexOf('}');
+  if (start >= 0 && end > start) candidates.push(fenced.slice(start, end + 1));
+  for (const c of candidates) {
+    try {
+      const v = JSON.parse(c);
+      if (v && typeof v === 'object') return v;
+    } catch (_) { /* بنجرب اللي بعده */ }
+  }
+  return null;
+}
+
+const ORDER_SYSTEM = [
+  'بتقرا رسالة مكتوبة في جروب واتساب، ومهمتك تحوّلها لأمر إداري.',
+  'الأوامر المتاحة: kick (طرد من الجروب)، ban (طرد وحظر مع بعض)، block (حظر الرقم: مبيعدرش يبعت للبوت في الخاص)، unblock (فك الحظر)، restrict (تقييد)، revoke (تصفير لينك الدعوة عشان اللي اتطرد ميرجعش باللينك القديم)، mention (منشن)، delete (مسح رسالة)، pin (تثبيت رسالة).',
+  'رجّع JSON بس، بالشكل ده: {"actions":[{"action":"kick","target":"اسم أو رقم"}]}',
+  'لو الرسالة فيها أكتر من أمر (مثال: "اطرده واعمله منشن") رجّعهم كلهم في نفس المصفوفة.',
+  'لو الرسالة مش أمر إداري، رجّع {"actions":[]}.',
+  'مهم: target لازم يكون موجود في قايمة الأعضاء اللي تحت. لو مش موجود أو مش واضح، سيب target فاضي — متخمنش اسم.',
+  'لو الأمر على رسالة (مسح/تثبيت)، متحطش target، وسيب النص زي ما هو.'
+].join('\n');
+
+const CONFIRM_SYSTEM = [
+  'فيه طلب إداري مستني تأكيد من الشخص اللي أمر بيه، ودي رسالته الجديدة.',
+  'قول هو بيأكد التنفيذ ولا بيلغيه ولا ده أمر جديد/كلام تاني.',
+  'رجّع JSON بس: {"decision":"approve"} أو {"decision":"deny"} أو {"decision":"new"}.',
+  'التأكيد لازم يكون واضح. لو الرسالة مش بتأكد صراحة، قول new.'
+].join('\n');
+
+function createGroupCommands({ config, logger, db, provider, authority, groups, warnings, send, note }) {
+  const wa = (config && config.whatsapp) || {};
+  const g = wa.groups || {};
+  const ttlSec = Number(g.confirmTtlSec) > 0 ? Number(g.confirmTtlSec) : 120;
+  // كام تحذير قبل الطرد، وهل الطرد عند الحد بيتنفذ لوحده. الافتراضي: ٣،
+  // والطرد تلقائي عند الحد — قراره هو، ومختلف عن الأمر المباشر "اطرده" اللي
+  // بيسأل قبل التنفيذ.
+  const warnLimit = Math.max(1, Number(g.warnLimit) || 3);
+  const warnAuto = g.warnAuto !== false;
+  const maxMembers = 60;
+
+  const now = () => new Date().toISOString();
+  const log = (action, detail) => {
+    try { if (note) note(action, detail); } catch (_) {}
+  };
+  const audit = (actor, action, detail) => {
+    try {
+      db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
+        [null, `group:${actor}`, action, typeof detail === 'string' ? detail : JSON.stringify(detail), now()]);
+    } catch (_) {}
+  };
+
+  function pendingFor(groupJid, senderNumber) {
+    return db.get(
+      `SELECT * FROM group_actions WHERE group_jid = ? AND sender_jid = ? AND status = 'pending'
+       ORDER BY id DESC LIMIT 1`, [String(groupJid), String(senderNumber)]
+    );
+  }
+
+  function expire(row) {
+    db.run("UPDATE group_actions SET status = 'expired', decided_at = ? WHERE id = ?", [now(), row.id]);
+    log('wa.group.confirm_expired', `${row.id} ${row.action}`);
+  }
+
+  function addPending({ groupJid, senderNumber, actions }) {
+    const expires = new Date(Date.now() + ttlSec * 1000).toISOString();
+    const summary = actions.map((a) => `${a.action}:${a.target || a.text || ''}`).join(' + ');
+    const r = db.run(
+      `INSERT INTO group_actions (group_jid, sender_jid, action, target_jid, target_name, payload_json, status, created_at, expires_at)
+       VALUES (?,?,?,?,?,?,?,?,?)`,
+      [String(groupJid), String(senderNumber), summary.slice(0, 80), null, null, JSON.stringify(actions), 'pending', now(), expires]
+    );
+    return r.lastInsertRowid;
+  }
+
+  function finish(row, status, result) {
+    db.run('UPDATE group_actions SET status = ?, decided_at = ?, result = ? WHERE id = ?',
+      [status, now(), JSON.stringify(result || null).slice(0, 500), row.id]);
+  }
+
+  async function ask(system, user) {
+    if (!provider || typeof provider.chat !== 'function') throw new Error('مفيش موديل');
+    const out = await provider.chat({
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user }
+      ],
+      temperature: 0
+    });
+    const text = out && out.message ? out.message.content : '';
+    return parseJsonObject(text);
+  }
+
+  function memberLines(list) {
+    return list.slice(0, maxMembers).map((p) => {
+      const bits = [`- ${p.name || '(من غير اسم)'} — ${p.number || p.jid}`];
+      if (p.admin) bits.push('[أدمن]');
+      if (p.isBot) bits.push('[البوت]');
+      return bits.join(' ');
+    }).join('\n');
+  }
+
+  async function parseOrder({ groupJid, text }) {
+    let list = [];
+    try { list = await groups.participants(groupJid); } catch (err) {
+      logger.warn('جروب: مش قادر أقرا الأعضاء —', err.message);
+    }
+    const user = [
+      `الأعضاء:\n${memberLines(list) || '(مش قادر أقراهم)'}`,
+      `الرسالة: ${String(text || '').slice(0, 500)}`
+    ].join('\n\n');
+    const parsed = await ask(ORDER_SYSTEM, user);
+    if (!parsed || !Array.isArray(parsed.actions)) return [];
+    return parsed.actions
+      .filter((a) => a && typeof a.action === 'string')
+      .map((a) => ({
+        action: String(a.action).toLowerCase().trim(),
+        target: a.target == null ? '' : String(a.target).trim(),
+        text: a.text == null ? '' : String(a.text).trim()
+      }))
+      .filter((a) => ACTIONS[a.action] || a.action === 'none')
+      .filter((a) => a.action !== 'none');
+  }
+
+  async function classifyConfirmation({ row, text }) {
+    const actions = JSON.parse(row.payload_json || '[]');
+    const what = actions.map((a) => `${ACTIONS[a.action] ? ACTIONS[a.action].verb : a.action} ${a.target || ''}`.trim()).join(' + ');
+    const parsed = await ask(CONFIRM_SYSTEM, `الطلب المستني: ${what}\nرسالته الجديدة: ${String(text || '').slice(0, 300)}`);
+    const d = parsed && String(parsed.decision || '').toLowerCase();
+    if (d === 'approve' || d === 'deny' || d === 'new') return d;
+    return 'new';
+  }
+
+  // التحذير: الرسالة بتتبعت الأول، والتسجيل بعدها. لو الإرسال وقع، مفيش صف
+  // ومفيش عدّ — العدّاد مش بيرتفع على حاجة ما حصلتش.
+  async function warnMember({ groupJid, senderNumber, target, reason }) {
+    const copy = require('../bot/copy');
+    const t = await groups.resolveTarget(groupJid, target);
+    if (t.isBot) {
+      const e = new Error('ده البوت نفسه');
+      e.code = 'target_is_bot';
+      throw e;
+    }
+    if (t.isOwner) {
+      const e = new Error('ده صاحب البوت');
+      e.code = 'target_is_owner';
+      throw e;
+    }
+    if (!warnings) throw new Error('مفيش مخزن تحذيرات في التشغيل ده');
+    const next = warnings.count(groupJid, t.jid) + 1;
+    await send(groupJid, copy.services.groupWarn({ name: t.name || t.number || 'العضو', count: next, limit: warnLimit }));
+    warnings.warn({
+      groupJid, memberJid: t.jid, memberNumber: t.number, memberName: t.name,
+      by: senderNumber, reason: String(reason || '')
+    });
+    const count = warnings.count(groupJid, t.jid);
+    audit(senderNumber, 'wa.group.warn', { target: t.jid, count, limit: warnLimit });
+    if (count < warnLimit) return { action: 'warn', target: t, count, limit: warnLimit, outcome: 'counted' };
+    // وصل الحد: لو الإعدادات بتقول ينفذ لوحده، بينفذ؛ وإلا بيرجع 'ask' واللي
+    // بينادي بيسأل صاحب الأمر الأول.
+    if (warnAuto) {
+      // المسار الوحيد اللي البوت بيعمل فيه فعل على شخص من غير سؤال: الحد
+      // اللي صاحب البوت حدده بنفسه. وبيتبلغ باللي حصل وبالعدّ، فمش ساكت.
+      const removed = await groups.kick(groupJid, t.jid);
+      warnings.closedByRemoval(groupJid, t.jid);
+      await send(groupJid, copy.services.groupWarnRemoved({
+        name: t.name || t.number || 'العضو', count, limit: warnLimit
+      }));
+      audit(senderNumber, 'wa.group.warn_removed', { target: t.jid, count, limit: warnLimit });
+      return { action: 'warn', target: t, count, limit: warnLimit, outcome: 'removed', removed };
+    }
+    return { action: 'warn', target: t, count, limit: warnLimit, outcome: 'ask' };
+  }
+
+  // التنفيذ: المنشن قبل الطرد، لأن اللي اتطرد مش هينفع يتعمله منشن.
+  async function execute({ groupJid, actions, messageId, quoted, senderNumber }) {
+    const ordered = [...actions].sort((a, b) => (a.action === 'mention' ? -1 : b.action === 'mention' ? 1 : 0));
+    const done = [];
+    for (const a of ordered) {
+      try {
+        let res = null;
+        if (a.action === 'kick') res = await groups.kick(groupJid, a.target);
+        else if (a.action === 'ban') res = await groups.ban(groupJid, a.target);
+        else if (a.action === 'restrict') res = await groups.restrict(groupJid, a.target);
+        else if (a.action === 'mention') res = await groups.mention(groupJid, a.text, [a.target]);
+        else if (a.action === 'warn') {
+          res = await warnMember({ groupJid, senderNumber, target: a.target, reason: a.text });
+          if (res.outcome === 'ask') {
+            // وصل الحد ومش مسموح يطرد لوحده: بيسأل صاحب الأمر.
+            const copy = require('../bot/copy');
+            res.asked = addPending({ groupJid, senderNumber, actions: [{ action: 'kick', target: a.target }] });
+            await send(groupJid, copy.services.groupWarnThreshold({
+              name: res.target.name || res.target.number || 'العضو', count: res.count, limit: res.limit
+            }));
+          }
+        }
+        else if (a.action === 'warnings') {
+          res = { action: 'warnings', rows: warnings ? warnings.summary(groupJid) : [] };
+        }
+        else if (a.action === 'reset_warn') {
+          const t = await groups.resolveTarget(groupJid, a.target);
+          const cleared = warnings ? warnings.reset(groupJid, t.jid) : 0;
+          res = { action: 'reset_warn', target: t, cleared };
+        }
+        else if (a.action === 'block') res = await groups.block(a.target, groupJid);
+        else if (a.action === 'unblock') res = await groups.unblock(a.target, groupJid);
+        else if (a.action === 'revoke') res = await groups.revokeInvite(groupJid);
+        else if (a.action === 'delete') res = await groups.deleteMessage(groupJid, quoted || { messageId });
+        else if (a.action === 'pin') res = await groups.pin(groupJid, quoted || { messageId });
+        // الطرد/الحظر حصل: تحذيرات الشخص المفتوحة بتتقفل، فمش بيفضل محسوب
+        // كإنه لسه في الجروب.
+        if (warnings && res && res.target && (a.action === 'kick' || a.action === 'ban')) {
+          warnings.closedByRemoval(groupJid, res.target.jid);
+        }
+        done.push({ action: a.action, ok: true, result: res });
+        audit(senderNumber, `wa.group.${a.action}`, { target: a.target, result: res });
+      } catch (err) {
+        done.push({ action: a.action, ok: false, code: err.code || null, message: err.message });
+        audit(senderNumber, `wa.group.${a.action}.failed`, { target: a.target, code: err.code || null, message: err.message });
+        // أول فشل بيوقف الباقي: لو الطرد فشل مش معنى كده نكمل على حاجة تانية.
+        break;
+      }
+    }
+    return done;
+  }
+
+  function replyFor(done) {
+    const bad = done.find((d) => !d.ok);
+    if (!bad) return null;
+    const copy = require('../bot/copy');
+    return copy.services.groupFailure({ code: bad.code, action: bad.action });
+  }
+
+  async function runActions({ groupJid, senderNumber, actions, messageId, quoted }) {
+    const done = await execute({ groupJid, actions, messageId, quoted, senderNumber });
+    const failure = replyFor(done);
+    if (failure) await send(groupJid, failure);
+    else {
+      const copy = require('../bot/copy');
+      // الرد الافتراضي بيسمّي اللي اتنفذ؛ وقراءة التحذيرات وتصفيرها ليهم رد
+      // فيه الأرقام نفسها، مش كلمة عامة.
+      const lines = [];
+      for (const d of done) {
+        if (d.result && d.result.action === 'warnings') lines.push(copy.services.groupWarnList({ rows: d.result.rows }));
+        else if (d.result && d.result.action === 'reset_warn') {
+          const t = d.result.target || {};
+          lines.push(copy.services.groupWarnReset({ name: t.name || t.number || '' }));
+        }
+      }
+      if (!lines.length) lines.push(copy.services.groupDone({ actions: done.map((d) => d.action) }));
+      await send(groupJid, lines.join('\n'));
+    }
+    return done;
+  }
+
+  async function handle({ groupJid, senderJid, senderNumber, senderName, text, quoted, messageId, mentioned = false, replyToBot = false }) {
+    const copy = require('../bot/copy');
+    if (!g.enabled) return { ignored: 'disabled' };
+    if (!groups.isGroup(groupJid)) return { ignored: 'not_group' };
+
+    // ٠) الشرط البنيوي اللي بيفتح الكلام: منشن للبوت أو رد على رسالة منه.
+    // مش كلمة في قايمة ومش تقدير الموديل: الحقيقة دي بتتقرا من الرسالة نفسها
+    // في القناة (mentionedJid / صاحب الرسالة المردود عليها). رسالة عادية في
+    // الجروب — حتى من رقم صاحب البوت — مبتوصلش للموديل ولا بتعمل حاجة.
+    if (!mentioned && !replyToBot) return { ignored: 'not_addressed' };
+
+    // ١) الحاجز: مين يحق له يأمر. مفيش موديل، مفيش رد، مفيش تنفيذ.
+    if (!authority.isCommander({ groupJid, senderNumber })) {
+      audit(senderNumber || 'unknown', 'wa.group.denied', { group: groupJid, sender: senderJid });
+      log('wa.group.denied', `${senderNumber || senderJid} في ${groupJid}`);
+      return { ignored: 'not_commander' };
+    }
+
+    const body = String(text || '').trim();
+    if (!body) return { ignored: 'empty' };
+
+    // 2) طلب مستني تأكيد من نفس الرقم
+    const pending = pendingFor(groupJid, senderNumber);
+    if (pending) {
+      if (pending.expires_at && Date.parse(pending.expires_at) < Date.now()) {
+        expire(pending);
+        await send(groupJid, copy.services.groupConfirmExpired());
+        return { handled: 'confirm_expired', id: pending.id };
+      }
+      let decision = 'new';
+      try {
+        decision = await classifyConfirmation({ row: pending, text: body });
+      } catch (err) {
+        logger.warn('جروب: مش قادر أقرا رد التأكيد —', err.message);
+        await send(groupJid, copy.services.groupCantRead());
+        return { handled: 'confirm_unreadable', id: pending.id };
+      }
+      if (decision === 'deny') {
+        finish(pending, 'denied', null);
+        await send(groupJid, copy.services.groupCancelled());
+        return { handled: 'denied', id: pending.id };
+      }
+      if (decision === 'approve') {
+        const actions = JSON.parse(pending.payload_json || '[]');
+        const done = await runActions({ groupJid, senderNumber, actions, messageId, quoted });
+        finish(pending, done.every((d) => d.ok) ? 'done' : 'failed', done);
+        return { handled: 'approved', id: pending.id, done };
+      }
+      // أمر جديد: الطلب القديم بيتلغي، والرسالة بتتعامل كأمر جديد.
+      finish(pending, 'superseded', null);
+    }
+
+    // 3) تحويل الرسالة لأمر
+    let actions = [];
+    try {
+      actions = await parseOrder({ groupJid, text: body });
+    } catch (err) {
+      logger.warn('جروب: مش قادر أفهم الأمر —', err.message);
+      await send(groupJid, copy.services.groupCantRead());
+      return { handled: 'unreadable' };
+    }
+    if (!actions.length) {
+      audit(senderNumber, 'wa.group.not_an_order', body.slice(0, 120));
+      if (g.replyOnUnknown) await send(groupJid, copy.services.groupNotAnOrder());
+      return { handled: 'not_an_order' };
+    }
+
+    // 4) الفعل اللي بيشيل أو بيقيّد شخص: تأكيد من صاحب الأمر الأول
+    const decision = actions.map((a) => authority.decide({ groupJid, senderNumber, action: a.action }));
+    const needsConfirm = decision.some((d) => d.needsConfirmation);
+    if (needsConfirm) {
+      const id = addPending({ groupJid, senderNumber, actions });
+      audit(senderNumber, 'wa.group.confirm_requested', { id, actions });
+      await send(groupJid, copy.services.groupConfirmRequest({
+        actions: actions.map((a) => ({ action: a.action, target: a.target })),
+        minutes: Math.max(1, Math.round(ttlSec / 60))
+      }));
+      return { handled: 'confirm_requested', id, actions };
+    }
+
+    const done = await runActions({ groupJid, senderNumber, actions, messageId, quoted });
+    return { handled: 'done', done };
+  }
+
+  // التحذير من برّه (أداة الشات الخاص): نفس الدالة اللي مسار الجروب بيستخدمها،
+  // فالقواعد واحدة في المكانين.
+  async function warn({ groupJid, senderNumber, target, reason }) {
+    if (!g.enabled) return { error: 'disabled' };
+    return warnMember({ groupJid, senderNumber, target, reason });
+  }
+
+  // قراءة العدّ وتصفيره من برّه (أداة الشات الخاص).
+  function warnSummary(groupJid) {
+    return warnings ? warnings.summary(groupJid) : [];
+  }
+
+  async function resetWarnings({ groupJid, target }) {
+    if (!warnings) return { error: 'disabled' };
+    const t = await groups.resolveTarget(groupJid, target);
+    return { target: t, cleared: warnings.reset(groupJid, t.jid) };
+  }
+
+  return { handle, warn, warnMember, warnSummary, resetWarnings, parseJsonObject, pendingFor, ttlSec, warnLimit, warnAuto };
+}
+
+module.exports = { createGroupCommands, parseJsonObject, ORDER_SYSTEM, CONFIRM_SYSTEM };

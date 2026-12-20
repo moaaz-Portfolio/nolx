@@ -21,6 +21,7 @@ const fs = require('fs');
 const path = require('path');
 const { splitMessage } = require('../utils/text');
 const { loadBaileys, openAuthState, qrToPng } = require('./whatsapp-auth');
+const { createChatScope } = require('../security/chat-scope');
 
 const PREFIX = 'wa:';
 const MAX_TEXT = 3500; // واتساب بيقبل أطول، بس الرسالة الطويلة بتتقري وحش
@@ -56,7 +57,7 @@ function shouldAnnounceConnected({ ready, openedAt, now, stableMs = READY_STABLE
   return Number(now) - Number(openedAt) >= Math.max(0, Number(stableMs) || 0);
 }
 
-function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBlocked, onReady, onFatal, onLog, socketFactory }) {
+function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBlocked, onReady, onFatal, onLog, onGroupMessage, scope, socketFactory }) {
   const baileys = loadBaileys();
   const { jidNormalizedUser, normalizeMessageContent } = baileys;
 
@@ -64,6 +65,10 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
   const ownerNumbers = Array.isArray(waCfg.ownerNumbers) ? waCfg.ownerNumbers : [];
   const ownerPn = new Set(ownerNumbers.map((n) => `${n}@s.whatsapp.net`));
   const ownerLid = new Set((waCfg.ownerLids || []).map((l) => `${l}@lid`));
+  // نطاق المحادثات: الحاجز البنيوي اللي بيتنفذ قبل أي قراءة أو رد. بيتعمل هنا
+  // لو محدش مرّره، ومن غير قايمة جروبات بيرجع "رقم صاحب البوت بس" — يعني
+  // الافتراضي هو الرفض.
+  const chatScope = scope || createChatScope({ config, logger, note: (a, d) => note(a, d) });
   const maxReconnects = Number.isFinite(Number(waCfg.maxReconnects)) ? Number(waCfg.maxReconnects) : 4;
   // كود الربط بدل الـQR: أسهل على الموبايل، ومفيش صورة لازم تتلقط.
   const pairNumber = String(waCfg.pairNumber || '').replace(/[^0-9]/g, '');
@@ -130,19 +135,25 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
 
   // الـLID اللي مش عارفين رقمه: بنحاول نحوّله، ولو مقدرناش بنسجله في اللوج
   // عشان صاحب البوت يضيفه في WA_OWNER_LIDS بدل ما يفضل مستني رد مش جاي.
+  async function toPn(jid) {
+    const j = normalize(jid);
+    if (!j.endsWith('@lid')) return j;
+    if (lidCache.has(j)) return lidCache.get(j);
+    try {
+      const pn = await sock.signalRepository.lidMapping.getPNForLID(j);
+      if (pn) {
+        const norm = normalize(pn);
+        lidCache.set(j, norm);
+        return norm;
+      }
+    } catch (_) {}
+    return j;
+  }
+
   async function resolveOwnerFromLid(msg) {
     const jid = normalize(msg.key && msg.key.remoteJid);
     if (!jid.endsWith('@lid')) return false;
-    if (lidCache.has(jid)) return ownerPn.has(lidCache.get(jid));
-    try {
-      const pn = await sock.signalRepository.lidMapping.getPNForLID(jid);
-      if (pn) {
-        const norm = normalize(pn);
-        lidCache.set(jid, norm);
-        return ownerPn.has(norm);
-      }
-    } catch (_) {}
-    return false;
+    return ownerPn.has(await toPn(jid));
   }
 
   async function canonicalChatKey(msg) {
@@ -182,9 +193,53 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
     return '';
   }
 
-  function isGroupOrBroadcast(jid) {
-    const j = String(jid || '');
-    return j.endsWith('@g.us') || j === 'status@broadcast' || j.endsWith('@broadcast') || j.endsWith('@newsletter');
+  // الرسالة اللي الأمر مردود عليها (لمسح أو تثبيت). المفتاح بيتجمّع هنا لأن
+  // مسح رسالة حد تاني محتاج معرفة صاحبها.
+  function contextOf(msg) {
+    const content = normalizeMessageContent(msg.message) || {};
+    return (content.extendedTextMessage && content.extendedTextMessage.contextInfo)
+      || (content.imageMessage && content.imageMessage.contextInfo)
+      || (content.videoMessage && content.videoMessage.contextInfo)
+      || {};
+  }
+
+  function quotedOf(msg) {
+    const ctx = contextOf(msg);
+    const id = ctx.stanzaId || null;
+    if (!id) return null;
+    return {
+      messageId: String(id),
+      participant: ctx.participant ? normalize(ctx.participant) : null,
+      fromMe: ctx.fromMe === true
+    };
+  }
+
+  // هوية البوت نفسه على واتساب: الرقم اللي السوكت شايف نفسه بيه، والـLID لو
+  // موجود. الاتنين بيتقارنوا بالـjid اللي في الرسالة.
+  function botJids() {
+    const out = new Set();
+    const u = (sock && sock.user) || {};
+    for (const raw of [u.id, u.lid]) {
+      if (!raw) continue;
+      try { out.add(normalize(raw)); } catch (_) {}
+      const num = String(raw).split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
+      if (num) out.add(`${num}@s.whatsapp.net`);
+    }
+    return out;
+  }
+
+  // الشرط اللي بيخلي البوت يفتح بقه في جروب: منشن ليه، أو رد على رسالة منه.
+  // ده بيتقرا من الرسالة نفسها (mentionedJid / صاحب الرسالة المردود عليها)،
+  // مش من كلمة في قايمة ولا من قرار الموديل. اللي مش متوجه له مبيوصلش لأي
+  // حاجة بعد كده خالص.
+  function addressedToBot(msg) {
+    const ctx = contextOf(msg);
+    const mine = botJids();
+    const list = Array.isArray(ctx.mentionedJid) ? ctx.mentionedJid : [];
+    const mentioned = list.some((j) => mine.has(normalize(j)));
+    const participant = ctx.participant ? normalize(ctx.participant) : '';
+    const replyToBot = !!participant && mine.has(participant);
+    return { mentioned, replyToBot };
   }
 
   async function handleUpsert(event) {
@@ -193,29 +248,67 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
       try {
         const key = msg.key || {};
         if (key.fromMe) continue;
-        if (!key.remoteJid) continue;
-        if (isGroupOrBroadcast(key.remoteJid)) continue;
+        const rawJid = normalize(key.remoteJid);
+        if (!rawJid) continue;
+
+        // ١) الحاجز البنيوي. شات مش في النطاق = مفيش قراءة، مفيش رد، ومفيش
+        // استدعاء للموديل. الشرط ده بيتنفذ هنا قبل أي حاجة تانية، ومفيش مسار
+        // تاني في القناة بيوصل للمعالج من غيره. الـLID بيتحول لرقم الأول لو
+        // السوكت عارف التحويل، وإلا بيفضل LID ومش بيطابق حاجة = مرفوض.
+        const jid = rawJid.endsWith('@lid') ? await toPn(rawJid) : rawJid;
+        if (!chatScope.isAllowedJid(jid) && !chatScope.isAllowedJid(rawJid)) {
+          logger.warn(`واتساب: رسالة من شات برّه النطاق (${rawJid}) — اتجاهلت`);
+          note('wa.out_of_scope', `read ${rawJid.slice(0, 60)}`);
+          continue;
+        }
+
         if (key.id) {
           if (seen.has(key.id)) continue;
           seen.add(key.id);
           if (seen.size > 500) seen.delete(seen.values().next().value);
         }
 
-        const owner = isOwnerMessage(msg) || (await resolveOwnerFromLid(msg));
-        const chatKey = await canonicalChatKey(msg);
         const text = textOf(msg);
 
-        if (!owner) {
-          // الغريب بيتمسح من غير رد، بس بيتسجل. الـLID بيتطبع عشان لو ده
-          // صاحب البوت والرقم مش ظاهر، نضيفه من غير تخمين.
-          logger.warn(`واتساب: رسالة من ${chatKey} (مش صاحب البوت) — اتجاهلت`);
-          note('wa.denied', chatKey);
-          if (onInbound) {
-            await onInbound({
-              chatKey, fromId: jidOf(chatKey), text, channel: 'whatsapp',
-              isOwner: false, displayName: msg.pushName || null
+        // ٢) الجروب: مفيش موديل ومفيش رد من هنا. الأمر بيروح لمسار أوامر
+        // الجروب، وهو اللي بيقرا رقم اللي كتب قبل أي حاجة.
+        if (chatScope.isGroupJid(jid)) {
+          const senderRaw = normalize(key.participant || key.participantAlt || '');
+          if (!senderRaw) {
+            note('wa.group_no_sender', jid);
+            continue;
+          }
+          // اللي كتب ممكن يوصل LID كمان. بنحوله لرقم عشان مقارنة السلطة
+          // تبقى بالرقم الحقيقي؛ ولو فضل LID مش معروف، مش بيطابق صاحب
+          // البوت وبالتالي مش بيأمر.
+          const senderJid = senderRaw.endsWith('@lid') ? await toPn(senderRaw) : senderRaw;
+          if (!text) continue;
+          if (onGroupMessage) {
+            const addressed = addressedToBot(msg);
+            await onGroupMessage({
+              groupJid: jid,
+              senderJid,
+              senderNumber: chatScope.bareNumber(senderJid),
+              senderName: msg.pushName || null,
+              text,
+              messageId: key.id || null,
+              quoted: quotedOf(msg),
+              mentioned: addressed.mentioned,
+              replyToBot: addressed.replyToBot
             });
           }
+          continue;
+        }
+
+        // ٣) الشات الخاص الوحيد المسموح: شات صاحب البوت مع البوت.
+        const owner = isOwnerMessage(msg) || (await resolveOwnerFromLid(msg));
+        const chatKey = await canonicalChatKey(msg);
+
+        if (!owner) {
+          // الحاجز فوق كان المفروض يمنع ده، ولو وصل هنا يبقى الحاجز مش شغال.
+          // بنرفض برضه ونسجل، ومنبعتش ولا كلمة.
+          logger.warn(`واتساب: رسالة من ${chatKey} (مش رقم صاحب البوت) — اتجاهلت`);
+          note('wa.denied', chatKey);
           continue;
         }
 
@@ -368,6 +461,18 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
       };
       stableTimer = setTimeout(() => { stableTimer = null; announce().catch(() => {}); }, READY_STABLE_MS);
       if (stableTimer.unref) stableTimer.unref();
+
+      // أسماء الجروبات في القايمة بتتحول لـjid من ميتاداتا الجروبات اللي البوت
+      // عضو فيها — من غير قراءة أي رسالة. الاسم اللي مش موجود أو متكرر بيفضل
+      // مرفوض، والقناة بتكمل من غيره.
+      try {
+        if (chatScope.pendingNames.length && typeof sock.groupFetchAllParticipating === 'function') {
+          const out = await chatScope.resolveNames(() => sock.groupFetchAllParticipating());
+          logger.info(`واتساب: أسماء جروبات اتحولت ${out.resolved}، و${out.unresolved.length} لسه مش معروفة`);
+        }
+      } catch (err) {
+        logger.warn('واتساب: تحويل أسماء الجروبات فشل —', err.message);
+      }
       return;
     }
 
@@ -476,6 +581,9 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
 
   async function sendMessage(chatKey, text, extra = {}) {
     const jid = jidOf(chatKey);
+    // الحاجز التاني: القناة نفسها مش بتبعت في شات برّه النطاق، حتى لو حد ناداها
+    // بالغلط أو بحجة إن ده رد على رسالة.
+    chatScope.assertAllowed(jid, 'send');
     const parts = splitMessage(text, MAX_TEXT);
     let last = null;
     for (const part of parts) {
@@ -488,6 +596,7 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
 
   async function editMessage(chatKey, messageId, text) {
     const jid = jidOf(chatKey);
+    chatScope.assertAllowed(jid, 'edit');
     const key = sentKeys.get(String(messageId));
     if (!key) {
       // بعد إعادة تشغيل، مفتاح الرسالة القديمة مش في الذاكرة. بدل ما التعديل
@@ -501,6 +610,7 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
 
   async function deleteMessage(chatKey, messageId) {
     const jid = jidOf(chatKey);
+    chatScope.assertAllowed(jid, 'delete');
     const key = sentKeys.get(String(messageId));
     if (!key) return null;
     sentKeys.delete(String(messageId));
@@ -510,6 +620,7 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
 
   function sendChatAction(chatKey, action = 'typing') {
     const jid = jidOf(chatKey);
+    chatScope.assertAllowed(jid, 'presence');
     const presence = action === 'typing' ? 'composing' : 'paused';
     try {
       return Promise.resolve(requireSock().sendPresenceUpdate(presence, jid)).catch(() => null);
@@ -520,6 +631,7 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
 
   async function sendPhoto(chatKey, filePath, caption) {
     const jid = jidOf(chatKey);
+    chatScope.assertAllowed(jid, 'send');
     const buf = fs.readFileSync(filePath);
     const sent = await requireSock().sendMessage(jid, { image: buf, caption: caption ? String(caption).slice(0, 1000) : undefined });
     if (sent && sent.key) remember(sent.key);
@@ -528,6 +640,7 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
 
   async function sendDocument(chatKey, filePath, caption) {
     const jid = jidOf(chatKey);
+    chatScope.assertAllowed(jid, 'send');
     const buf = fs.readFileSync(filePath);
     const sent = await requireSock().sendMessage(jid, {
       document: buf,
@@ -556,6 +669,7 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
     start,
     stop,
     isOwnerMessage,
+    scope: chatScope,
     get ready() { return ready; },
     get socket() { return sock; },
     get qrCount() { return qrCount; },

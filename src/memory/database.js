@@ -194,6 +194,7 @@ CREATE TABLE IF NOT EXISTS chat_resume (
   chat_id TEXT PRIMARY KEY,
   line TEXT NOT NULL,
   worth INTEGER NOT NULL DEFAULT 1,
+  bucket TEXT NOT NULL DEFAULT 'normal',
   updated_at TEXT NOT NULL,
   nudged_at TEXT
 );
@@ -255,6 +256,8 @@ function migrate(db) {
   };
   // القناة اللي اتكلم منها المستخدم: telegram أو whatsapp
   addColumn('users', "channel TEXT DEFAULT 'telegram'");
+  // إيقاع المتابعة: مستعجل ولا عادي
+  addColumn('chat_resume', "bucket TEXT NOT NULL DEFAULT 'normal'");
 }
 
 function open(file) {

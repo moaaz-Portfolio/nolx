@@ -1802,7 +1802,7 @@ module.exports = {
     store.db.close();
   });
 
-  await test('٥٥. نقطة الكلام اللي عدّى عليها ٦ ساعات بتطلع رسالة واحدة أول التشغيل', async () => {
+  await test('٥٥. نقطة الكلام القديمة بتطلع رسالة واحدة أول التشغيل', async () => {
     const store = openStore(path.join(tmpdir('resume-due-'), 'r.db'));
     const { nudger, resume, sent } = makeNudger(store);
     resume.save({ chatId: '111', line: 'كنا بنجهز ملف القرض، وفاضل صورة البطاقة', worth: true });
@@ -1820,13 +1820,30 @@ module.exports = {
     store.db.close();
   });
 
-  await test('٥٦. نقطة كلام أحدث من ٦ ساعات مبتطلعش رسالة', async () => {
-    const store = openStore(path.join(tmpdir('resume-fresh-'), 'r.db'));
+  await test('٥٦. العادي بيستنى ٨ ساعات والمستعجل ساعتين', async () => {
+    const store = openStore(path.join(tmpdir('resume-buckets-'), 'r.db'));
     const { nudger, resume, sent } = makeNudger(store);
-    resume.save({ chatId: '111', line: 'كنا بنتكلم عن المحاضرة ١٤', worth: true });
-    const res = await nudger.runStart();
-    assert.strictEqual(res, null);
+    const age = (h) => store.db.run('UPDATE chat_resume SET updated_at = ? WHERE chat_id = ?',
+      [new Date(Date.now() - h * 3600000).toISOString(), '111']);
+    resume.save({ chatId: '111', line: 'كنا بنتكلم عن المحاضرة ١٤', worth: true, bucket: 'normal' });
+    age(7);
+    assert.strictEqual(await nudger.runStart(), null, 'العادي اترجع قبل ٨ ساعات');
     assert.strictEqual(sent.length, 0);
+    age(9);
+    const normal = await nudger.runStart();
+    assert.ok(normal, 'العادي المفروض يرجع بعد ٩ ساعات');
+    assert.strictEqual(sent.length, 1);
+    store.db.run("DELETE FROM sessions WHERE k = 'nudge:last_at'");
+    const n2 = makeNudger(store);
+    n2.resume.save({ chatId: '111', line: 'مستني قرارك في العرض', worth: true, bucket: 'urgent' });
+    store.db.run('UPDATE chat_resume SET updated_at = ? WHERE chat_id = ?', [new Date(Date.now() - 1 * 3600000).toISOString(), '111']);
+    assert.strictEqual(await n2.nudger.runStart(), null, 'المستعجل اترجع قبل ساعتين');
+    assert.strictEqual(n2.sent.length, 0);
+    store.db.run('UPDATE chat_resume SET updated_at = ? WHERE chat_id = ?', [new Date(Date.now() - 3 * 3600000).toISOString(), '111']);
+    const urgent = await n2.nudger.runStart();
+    assert.ok(urgent, 'المستعجل المفروض يرجع بعد ٣ ساعات');
+    assert.strictEqual(n2.sent.length, 1);
+    assert.ok(n2.sent[0].text.includes('العرض'), n2.sent[0].text);
     store.db.close();
   });
 
@@ -1867,6 +1884,10 @@ module.exports = {
     const row = resume.get('111');
     assert.ok(row.line.includes('صورة البطاقة'), row.line);
     assert.strictEqual(row.worth, 1);
+    await tool.handler({ line: 'مستني قرارك', worth: true, bucket: 'urgent' }, ctx);
+    assert.strictEqual(resume.get('111').bucket, 'urgent', 'البكت لازم يتسجل');
+    await tool.handler({ line: 'حاجة عادية', bucket: 'حاجة غريبة' }, ctx);
+    assert.strictEqual(resume.get('111').bucket, 'normal', 'أي بكت غلط يبقى normal');
     await tool.handler({ line: 'شكراً، خلاص', worth: false }, ctx);
     assert.strictEqual(resume.get('111').worth, 0, 'worth=false لازم يتسجل');
     store.db.close();

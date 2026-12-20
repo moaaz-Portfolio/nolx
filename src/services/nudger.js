@@ -11,7 +11,10 @@ function createNudger({ db, loops, resume, channels, config, logger }) {
   const enabled = cfg.enabled !== false;
   const cooldownMin = Number.isFinite(Number(cfg.cooldownMin)) ? Number(cfg.cooldownMin) : 240;
   const maxNudges = Number(cfg.maxNudges) || 2;
-  const resumeSilenceHours = Number(cfg.resumeSilenceHours) || 6;
+  const resumeThresholds = {
+    urgentHours: Number(cfg.resumeUrgentHours) || 2,
+    normalHours: Number(cfg.resumeNormalHours) || 8
+  };
   let timer = null;
   let lastAt = null;
 
@@ -48,7 +51,7 @@ function createNudger({ db, loops, resume, channels, config, logger }) {
   function resumeDue() {
     if (!resume) return null;
     try {
-      const rows = resume.due(resumeSilenceHours);
+      const rows = resume.due(resumeThresholds);
       return rows && rows.length ? rows[0] : null;
     } catch (err) {
       logger.warn('nudge: مقدرتش أقرا نقطة الكلام — ' + err.message);

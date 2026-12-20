@@ -9,7 +9,8 @@ module.exports = [
       type: 'object',
       properties: {
         line: { type: 'string', minLength: 3, maxLength: 300, description: 'سطر واحد: كنا واقفين عند إيه، وإيه اللي بعده' },
-        worth: { type: 'boolean', description: 'صح لو يستاهل نرجع نفتح الكلام، غلط لو الموضوع اتقفل أو انتهى بشكر' }
+        worth: { type: 'boolean', description: 'صح لو يستاهل نرجع نفتح الكلام، غلط لو الموضوع اتقفل أو انتهى بشكر' },
+        bucket: { type: 'string', maxLength: 10, description: 'urgent: حاجة مستنية منه أو قرار أو خطوة بتوقف الباقي أو وقتها محدد. normal: كلام عادي لسه مخلصش. لو مش متأكد خليها normal.' }
       },
       required: ['line']
     },
@@ -18,12 +19,12 @@ module.exports = [
       const row = ctx.resume.save({
         chatId: ctx.chatId,
         line: args.line,
-        worth: args.worth !== false
+        worth: args.worth !== false,
+        bucket: args.bucket
       });
       if (!row) return 'مقدرتش أسجل النقطة: السطر فاضي.';
-      return row.worth
-        ? `سجلت إننا وقفنا عند: ${row.line.slice(0, 120)}`
-        : 'تمام، قفلت الموضوع ومش هفتحه تاني.';
+      if (!row.worth) return 'تمام، قفلت الموضوع ومش هفتحه تاني.';
+      return `سجلت إننا وقفنا عند: ${row.line.slice(0, 120)} (${row.bucket === 'urgent' ? 'مستعجل' : 'عادي'})`;
     }
   }
 ];

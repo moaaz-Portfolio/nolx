@@ -234,7 +234,9 @@ function load() {
       cooldownMin: num(env.NUDGE_COOLDOWN_MIN, 240),
       maxNudges: num(env.NUDGE_MAX, 2),
       ttlDays: num(env.NUDGE_TTL_DAYS, 7),
-      resumeSilenceHours: num(env.NUDGE_RESUME_HOURS, 6)
+      // إمتى نرجع نفتح الكلام: المستعجل بعد ساعتين سكوت، والعادي بعد ٨
+      resumeUrgentHours: num(env.NUDGE_RESUME_URGENT_HOURS, 2),
+      resumeNormalHours: num(env.NUDGE_RESUME_NORMAL_HOURS, 8)
     },
     shell: {
       enabled: env.SHELL_ENABLED === '1',

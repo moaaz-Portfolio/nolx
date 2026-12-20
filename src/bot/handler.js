@@ -137,7 +137,7 @@ function createHandler({
           const row = resume.get(chatId);
           const modelWrote = row && row.updated_at && row.updated_at >= taskStartedAt;
           if (!modelWrote) {
-            resume.save({ chatId, line: `آخر حاجة كنا فيها: ${String(text).slice(0, 200)}`, worth: true });
+            resume.save({ chatId, line: `آخر حاجة كنا فيها: ${String(text).slice(0, 200)}`, worth: true, bucket: 'normal' });
           }
         } catch (_) {}
       }

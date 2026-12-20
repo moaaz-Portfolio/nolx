@@ -1872,6 +1872,75 @@ module.exports = {
     store.db.close();
   });
 
+  function makeTaskHandler(store, agentRun, resume) {
+    const { createHandler } = require('../src/bot/handler');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const sent = [];
+    const channels = {
+      sendMessage: async (chat, text) => { sent.push({ chat, text }); return { message_id: sent.length }; },
+      sendChatAction: async () => {},
+      supportsButtons: () => true
+    };
+    const config = { permissions: { defaultGrant: 1, approvalTimeoutSec: 10, askTimeoutSec: 10 }, limits: { maxMinutes: 1 }, telegram: { ownerId: '111' } };
+    const handler = createHandler({
+      config, logger: quiet, db: store.db, tasks: store.tasks, conversations: store.conversations,
+      facts: store.facts, cost: { record() {}, budgetStatus: () => ({ exceeded: false }), report: () => '' },
+      registry: null, recovery: store.recovery,
+      approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }), audit() {}, request: async () => ({ allowed: true }) },
+      agent: { run: agentRun }, channels, commands: { handle: async () => null },
+      progress: { begin: () => ({ status: async () => {}, finish: async () => {} }) },
+      human: { has: () => false, resolve() {}, waitFor: async () => ({ ok: false }) },
+      loops: null, resume
+    });
+    return { handler, sent };
+  }
+
+  await test('٦٠. لو الموديل ما كتبش نقطة كلام، المعالج بيكتب سطر محايد منسوب لصاحبك', async () => {
+    const store = openStore(path.join(tmpdir('fb-resume-'), 'f.db'));
+    const { createResume } = require('../src/memory/resume');
+    const resume = createResume({ db: store.db });
+    const { handler } = makeTaskHandler(store, async () => ({ text: 'جهزت اللي طلبته.' }), resume);
+    const user = store.conversations.ensureUser({ externalId: '111', username: 'owner', firstName: 'Owner', channel: 'telegram' });
+    const conv = store.conversations.openConversation({ chatId: '111', userId: user.id, title: 't' });
+    await handler.runTask({ chatId: '111', text: 'جهزلي ملف القرض وفاضل صورة البطاقة', userId: user.id, conversationId: conv.id });
+    const row = resume.get('111');
+    assert.ok(row, 'مفيش سطر اتكتب');
+    assert.strictEqual(row.worth, 1);
+    assert.ok(row.line.startsWith('آخر حاجة كنا فيها: '), row.line);
+    assert.ok(row.line.includes('ملف القرض'), row.line);
+    store.db.close();
+  });
+
+  await test('٦١. سطر الموديل بيفضل هو اللي مكتوب، والمعالج مش بيغطيه', async () => {
+    const store = openStore(path.join(tmpdir('fb-model-'), 'f.db'));
+    const { createResume } = require('../src/memory/resume');
+    const resume = createResume({ db: store.db });
+    const { handler } = makeTaskHandler(store, async () => {
+      resume.save({ chatId: '111', line: 'كنا بنجهز ملف القرض، وفاضل صورة البطاقة', worth: true });
+      return { text: 'تمام.' };
+    }, resume);
+    const user = store.conversations.ensureUser({ externalId: '111', username: 'owner', firstName: 'Owner', channel: 'telegram' });
+    const conv = store.conversations.openConversation({ chatId: '111', userId: user.id, title: 't' });
+    await handler.runTask({ chatId: '111', text: 'جهزلي ملف القرض', userId: user.id, conversationId: conv.id });
+    const row = resume.get('111');
+    assert.strictEqual(row.line, 'كنا بنجهز ملف القرض، وفاضل صورة البطاقة', 'سطر الموديل اتغيّر: ' + row.line);
+    store.db.close();
+  });
+
+  await test('٦٢. رسالة ختامية (تمام/شكراً) مبتكتبش سطر متابعة تلقائي', async () => {
+    const store = openStore(path.join(tmpdir('fb-close-'), 'f.db'));
+    const { createResume } = require('../src/memory/resume');
+    const resume = createResume({ db: store.db });
+    const { handler } = makeTaskHandler(store, async () => ({ text: 'العفو.' }), resume);
+    const user = store.conversations.ensureUser({ externalId: '111', username: 'owner', firstName: 'Owner', channel: 'telegram' });
+    const conv = store.conversations.openConversation({ chatId: '111', userId: user.id, title: 't' });
+    for (const closing of ['تمام', 'شكراً', 'خلاص']) {
+      await handler.runTask({ chatId: '111', text: closing, userId: user.id, conversationId: conv.id });
+      assert.strictEqual(resume.get('111'), null, `اتكتب سطر لرسالة ختامية: ${closing}`);
+    }
+    store.db.close();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

@@ -10,12 +10,15 @@ const control = require('../services/control');
 const STOP_WORDS = /^(وقف|وقفي|بس|كفاية|كفايه|بلاش|إلغاء|الغاء|stop|enough|cancel)$/i;
 const YES_WORDS = /^(موافق|موافقه|موافقة|أيوة|ايوه|yes|ok|تمام|انفذ|نفذ)$/i;
 const NO_WORDS = /^(رفض|لأ|لا|no|cancel|الغاء|إلغاء)$/i;
+// كلام ختامي: مش موضوع نرجع نفتحه. لو الرسالة الأخيرة من النوع ده، مفيش
+// سطر متابعة تلقائي — وإلا بقى عندنا بينج مالوش لازمة.
+const CLOSING_WORDS = /^(شكرا|شكراً|تمام|خلاص|ماشي|أوكي|اوكي|اوك|تسلم|ربنا يكرمك|مفيش حاجة|ok|okay|thanks|thank you)[.!،, ]*$/i;
 
 const now = () => new Date().toISOString();
 
 function createHandler({
   config, logger, db, tasks, conversations, facts, cost, registry, recovery,
-  approvals, agent, channels, commands, progress, human, loops = null
+  approvals, agent, channels, commands, progress, human, loops = null, resume = null
 }) {
   // المهمة اللي شغالة دلوقتي في كل شات. بتستخدم عشان ردك على سؤال يظهر في
   // رسالة الحالة بدل ما يتبعت رد جديد.
@@ -125,7 +128,19 @@ function createHandler({
     logger.info(`مهمة #${task.id} بدأت: ${text.slice(0, 80)}`);
 
     try {
+      const taskStartedAt = now();
       const res = await agent.run({ task, chatId, userText: text, history, reporter });
+      // لو الموديل ما كتبش نقطة الكلام بنفسه، بنكتب سطر محايد بيقول الحقيقة:
+      // آخر حاجة صاحبك طلبها، منسوبة له. مش تخمين للي كان مهم.
+      if (resume && text && !CLOSING_WORDS.test(text.trim())) {
+        try {
+          const row = resume.get(chatId);
+          const modelWrote = row && row.updated_at && row.updated_at >= taskStartedAt;
+          if (!modelWrote) {
+            resume.save({ chatId, line: `آخر حاجة كنا فيها: ${String(text).slice(0, 200)}`, worth: true });
+          }
+        } catch (_) {}
+      }
       // مهمة وقفت في النص (وقت/حد أدوات/حد صرف) = حلقة مفتوحة، مش نهاية.
       if (loops && res && (res.status === 'paused' || res.status === 'blocked')) {
         try {

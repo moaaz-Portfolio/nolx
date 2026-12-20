@@ -46,7 +46,7 @@ function quietLogger(logger) {
   return mk();
 }
 
-function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onReady, onFatal, onLog, socketFactory }) {
+function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBlocked, onReady, onFatal, onLog, socketFactory }) {
   const baileys = loadBaileys();
   const { jidNormalizedUser, normalizeMessageContent } = baileys;
 
@@ -58,6 +58,9 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onRead
   // كود الربط بدل الـQR: أسهل على الموبايل، ومفيش صورة لازم تتلقط.
   const pairNumber = String(waCfg.pairNumber || '').replace(/[^0-9]/g, '');
   const linkMode = waCfg.linkMode === 'qr' || !pairNumber ? 'qr' : 'pairing';
+  // صورة الـQR مش بتتبعت غير لما تكون مطلوبة صريح: WA_LINK_MODE=qr أو
+  // WA_QR_FALLBACK=1. غير كده، لو الربط بالكود فشل بنقول بالكلام.
+  const qrAllowed = linkMode === 'qr' || waCfg.qrFallback === true;
   const maxPairAttempts = Number.isFinite(Number(waCfg.maxPairAttempts)) ? Number(waCfg.maxPairAttempts) : 3;
   const pairRetryMs = Number(waCfg.pairRetryMs) || 90000;
   let pairAttempts = 0;
@@ -72,6 +75,8 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onRead
   let reconnectAttempts = 0;
   let lastQrAt = 0;
   let qrCount = 0;
+  let qrBlockedNotified = false;
+  let pairFailReason = '';
   const sentKeys = new Map(); // message id -> key (للتعديل والمسح)
   const seen = new Set(); // منع تكرار نفس الرسالة
   const lidCache = new Map(); // lid -> pn
@@ -273,10 +278,13 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onRead
       if (onPairingCode) await onPairingCode(code, { attempt: pairAttempts });
     } catch (err) {
       logger.error('واتساب: طلب كود الربط فشل —', err.message);
+      pairFailReason = String(err.message || '').slice(0, 160);
       note('wa.pairing_code_failed', String(err.message).slice(0, 200));
       // بعد ما المحاولات تخلص بنرجع للـQR بدل ما القناة تفضل ساكتة.
       if (pairAttempts >= maxPairAttempts) {
-        logger.warn('واتساب: خلصت محاولات كود الربط — هبعت QR كبديل');
+        logger.warn(qrAllowed
+          ? 'واتساب: خلصت محاولات كود الربط — هبعت QR كبديل'
+          : 'واتساب: خلصت محاولات كود الربط — مش هبعت QR (مقفول)');
       }
     }
   }
@@ -290,6 +298,21 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onRead
       // كإشارة إن السوكت جاهز، مش إنك تطلب الكود قبل كده.
       if (linkMode === 'pairing' && !isRegistered() && pairAttempts < maxPairAttempts) {
         await requestCode();
+        return;
+      }
+      if (!qrAllowed) {
+        // مفيش صورة QR من غير طلب صريح. بنقول مرة واحدة إن الربط محتاج
+        // تدخل منه، وبنسيب القناة مقفولة.
+        if (!qrBlockedNotified) {
+          qrBlockedNotified = true;
+          note('wa.qr_blocked', `attempt ${qrCount}, pair attempts ${pairAttempts}`);
+          logger.warn('واتساب: محتاج ربط، والـQR مقفول (WA_QR_FALLBACK مش متظبط) — مش هبعت صورة');
+          if (onQrBlocked) {
+            try { await onQrBlocked({ qrCount, pairAttempts, reason: pairFailReason }); } catch (err) {
+              logger.error('واتساب: مقدرتش أقول إن الربط فشل —', err.message);
+            }
+          }
+        }
         return;
       }
       const now = Date.now();

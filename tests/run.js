@@ -2610,6 +2610,123 @@ module.exports = {
     }
   });
 
+  // -------------------------------------------------- حالة البوت في الكاش
+  const runBash = (cmd, cwd, env = {}) => new Promise((resolve) => {
+    const child = spawn('bash', ['-c', cmd], { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d.toString(); });
+    child.stderr.on('data', (d) => { out += d.toString(); });
+    child.on('exit', (code) => resolve({ code, out }));
+  });
+
+  await test('٨٤. حزمة الحالة فيها data و profiles و wa-auth، وبترجع زي ما هي', async () => {
+    const script = path.join(ROOT, 'scripts', 'state-cache.sh');
+    const dir = tmpdir('state-pack-');
+    fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'profiles', 'p1'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'wa-auth'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'data', 'nolx.db'), 'db');
+    fs.writeFileSync(path.join(dir, 'profiles', 'p1', 'x'), 'prof');
+    fs.writeFileSync(path.join(dir, 'wa-auth', 'wa-auth.db'), 'session');
+
+    // من غير مفتاح مفيش حزمة
+    const noKey = await runBash(`bash ${script} pack`, dir);
+    assert.notStrictEqual(noKey.code, 0, 'لازم يرفض الحزم من غير مفتاح');
+    assert.ok(!fs.existsSync(path.join(dir, 'state.enc')), 'مفيش تشفير من غير مفتاح');
+
+    const packed = await runBash(`bash ${script} pack`, dir, { STATE_CACHE_KEY: 'k1' });
+    assert.strictEqual(packed.code, 0, packed.out.slice(-400));
+    assert.ok(fs.existsSync(path.join(dir, 'state.enc')), 'مفيش ملف مشفر');
+    assert.ok(!fs.existsSync(path.join(dir, 'state.tar.gz')), 'الملف المؤقت لازم يتشال');
+
+    const listed = await runBash(`bash ${script} list`, dir, { STATE_CACHE_KEY: 'k1' });
+    for (const entry of ['data/nolx.db', 'profiles/p1/x', 'wa-auth/wa-auth.db']) {
+      assert.ok(listed.out.includes(entry), `الحزمة ناقصة ${entry}: ${listed.out.slice(0, 300)}`);
+    }
+
+    // فك الحزمة في مكان تاني: نفس الملفات بنفس المحتوى
+    const back = tmpdir('state-unpack-');
+    fs.copyFileSync(path.join(dir, 'state.enc'), path.join(back, 'state.enc'));
+    const unpacked = await runBash(`bash ${script} unpack`, back, { STATE_CACHE_KEY: 'k1' });
+    assert.strictEqual(unpacked.code, 0, unpacked.out.slice(-400));
+    assert.strictEqual(fs.readFileSync(path.join(back, 'wa-auth', 'wa-auth.db'), 'utf8'), 'session', 'جلسة واتساب مش رجعت');
+    assert.strictEqual(fs.readFileSync(path.join(back, 'data', 'nolx.db'), 'utf8'), 'db');
+    assert.ok(!fs.existsSync(path.join(back, 'state.enc')), 'الملف المشفر لازم يتشال بعد الفك');
+  });
+
+  await test('٨٥. الوركفلو: مسارات الكاش متطابقة، وفيه رجوع للكاش القديم', async () => {
+    const wf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'bot.yml'), 'utf8');
+    const script = fs.readFileSync(path.join(ROOT, 'scripts', 'state-cache.sh'), 'utf8');
+
+    // المسارات اللي بتتحزم
+    const packList = /STATE_PATHS=\(([^)]*)\)/.exec(script);
+    assert.ok(packList, 'مفيش قايمة مسارات في السكربت');
+    const packPaths = packList[1].trim().split(/\s+/);
+    assert.deepStrictEqual(packPaths, ['data', 'profiles', 'wa-auth'], 'قايمة المسارات اتغيرت: ' + packPaths.join(','));
+
+    // الكاش المشفر بيعتمد على state.enc
+    assert.ok(/name: restore state\b[\s\S]{0,200}?path: state\.enc/.test(wf), 'الكاش المشفر لازم يكون على state.enc');
+    assert.ok(/run: bash scripts\/state-cache\.sh pack/.test(wf), 'الحزم لازم يمشي على السكربت');
+    assert.ok(/run: bash scripts\/state-cache\.sh unpack/.test(wf), 'الفك لازم يمشي على السكربت');
+
+    // ومحاولة رجوع بالمسارات القديمة بنفس الترتيب (نفس نسخة الكاش)
+    const legacy = /restore state \(legacy plaintext layout\)([\s\S]*?)\n      - name:/.exec(wf);
+    assert.ok(legacy, 'مفيش خطوة رجوع للكاش القديم');
+    const legacyPaths = /path: \|\n((?:\s+\S+\n)+)/.exec(legacy[1]);
+    assert.ok(legacyPaths, 'مفيش قايمة مسارات في خطوة الرجوع');
+    const list = legacyPaths[1].trim().split(/\n/).map((l) => l.trim());
+    assert.deepStrictEqual(list, packPaths, 'مسارات الرجوع لازم تكون نفس مسارات الحزمة بنفس الترتيب: ' + list.join(','));
+    // بترجع بس لما الكاش المشفر ملقاش حاجة
+    assert.ok(/steps\.restore\.outputs\.cache-matched-key == ''/.test(legacy[1]), 'الرجوع لازم يكون شرطي');
+    assert.ok(/steps\.restore\.outputs\.cache-matched-key != '' \|\| steps\.restore_legacy\.outputs\.cache-matched-key != ''/.test(wf), 'الفك لازم يشتغل مع أي كاش اتطابق');
+  });
+
+  await test('٨٦. كود ربط بس: مفيش صورة QR غير لما WA_QR_FALLBACK=1', async () => {
+    const { createWhatsApp } = require('../src/bot/whatsapp');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+
+    async function run(qrFallback) {
+      const fake = fakes.createFakeWhatsAppSocket();
+      const codes = [];
+      const qrs = [];
+      const blocked = [];
+      const wa = createWhatsApp({
+        config: {
+          whatsapp: {
+            authDir: tmpdir('wa-qr-'), ownerNumbers: ['201000000001'], ownerLids: [],
+            pairNumber: '201000000001', linkMode: 'pairing', qrFallback,
+            maxPairAttempts: 1, qrMinIntervalMs: 0, pairRetryMs: 0, pairTimeoutMs: 60000
+          }
+        },
+        logger: quiet,
+        onInbound: async () => {},
+        onPairingCode: (code) => codes.push(code),
+        onQr: (qr) => qrs.push(qr),
+        onQrBlocked: (info) => blocked.push(info),
+        socketFactory: () => fake.sock
+      });
+      await wa.start();
+      fake.emit('connection.update', { qr: 'QR-1' });
+      await sleep(300);
+      fake.emit('connection.update', { qr: 'QR-2' });
+      await sleep(300);
+      wa.stop();
+      return { codes, qrs, blocked };
+    }
+
+    const off = await run(false);
+    assert.strictEqual(off.codes.length, 1, 'المفروض كود ربط واحد اتبعت: ' + off.codes.length);
+    assert.strictEqual(off.qrs.length, 0, 'مفيش صورة QR من غير إذن: ' + JSON.stringify(off.qrs));
+    assert.strictEqual(off.blocked.length, 1, 'لازم يقول مرة واحدة إن الربط محتاج تدخل: ' + off.blocked.length);
+
+    const on = await run(true);
+    assert.ok(on.qrs.length >= 1, 'لما WA_QR_FALLBACK=1 الصورة تتبعت: ' + on.qrs.length);
+
+    const wf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'bot.yml'), 'utf8');
+    assert.ok(/WA_LINK_MODE: pairing/.test(wf), 'WA_LINK_MODE لازم يكون pairing صريح');
+    assert.ok(/WA_QR_FALLBACK: '0'/.test(wf), 'WA_QR_FALLBACK لازم يكون 0 في الوركفلو');
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

@@ -91,6 +91,7 @@ async function main() {
       onInbound: (event) => handlerRef.handleInbound(event),
       onQr: (qr, meta) => deliverQr(qr, meta),
       onPairingCode: (code, meta) => deliverPairingCode(code, meta),
+      onQrBlocked: (info) => deliverQrBlocked(info),
       onReady: (info) => notifyOwner(`✅ واتساب اتوصل${info && info.isNewLogin ? ' (جهاز جديد اتضاف)' : ''}. ابعت رسالتك عادي.`),
       onFatal: (reason) => onWhatsAppFatal(reason),
       // سجل القناة في نفس جدول التدقيق: كل وصل وقطع وسبب، عشان يبان بعدين
@@ -202,7 +203,24 @@ async function main() {
     logger.info(`واتساب: كود الربط اتبعت على تليجرام (محاولة ${meta && meta.attempt})`);
   }
 
+  // صورة QR ممنوعة من غير طلب صريح. لو الكود فشل، بنقول بالكلام إيه اللي حصل
+  // وإيه اللي محتاجينه — من غير صورة يمسحها.
+  async function deliverQrBlocked(info) {
+    const reason = info && info.reason ? ` (السبب: ${info.reason})` : '';
+    await notifyOwner([
+      '🔒 واتساب محتاج ربط جديد، وكود الربط مشتغلش' + reason + '.',
+      '',
+      'مش هبعتلك صورة QR — إنت طلبت كود. لو عايز تمسح الصورة، فعّل WA_QR_FALLBACK=1.',
+      'غير كده: استنى التشغيل الجاي وأنا هحاول أبعت كود ربط جديد.'
+    ].join('\n'));
+  }
+
   async function deliverQr(qr, meta) {
+    // حاجز تاني: حتى لو القناة نادت، مفيش صورة غير بإذن صريح.
+    if (config.whatsapp.linkMode !== 'qr' && config.whatsapp.qrFallback !== true) {
+      await deliverQrBlocked({ reason: 'QR مش مفعّل' });
+      return;
+    }
     await qrToPng(qr, qrFile);
     const caption = `امسح الكود ده من واتساب على الرقم ${config.whatsapp.pairNumber || 'الاحتياطي'}:\nواتساب ← الإعدادات ← الأجهزة المرتبطة ← ربط جهاز`;
     if (tg) {

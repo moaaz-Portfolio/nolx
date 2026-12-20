@@ -34,28 +34,33 @@ jobs:
           key: nolx-state-${{ github.run_id }}
           restore-keys: |
             nolx-state-
-      - name: decrypt state
-        if: always() && steps.restore.outputs.cache-matched-key != ''
+      # GitHub بيحسب "نسخة" الكاش من قايمة المسارات: تغيير القايمة بيخلي كل
+      # الكاشات القديمة مش بتتطابق. الكاشات اللي قبل التشفير اتكتبت بمسارات
+      # data/profiles/wa-auth، فبنحاول نرجعها بمحاولة تانية بنفس القايمة دي.
+      # من غير السطر ده، أول تشغيل بعد التشفير بيبدأ من غير جلسة واتساب.
+      - name: restore state (legacy plaintext layout)
+        id: restore_legacy
+        if: steps.restore.outputs.cache-matched-key == ''
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data
+            profiles
+            wa-auth
+          key: nolx-state-${{ github.run_id }}
+          restore-keys: |
+            nolx-state-
+      - name: unpack state
+        if: always() && (steps.restore.outputs.cache-matched-key != '' || steps.restore_legacy.outputs.cache-matched-key != '')
         env:
           STATE_CACHE_KEY: ${{ secrets.STATE_CACHE_KEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "${STATE_CACHE_KEY:-}" ]; then
-            echo "::error::STATE_CACHE_KEY is missing - refusing to restore unencrypted state"
-            exit 1
-          fi
-          if [ ! -f state.enc ]; then
-            echo "::warning::a legacy unencrypted cache was restored; it is already unpacked and the next save will be encrypted"
-            exit 0
-          fi
-          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in state.enc -out state.tar.gz -pass env:STATE_CACHE_KEY
-          tar -xzf state.tar.gz
-          rm -f state.enc state.tar.gz
-          echo "state decrypted and unpacked"
+        run: bash scripts/state-cache.sh unpack
       - name: run bot
         env:
           CHANNELS: both
+          # كود ربط بس. مفيش صورة QR غير لما WA_QR_FALLBACK يبقى 1.
           WA_LINK_MODE: pairing
+          WA_QR_FALLBACK: '0'
           WA_AUTH_DIR: wa-auth
           WA_MAX_RECONNECTS: '4'
           WA_PAIR_TIMEOUT_MS: '1800000'
@@ -86,17 +91,7 @@ jobs:
         if: always()
         env:
           STATE_CACHE_KEY: ${{ secrets.STATE_CACHE_KEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "${STATE_CACHE_KEY:-}" ]; then
-            echo "::error::STATE_CACHE_KEY is missing - refusing to write plaintext state to the cache"
-            exit 1
-          fi
-          mkdir -p data profiles wa-auth
-          tar -czf state.tar.gz data profiles wa-auth
-          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in state.tar.gz -out state.enc -pass env:STATE_CACHE_KEY
-          rm -f state.tar.gz
-          ls -l state.enc
+        run: bash scripts/state-cache.sh pack
       - name: save state
         if: always()
         uses: actions/cache/save@v4

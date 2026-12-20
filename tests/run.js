@@ -121,7 +121,8 @@ async function main() {
       'browser_fill_form', 'browser_open', 'browser_read', 'browser_screenshot', 'browser_scroll',
       'browser_select', 'browser_snapshot', 'browser_tabs', 'browser_type', 'browser_upload',
       'browser_wait_for', 'list_files', 'plan', 'read_file', 'read_url', 'recall', 'remember',
-      'run_command', 'run_python', 'schedule_task', 'site_login', 'web_search', 'write_file'];
+      'run_command', 'run_python', 'schedule_task', 'site_login', 'web_search', 'write_file',
+      'note_loop', 'close_loop'];
     for (const name of expected) assert.ok(tools.has(name), `ناقصة أداة: ${name}`);
     assert.strictEqual(names.length, expected.length, `عدد الأدوات ${names.length} مش ${expected.length}`);
     for (const t of tools.values()) {
@@ -315,8 +316,10 @@ async function main() {
       assert.ok(!last.includes('حصل خطأ في تنفيذ الأمر'), `${cmd}: ${last}`);
       assert.ok(!last.includes('أمر مش معروف'), `${cmd}: ${last}`);
     }
-    const toolsReply = tg1.state.sent.map((m) => m.text).find((t) => t && t.includes('🧰 الأدوات'));
-    assert.ok(toolsReply && toolsReply.includes('web_search'), 'قائمة الأدوات مش ظاهرة');
+    // الرد بيتقسم على أكتر من رسالة لو طال، فبنجمعهم قبل الفحص
+    const toolsReply = tg1.state.sent.map((m) => String(m.text || '')).join('\n');
+    assert.ok(toolsReply.includes('🧰 الأدوات'), 'قائمة الأدوات مش ظاهرة');
+    assert.ok(toolsReply.includes('web_search'), 'قائمة الأدوات ناقصة');
   });
 
   await test('١١. حد الصرف بيوقف المهمة', async () => {
@@ -1696,6 +1699,105 @@ module.exports = {
       await tg.close();
       await model.close();
     }
+  });
+
+  function makeNudger(store, opts = {}) {
+    const { createLoops } = require('../src/memory/loops');
+    const { createNudger } = require('../src/services/nudger');
+    const sent = [];
+    const config = { nudge: { enabled: true, intervalMin: 60, cooldownMin: opts.cooldownMin === undefined ? 0 : opts.cooldownMin, maxNudges: opts.maxNudges || 2, ttlDays: 7 } };
+    const loops = createLoops({ db: store.db, config });
+    const channels = { sendMessage: async (chat, text) => { sent.push({ chat, text }); return { message_id: sent.length }; } };
+    const logger = { info() {}, warn() {}, error() {}, debug() {} };
+    const nudger = createNudger({ db: store.db, loops, channels, config, logger });
+    return { nudger, loops, sent, config };
+  }
+  const makeDue = (store) => store.db.run("UPDATE open_loops SET due_at = '2020-01-01T00:00:00.000Z' WHERE status = 'open'");
+
+  await test('٥٠. حلقة مستحقة = رسالة واحدة بالكتير في أول التشغيل', async () => {
+    const store = openStore(path.join(tmpdir('loop-start-'), 'l.db'));
+    const { nudger, loops, sent } = makeNudger(store);
+    loops.create({ chatId: '111', kind: 'unfinished', summary: 'ملف الأسئلة اللي وعدت بيه', ask: 'ابعتلي الملف', dueInMinutes: 60 });
+    loops.create({ chatId: '111', kind: 'promise', summary: 'أراجع عقد الشغل', dueInMinutes: 60 });
+    loops.create({ chatId: '111', kind: 'question', summary: 'أسأله عن ميعاد الاجتماع', dueInMinutes: 60 });
+    makeDue(store);
+    const first = await nudger.runStart();
+    const second = await nudger.runStart();
+    assert.ok(first, 'مفيش رسالة اتبعتت');
+    assert.strictEqual(second, null, 'تاني نداء في نفس التشغيل لازم يسكت');
+    assert.strictEqual(sent.length, 1, `رسالة واحدة بس، اتبعت ${sent.length}`);
+    assert.strictEqual(sent[0].chat, '111');
+    assert.ok(sent[0].text.includes('فاضل') || sent[0].text.includes('قلتلك') || sent[0].text.includes('سألتك'), 'الرسالة لازم تقول إيه المستني: ' + sent[0].text);
+    store.db.close();
+  });
+
+  await test('٥١. حلقة صاحبك تجاهلها مبتتكررش أكتر من مرتين', async () => {
+    const store = openStore(path.join(tmpdir('loop-max-'), 'l.db'));
+    const { nudger, loops, sent } = makeNudger(store, { cooldownMin: 0, maxNudges: 2 });
+    loops.create({ chatId: '111', kind: 'unfinished', summary: 'مراجعة التقرير', dueInMinutes: 60 });
+    makeDue(store);
+    await nudger.tick();
+    await nudger.tick();
+    const third = await nudger.tick();
+    const fourth = await nudger.tick();
+    assert.strictEqual(sent.length, 2, `مرتين بس، اتبعت ${sent.length}`);
+    assert.strictEqual(third, null);
+    assert.strictEqual(fourth, null);
+    const row = store.db.get('SELECT nudges, status FROM open_loops WHERE id = 1');
+    assert.strictEqual(row.nudges, 2);
+    assert.strictEqual(row.status, 'open', 'الحلقة نفسها بتفضل مفتوحة لحد ما تتقفل');
+    store.db.close();
+  });
+
+  await test('٥٢. مفيش حلقات = مفيش رسالة، والمؤقّت بيسكت', async () => {
+    const store = openStore(path.join(tmpdir('loop-empty-'), 'l.db'));
+    const { nudger, sent } = makeNudger(store);
+    const a = await nudger.runStart();
+    const b = await nudger.tick();
+    assert.strictEqual(a, null);
+    assert.strictEqual(b, null);
+    assert.strictEqual(sent.length, 0, 'اتبعت رسالة من غير سبب');
+    store.db.close();
+  });
+
+  await test('٥٣. المؤقّت بيسكت جوّه فترة التهدئة حتى لو فيه حلقة مستحقة', async () => {
+    const store = openStore(path.join(tmpdir('loop-cool-'), 'l.db'));
+    const { nudger, loops, sent } = makeNudger(store, { cooldownMin: 240 });
+    loops.create({ chatId: '111', kind: 'unfinished', summary: 'الشغل اللي وقف', dueInMinutes: 60 });
+    makeDue(store);
+    const first = await nudger.tick();
+    const second = await nudger.tick();
+    assert.ok(first, 'أول مرة المفروض تفتح الكلام');
+    assert.strictEqual(second, null, 'تاني مرة جوّه التهدئة لازم تسكت');
+    assert.strictEqual(sent.length, 1);
+    store.db.run("UPDATE sessions SET v = '2020-01-01T00:00:00.000Z' WHERE k = 'nudge:last_at'");
+    const fresh = makeNudger(store, { cooldownMin: 240 });
+    const third = await fresh.nudger.tick();
+    assert.ok(third, 'بعد التهدئة المفروض يرجع');
+    assert.strictEqual(fresh.sent.length, 1);
+    store.db.close();
+  });
+
+  await test('٥٤. أدوات الحلقات: note_loop بيسجل وclose_loop بيقفل، ورد صاحبك بيقفل الأسئلة', async () => {
+    const store = openStore(path.join(tmpdir('loop-tools-'), 'l.db'));
+    const { createLoops } = require('../src/memory/loops');
+    const loops = createLoops({ db: store.db, config: { nudge: {} } });
+    const tools = require('../src/tools/loops');
+    const note = tools.find((t) => t.name === 'note_loop');
+    const close = tools.find((t) => t.name === 'close_loop');
+    const ctx = { loops, chatId: '111', task: { id: 5 } };
+    const out = await note.handler({ summary: 'أكمل قراءة المحاضرة', ask: 'قولي أكمل؟' }, ctx);
+    assert.ok(String(out).includes('سجلت'), out);
+    const rows = loops.open('111');
+    assert.strictEqual(rows.length, 1);
+    assert.strictEqual(rows[0].kind, 'unfinished');
+    assert.strictEqual(rows[0].chat_id, '111');
+    await close.handler({ id: rows[0].id, reason: 'خلصت' }, ctx);
+    assert.strictEqual(loops.open('111').length, 0, 'الحلقة اتقفلت');
+    loops.create({ chatId: '111', kind: 'question', summary: 'سؤال مستني رد', dueInMinutes: 60 });
+    loops.closeQuestions('111', 'answered');
+    assert.strictEqual(loops.open('111').length, 0, 'رد صاحبك لازم يقفل السؤال');
+    store.db.close();
   });
 
   // ------------------------------------------------------------ التقرير

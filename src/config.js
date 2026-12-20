@@ -227,6 +227,14 @@ function load() {
       timeoutMs: num(env.PYTHON_TIMEOUT_MS, 60000),
       maxOutputChars: num(env.PYTHON_MAX_OUTPUT, 8000)
     },
+    // متابعة من البوت نفسه: رسالة واحدة في التشغيل، وبفترة طويلة بينها وبين اللي قبلها.
+    nudge: {
+      enabled: env.NUDGE_ENABLED !== '0',
+      intervalMin: num(env.NUDGE_INTERVAL_MIN, 180),
+      cooldownMin: num(env.NUDGE_COOLDOWN_MIN, 240),
+      maxNudges: num(env.NUDGE_MAX, 2),
+      ttlDays: num(env.NUDGE_TTL_DAYS, 7)
+    },
     shell: {
       enabled: env.SHELL_ENABLED === '1',
       timeoutMs: num(env.SHELL_TIMEOUT_MS, 30000),

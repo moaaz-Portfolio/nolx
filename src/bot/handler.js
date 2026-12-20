@@ -15,7 +15,7 @@ const now = () => new Date().toISOString();
 
 function createHandler({
   config, logger, db, tasks, conversations, facts, cost, registry, recovery,
-  approvals, agent, channels, commands, progress, human
+  approvals, agent, channels, commands, progress, human, loops = null
 }) {
   // المهمة اللي شغالة دلوقتي في كل شات. بتستخدم عشان ردك على سؤال يظهر في
   // رسالة الحالة بدل ما يتبعت رد جديد.
@@ -33,6 +33,8 @@ function createHandler({
       return { ignored: true };
     }
 
+    // صاحبك كتب = أي سؤال كان مستني رد منه بقى اتجاوب.
+    if (loops) { try { loops.closeQuestions(chatId, 'answered'); } catch (_) {} }
     const user = conversations.ensureUser({ externalId: fromId, username, firstName: displayName, channel });
     const conversation = conversations.openConversation({ chatId, userId: user.id, title: text.slice(0, 60) });
     if (text) conversations.addMessage({ conversationId: conversation.id, chatId, role: 'user', content: text });
@@ -124,6 +126,15 @@ function createHandler({
 
     try {
       const res = await agent.run({ task, chatId, userText: text, history, reporter });
+      // مهمة وقفت في النص (وقت/حد أدوات/حد صرف) = حلقة مفتوحة، مش نهاية.
+      if (loops && res && (res.status === 'paused' || res.status === 'blocked')) {
+        try {
+          loops.create({
+            chatId, kind: 'unfinished', summary: String(text).slice(0, 200),
+            ask: 'تحب نكمل؟ اكتب /resume.', dueInMinutes: 180, taskId: task.id
+          });
+        } catch (_) {}
+      }
       const reply = res.text && res.text.trim() ? res.text : 'خلصت، ومفيش حاجة أقولها.';
       if (res.silent) {
         // الإيقاف: أمر /stop (أو كلمة وقف) هو الرد نفسه. مفيش رد تاني.

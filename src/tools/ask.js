@@ -16,7 +16,18 @@ module.exports = {
   async handler(args, ctx) {
     const timeoutSec = args.timeout_sec || ctx.config.permissions.askTimeoutSec;
     const res = await ctx.ask(ctx.chatId, args.question, timeoutSec * 1000);
-    if (!res.ok) return `صاحبك مردش خلال ${timeoutSec} ثانية. متخمّنش الإجابة: قول إنك محتاج منه رد واقف.`;
+    if (!res.ok) {
+      // مردش: بنسجلها حلقة مفتوحة، والبوت بيرجع يفتح الكلام عنها بعدين لوحده.
+      if (ctx.loops) {
+        try {
+          ctx.loops.create({
+            chatId: ctx.chatId, kind: 'question', summary: String(args.question).slice(0, 300),
+            ask: 'لو عايز نكمل، رد عليّ بالسؤال ده.', dueInMinutes: 60, taskId: ctx.task && ctx.task.id
+          });
+        } catch (_) { /* لو التسجيل وقع، السؤال نفسه لسه بيرجع للموديل */ }
+      }
+      return `صاحبك مردش خلال ${timeoutSec} ثانية. متخمّنش الإجابة: قول إنك محتاج منه رد واقف.`;
+    }
     return `رد صاحبك: ${res.value}`;
   }
 };

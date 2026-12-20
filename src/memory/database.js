@@ -190,6 +190,25 @@ CREATE TABLE IF NOT EXISTS audit_log (
   ts TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS open_loops (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  task_id INTEGER,
+  kind TEXT NOT NULL DEFAULT 'unfinished',
+  summary TEXT NOT NULL,
+  ask TEXT,
+  due_at TEXT NOT NULL,
+  expires_at TEXT,
+  status TEXT NOT NULL DEFAULT 'open',
+  nudges INTEGER NOT NULL DEFAULT 0,
+  last_nudge_at TEXT,
+  closed_reason TEXT,
+  created_at TEXT NOT NULL,
+  closed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_open_loops_due ON open_loops (status, due_at);
+
 CREATE TABLE IF NOT EXISTS sessions (
   k TEXT PRIMARY KEY,
   v TEXT NOT NULL

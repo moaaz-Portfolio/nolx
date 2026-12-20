@@ -25,6 +25,8 @@ const { createCommands } = require('./src/bot/commands');
 const { createCostTracker } = require('./src/services/cost_tracker');
 const { createProgress } = require('./src/services/progress');
 const { createScheduler } = require('./src/services/scheduler');
+const { createLoops } = require('./src/memory/loops');
+const { createNudger } = require('./src/services/nudger');
 const registryLib = require('./src/tools');
 const human = require('./src/bot/human');
 const { qrToPng } = require('./src/bot/whatsapp-auth');
@@ -117,8 +119,11 @@ async function main() {
     return human.waitFor(`ask:${chatId}`, timeoutMs);
   };
 
+  // الحلقات المفتوحة: حاجات وعد بيها أو شغل لسه مخلصش. البوت بيرجع يفتحها بنفسه.
+  const loops = createLoops({ db, config });
+
   const agent = createAgent({
-    config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg: channels, cost, ask
+    config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg: channels, cost, ask, loops
   });
 
   const scheduler = createScheduler({ db, config, agent, tasks, tg: channels, logger });
@@ -129,9 +134,14 @@ async function main() {
   });
 
   const handler = createHandler({
-    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human
+    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human, loops
   });
   handlerRef = handler;
+
+  // المتابعة: رسالة واحدة أول التشغيل لو فيه حلقة مستحقة، وبعدها مؤقّت بيسكت لو مفيش حاجة.
+  const nudger = createNudger({ db, loops, channels, config, logger });
+  nudger.start();
+  setTimeout(() => { nudger.runStart().catch((err) => logger.warn('nudge: ' + err.message)); }, 5000);
 
   // استرجاع بعد أي قطع
   const interrupted = recovery.markInterrupted();
@@ -252,6 +262,7 @@ async function main() {
     running = false;
     logger.info('بقفل…');
     try { scheduler.stop(); } catch (_) {}
+    try { nudger.stop(); } catch (_) {}
     try { if (whatsapp) whatsapp.stop(); } catch (_) {}
     try { require('./src/browser/manager').closeAll(); } catch (_) {}
     try { db.close(); } catch (_) {}

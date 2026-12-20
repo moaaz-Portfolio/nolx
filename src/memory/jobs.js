@@ -33,14 +33,37 @@ function createJobs({ db, config, logger }) {
     return Number(row && row.c) || 0;
   }
 
-  function create({ chatId, goal, steps, taskId = null }) {
+  function create({ chatId, goal, steps, taskId = null, channel = 'telegram' }) {
     const ts = now();
     const r = db.run(
-      `INSERT INTO jobs (chat_id, task_id, goal, plan_json, step_index, status, created_at, updated_at)
-       VALUES (?,?,?,?,0,'queued',?,?)`,
-      [String(chatId), taskId, String(goal).slice(0, 600), JSON.stringify(steps), ts, ts]
+      `INSERT INTO jobs (chat_id, channel, task_id, goal, plan_json, step_index, status, created_at, updated_at)
+       VALUES (?,?,?,?,?,0,'queued',?,?)`,
+      [String(chatId), String(channel || 'telegram'), taskId, String(goal).slice(0, 600), JSON.stringify(steps), ts, ts]
     );
     return get(r.lastInsertRowid);
+  }
+
+  // ---- رسايل الشغل: بتتكتب هنا وبتتبعت من العملية الأساسية على قناتها
+  function enqueueMessage({ jobId, chatId, channel, text }) {
+    const r = db.run(
+      `INSERT INTO job_messages (job_id, chat_id, channel, text, status, created_at)
+       VALUES (?,?,?,?,'pending',?)`,
+      [jobId == null ? null : Number(jobId), String(chatId), String(channel || 'telegram'), String(text || ''), now()]
+    );
+    return r.lastInsertRowid;
+  }
+
+  function pendingMessages(limit = 20) {
+    return db.all("SELECT * FROM job_messages WHERE status = 'pending' ORDER BY id ASC LIMIT ?", [Number(limit) || 20]);
+  }
+
+  function markMessageSent(id) {
+    db.run("UPDATE job_messages SET status = 'sent', sent_at = ?, attempts = attempts + 1 WHERE id = ?", [now(), Number(id)]);
+  }
+
+  function markMessageFailed(id, error) {
+    db.run("UPDATE job_messages SET status = 'failed', attempts = attempts + 1, error = ? WHERE id = ?",
+      [String(error == null ? '' : error).slice(0, 500), Number(id)]);
   }
 
   // حجز الشغل للعامل. الحجز على 'queued' بس: الشغل اللي بيتنفذ دلوقتي مش
@@ -141,6 +164,7 @@ function createJobs({ db, config, logger }) {
   return {
     get, planOf, active, activeCount, create, claim, heartbeat, completeStep,
     finish, fail, cancel, waitForUser, answer, onOwnerMessage, recover, queued, recent,
+    enqueueMessage, pendingMessages, markMessageSent, markMessageFailed,
     ACTIVE, TERMINAL, maxConcurrent
   };
 }

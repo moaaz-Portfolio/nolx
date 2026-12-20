@@ -2,6 +2,8 @@
 // شغل طويل بيعدّي حدود التشغيل. الموديل بيسجل الخطة، والبوت بينفذها خطوة
 // خطوة في عملية لوحدها. الخطوة اللي خلصت بتتسجل في الجدول، فلو حصل قطع
 // الشغل بيكمل من اللي بعدها.
+const { isWhatsAppKey } = require('../bot/whatsapp');
+
 module.exports = {
   name: 'start_job',
   description: 'سجّل شغل طويل أو متعدد الخطوات (تقرير، بحث، متابعة كذا حاجة، شغل هياخد وقت) كـjob في الخلفية. الخطوات مرتبة وكل واحدة تتعمل لوحدها. البوت بيبعت رسالة واحدة لما الشغل يخلص أو يقف.',
@@ -39,7 +41,9 @@ module.exports = {
       return `فيه ${jobs.activeCount()} شغل شغالين بالفعل (الحد ${limit}). متسجلش شغل جديد دلوقتي — قول لصاحبك إن فيه شغل شغال وهنبدأ ده بعده.`;
     }
 
-    const job = jobs.create({ chatId: ctx.chatId, goal, steps, taskId: ctx.task ? ctx.task.id : null });
+    // القناة اللي الشغل جاي منها بتتسجل مع الشغل، والنتيجة بترجع عليها.
+    const channel = isWhatsAppKey(ctx.chatId) ? 'whatsapp' : 'telegram';
+    const job = jobs.create({ chatId: ctx.chatId, channel, goal, steps, taskId: ctx.task ? ctx.task.id : null });
     if (ctx.jobsRunner) { try { ctx.jobsRunner.tick(); } catch (_) {} }
     return [
       `اتسجل شغل #${job.id} في الخلفية: ${goal}`,

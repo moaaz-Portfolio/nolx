@@ -131,7 +131,7 @@ async function main() {
 
   // الشغل الطويل: الجدول، والمشغّل اللي بيفتح عملية لكل شغل.
   const jobs = createJobs({ db, config, logger });
-  const jobsRunner = createRunner({ db, config, logger, jobs });
+  const jobsRunner = createRunner({ db, config, logger, jobs, channels });
 
   const agent = createAgent({
     config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg: channels, cost, ask, loops, resume, asks, jobs, jobsRunner

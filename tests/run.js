@@ -2352,6 +2352,60 @@ module.exports = {
     store.db.close();
   });
 
+  await test('٧٦. شغل من واتساب: نتيجته بترجع واتساب، ولو القناة واقعة بتتحول لتليجرام مرة واحدة', async () => {
+    const store = openStore(path.join(tmpdir('job-wa-'), 'j.db'));
+    const { createJobs } = require('../src/memory/jobs');
+    const { createRunner } = require('../src/jobs/runner');
+    const { createChannels } = require('../src/bot/channels');
+    const jobTool = require('../src/tools/jobs');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const config = {
+      jobs: { enabled: true, maxConcurrent: 2, tickSec: 60 },
+      telegram: { ownerId: '111' },
+      root: ROOT,
+      storage: { logs: tmpdir('job-wa-logs-') }
+    };
+    const jobs = createJobs({ db: store.db, config });
+
+    // الشغل بيتسجل بقناته من الشات اللي جاي منه
+    const waChat = 'wa:201000000001@s.whatsapp.net';
+    const made = await jobTool.handler({ goal: 'متابعة الشغل', steps: ['أ', 'ب'] }, { config, jobs, chatId: waChat, task: { id: 1 } });
+    assert.ok(String(made).includes('#1'), made);
+    const job = jobs.get(1);
+    assert.strictEqual(job.chat_id, waChat, 'شات الشغل لازم يتسجل زي ما هو');
+    assert.strictEqual(job.channel, 'whatsapp', 'قناة الشغل لازم تتسجل: ' + job.channel);
+
+    const waCalls = [];
+    const tgCalls = [];
+    const whatsapp = { sendMessage: async (k, t) => { waCalls.push({ k, t }); } };
+    const telegram = { sendMessage: async (k, t) => { tgCalls.push({ k, t }); } };
+    const channels = createChannels({ logger: quiet, telegram, whatsapp });
+    const runner = createRunner({ db: store.db, config, logger: quiet, jobs, channels });
+
+    jobs.enqueueMessage({ jobId: job.id, chatId: job.chat_id, channel: job.channel, text: '✅ خلصت: متابعة الشغل\n\nالنتيجة جاهزة.' });
+    const first = await runner.flushOutbox();
+    assert.strictEqual(first.sent, 1, 'رسالة واحدة اتبعتت: ' + JSON.stringify(first));
+    assert.strictEqual(waCalls.length, 1, 'الرسالة لازم تروح واتساب: ' + JSON.stringify(tgCalls));
+    assert.strictEqual(waCalls[0].k, waChat, 'على نفس شات واتساب: ' + waCalls[0].k);
+    assert.strictEqual(tgCalls.length, 0, 'مفيش نسخة على تليجرام والقناة شغالة');
+    await runner.flushOutbox();
+    assert.strictEqual(waCalls.length, 1, 'مفيش إرسال مكرر');
+
+    // القناة واقعة: تليجرام مرة واحدة، والرسالة نفسها بتقول
+    const noWa = createChannels({ logger: quiet, telegram, whatsapp: null });
+    const runner2 = createRunner({ db: store.db, config, logger: quiet, jobs, channels: noWa });
+    jobs.enqueueMessage({ jobId: job.id, chatId: job.chat_id, channel: 'whatsapp', text: '⚠️ وقفت الشغل: محتاج الباسورد' });
+    const second = await runner2.flushOutbox();
+    assert.strictEqual(second.sent, 1, 'لازم تتبعت على تليجرام بدل ما تسكت: ' + JSON.stringify(second));
+    assert.strictEqual(tgCalls.length, 1, 'مرة واحدة على تليجرام');
+    assert.strictEqual(tgCalls[0].k, '111', 'على شات صاحب البوت في تليجرام');
+    assert.ok(String(tgCalls[0].t).includes('واتساب'), 'الرسالة لازم تقول إنها مرديتش على واتساب: ' + tgCalls[0].t);
+    assert.ok(String(tgCalls[0].t).includes('محتاج الباسورد'), 'ونص الرسالة الأصلية يفضل موجود');
+    await runner2.flushOutbox();
+    assert.strictEqual(tgCalls.length, 1, 'التحويل لتليجرام مرة واحدة بس');
+    store.db.close();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

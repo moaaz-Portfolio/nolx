@@ -229,6 +229,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   chat_id TEXT NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'telegram',
   task_id INTEGER,
   goal TEXT NOT NULL,
   plan_json TEXT NOT NULL,
@@ -306,6 +307,23 @@ CREATE INDEX IF NOT EXISTS idx_tasks_chat ON tasks(chat_id, status);
 CREATE INDEX IF NOT EXISTS idx_usage_created ON api_usage(created_at);
 CREATE INDEX IF NOT EXISTS idx_errors_task ON error_logs(task_id);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, id);
+
+-- رسايل الشغل مستنية التوصيل. العامل بيكتبها هنا، والبوت هو اللي بيبعتها
+-- على القناة اللي الشغل جاي منها (واتساب أو تليجرام).
+CREATE TABLE IF NOT EXISTS job_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id INTEGER,
+  chat_id TEXT NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'telegram',
+  text TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  created_at TEXT NOT NULL,
+  sent_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_job_messages_pending ON job_messages(status, id);
 `;
 
 function initSchema(db) {
@@ -327,6 +345,8 @@ function migrate(db) {
   // الأسئلة المعلّقة: كام مرة اتسأل، وهل اترفض
   addColumn('open_loops', 'attempts INTEGER NOT NULL DEFAULT 0');
   addColumn('open_loops', 'declined INTEGER NOT NULL DEFAULT 0');
+  // الشغل الطويل: القناة اللي الشغل جاي منها
+  addColumn('jobs', "channel TEXT NOT NULL DEFAULT 'telegram'");
 }
 
 function open(file) {

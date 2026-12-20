@@ -85,9 +85,12 @@ async function main() {
     process.exit(0);
   }
 
-  // الشات اللي الرسالة بتروح له. شغل اتطلب من واتساب بيتبعت على تليجرام،
-  // لأن جلسة واتساب ملك البوت الأساسي مش العامل.
-  const chatId = isWhatsAppKey(job.chat_id) ? String(config.telegram.ownerId || '') : String(job.chat_id);
+  // الرسايل بترجع على القناة اللي الشغل جاي منها، والبوت الأساسي هو اللي
+  // بيبعتها (جلسة واتساب عنده هو). العامل بيكتبها في job_messages وخلاص.
+  const originChat = String(job.chat_id);
+  const originChannel = String(job.channel || (isWhatsAppKey(originChat) ? 'whatsapp' : 'telegram'));
+  // الأسئلة والموافقات بتروح على تليجرام، لأن العامل مالوش جلسة واتساب.
+  const chatId = isWhatsAppKey(originChat) ? String(config.telegram.ownerId || '') : originChat;
   const tg = config.telegram.token ? createTelegram(config, logger) : null;
   const channels = createChannels({ logger, telegram: tg, whatsapp: null });
 
@@ -128,12 +131,14 @@ async function main() {
   const maxMs = Math.max(1, Number(config.jobs.maxMinutes) || 180) * 60000;
   const stepCap = Math.max(1, Number(config.jobs.maxSteps) || 12);
 
-  async function notify(text) {
-    if (!tg || !chatId) {
-      logLine('مفيش قناة أقول عليها النتيجة');
-      return;
+  // مفيش إرسال مباشر من هنا: بنسجل الرسالة على قناة الشغل الأصلية، والبوت
+  // بيبعتها. لو العملية دي ماتت بعد الكتابة، الرسالة بتتبعت في التشغيل الجاي.
+  function notify(text) {
+    try {
+      jobs.enqueueMessage({ jobId: job.id, chatId: originChat, channel: originChannel, text });
+    } catch (err) {
+      logger.error('worker: مقدرتش أسجل الرسالة — ' + err.message);
     }
-    try { await channels.sendMessage(chatId, text); } catch (err) { logger.error('worker: الإرسال فشل — ' + err.message); }
   }
 
   let lastText = '';

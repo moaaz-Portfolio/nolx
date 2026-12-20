@@ -7,7 +7,7 @@ const { spawn } = require('child_process');
 
 const WORKER = path.join(__dirname, 'worker.js');
 
-function createRunner({ db, config, logger, jobs }) {
+function createRunner({ db, config, logger, jobs, channels }) {
   const cfg = config.jobs || {};
   const maxConcurrent = Math.max(1, Number(cfg.maxConcurrent) || 2);
   const children = new Map();
@@ -45,12 +45,46 @@ function createRunner({ db, config, logger, jobs }) {
       children.delete(job.id);
       try { fs.closeSync(out); } catch (_) {}
       logger.info(`jobs: عملية الشغل #${job.id} خلصت (code ${code}${signal ? ', ' + signal : ''})`);
+      // رسالة النتيجة اتكتبت في الجدول قبل الخروج — بنبعتها على طول.
+      flushOutbox().catch((err) => logger.warn('jobs: إرسال رسايل الشغل فشل — ' + err.message));
     });
     child.on('error', (err) => {
       children.delete(job.id);
       logger.error(`jobs: عملية الشغل #${job.id} وقعت — ${err.message}`);
     });
     return true;
+  }
+
+  // رسايل الشغل اللي مستنية: بتروح على قناة الشغل الأصلية. لو القناة مش
+  // موصولة، بتروح على تليجرام مرة واحدة، والرسالة نفسها بتقول كده.
+  async function flushOutbox() {
+    if (!channels) return { sent: 0, failed: 0 };
+    let sent = 0;
+    let failed = 0;
+    for (const msg of jobs.pendingMessages(20)) {
+      let ok = false;
+      let err = null;
+      try {
+        await channels.sendMessage(msg.chat_id, msg.text);
+        ok = true;
+      } catch (e) {
+        err = e.message;
+      }
+      if (!ok && msg.channel !== 'telegram' && config.telegram.ownerId) {
+        const label = msg.channel === 'whatsapp' ? 'واتساب' : msg.channel;
+        const note = `(مقدرتش أوصل ${label}، بكتبلك هنا)\n`;
+        try {
+          await channels.sendMessage(String(config.telegram.ownerId), note + msg.text);
+          ok = true;
+          err = null;
+          logger.warn(`jobs: رسالة الشغل #${msg.job_id} مرديتش على ${label} — اتبعتت على تليجرام`);
+        } catch (e2) {
+          err = `${err} | ${e2.message}`;
+        }
+      }
+      if (ok) { jobs.markMessageSent(msg.id); sent++; } else { jobs.markMessageFailed(msg.id, err); failed++; }
+    }
+    return { sent, failed };
   }
 
   // بيتنادى أول التشغيل وكل فترة: بيلقط اللي اتقطع، وبيبدأ اللي في الطابور.
@@ -62,6 +96,8 @@ function createRunner({ db, config, logger, jobs }) {
     } catch (err) {
       logger.warn('jobs: recover فشل — ' + err.message);
     }
+    // رسايل شغل قديمة مستنية من تشغيل فات
+    flushOutbox().catch((err) => logger.warn('jobs: flush فشل — ' + err.message));
     let started = 0;
     const room = maxConcurrent - children.size;
     if (room > 0) {
@@ -91,7 +127,7 @@ function createRunner({ db, config, logger, jobs }) {
     children.clear();
   }
 
-  return { tick, start, stop, running, spawnJob, maxConcurrent };
+  return { tick, start, stop, running, spawnJob, flushOutbox, maxConcurrent };
 }
 
 module.exports = { createRunner, WORKER };

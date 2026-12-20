@@ -86,11 +86,14 @@ module.exports = [
         // نص للموديل، وبيانات للتحقق: الأرقام اللي اتقرت فعلًا في النداء ده،
         // وحالة الإحلال بتاعتها. الحكم على أي ادعاء بيتاخد من دول، مش من نص.
         const ids = ctx.recall.citedIds(shaped);
+        // الشكل اللي بيتحقق منه: أرقام مفصولة بفواصل، بحد أقصى ٢٠.
+        // الإحلال كأرقام بس — الحالة نفسها للموديل واللوج، مش للحقل.
+        const superseded = ctx.memory.supersession(ids).map((r) => r.id);
         return {
           text: ctx.recall.describe(shaped),
-          memory_ids: ids,
+          memory_ids: ids.slice(0, 20).join(','),
           memory_ids_count: ids.length,
-          memory_superseded: ctx.memory.supersession(ids)
+          memory_superseded_ids: superseded.slice(0, 20).join(',')
         };
       }
       // مسار قديم

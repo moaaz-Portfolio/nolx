@@ -4332,15 +4332,20 @@ module.exports = {
     const out = await tool.handler({ query: 'قرار الدفع' }, { memory: st.memory, recall: st.recall, chatId: '111', facts: null });
     assert.ok(out && typeof out === 'object', 'الأداة بترجّع كائن مش نص بس');
     assert.strictEqual(out.text.includes('(#' + id + ')'), true, 'النص فيه الرقم للموديل: ' + out.text.slice(0, 200));
-    assert.deepStrictEqual(out.memory_ids, [id], 'حقل منظم فيه الأرقام اللي اتقرت: ' + JSON.stringify(out.memory_ids));
+    assert.strictEqual(out.memory_ids, String(id), 'أرقام مفصولة بفواصل: ' + JSON.stringify(out.memory_ids));
     assert.strictEqual(out.memory_ids_count, 1);
-    assert.deepStrictEqual(out.memory_superseded, [], 'الحالة الشغالة مش بتتحسب إحلال');
+    assert.strictEqual(out.memory_superseded_ids, '', 'الحالة الشغالة مش بتتحسب إحلال');
 
     // الذكرى بتتحل محل غيرها: الحالة بتظهر كبيانات على الصف
     const newer = st.memory.remember({ subject: 'قرار_الدفع', body: 'رجع وقال هيدفع كاش', kind: 'decision' });
     const after = st.memory.supersession([id, newer.row.id]);
     assert.deepStrictEqual(after, [{ id, status: 'superseded', superseded_by: newer.row.id }],
       'الرقم القديم لازم يرجع superseded: ' + JSON.stringify(after));
+    const tool2 = require('../src/tools/memory').find((t) => t.name === 'recall');
+    const out2 = await tool2.handler({ query: 'قرار الدفع' }, { memory: st.memory, recall: st.recall, chatId: '111', facts: null });
+    const ids2 = String(out2.memory_ids).split(',').filter(Boolean).map(Number);
+    assert.ok(ids2.includes(newer.row.id), 'النداء بيرجّع الشغال: ' + out2.memory_ids);
+    assert.ok(!ids2.includes(id), 'المحلول محلّه ميجيش في الأرقام الشغالة');
     st.db.close();
   });
   // ------------------------------------------------------------ التقرير

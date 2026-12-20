@@ -2002,9 +2002,9 @@ module.exports = {
     const store = openStore(path.join(tmpdir('ask-other-'), 'a.db'));
     const { tool, ctx, asked } = askCtx(store, [{ ok: true, value: 'هو المحاضرة ١٤ فين؟' }, { ok: true, value: '123456' }]);
     const first = await tool.handler({ question: 'ابعتلي باسورد الموقع' }, ctx);
-    assert.ok(String(first).includes('رد صاحبك'), 'رد صاحبك لازم يوصل للموديل: ' + first);
+    assert.ok(String(first).includes('ردّه'), 'رد صاحبه لازم يوصل للموديل: ' + first);
     const second = await tool.handler({ question: 'والباسورد؟' }, ctx);
-    assert.ok(String(second).includes('رد صاحبك'), second);
+    assert.ok(String(second).includes('ردّه'), second);
     assert.strictEqual(asked.length, 2);
     store.db.close();
   });

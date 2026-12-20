@@ -1619,6 +1619,32 @@ module.exports = {
     }
   });
 
+  await test('٤٧. سؤال عن موارد الجهاز من غير أداة: مفيش أرقام مخترعة توصل لصاحبك', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([
+      { role: 'assistant', content: 'عندك 145 جيجا مساحة، 60 مستخدمة و85 فاضية.' },
+      { role: 'assistant', content: 'مش عارف من غير ما أشغّل أمر، والأمر متنفذش.' }
+    ]);
+    const dbFile = path.join(tmpdir(), 'no-invent.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('عندك كام مساحة على السيرفر؟');
+      const reply = await tg.waitForSend((m) => String(m.text || '').includes('مش عارف'), 20000);
+      const everything = tg.state.sent.map((m) => String(m.text || '')).join('\n');
+      assert.ok(!everything.includes('145'), 'الأرقام المخترعة وصلت له: ' + everything.slice(0, 300));
+      assert.ok(model.state.served >= 2, 'الموديل مردش تاني بعد الدفعة');
+      assert.ok(String(reply.text).includes('مش عارف'));
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 80))).slice(0, 700));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

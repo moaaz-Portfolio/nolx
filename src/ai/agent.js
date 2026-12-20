@@ -219,6 +219,7 @@ function createAgent(deps) {
     const started = Date.now();
     const counters = { calls: new Map(), toolCalls: 0 };
     let nudged = false;
+    let numbersNudged = false;
     const system = buildSystemPrompt({
       config,
       facts: facts.forPrompt(),
@@ -323,6 +324,20 @@ function createAgent(deps) {
             content: 'قبل ما ترد: إنت لسه ما استخدمتش ولا أداة في المهمة دي. لو الطلب فيه اسم موقع أو منصة أو شخص أو أي معلومة خارجية، ابحث بـ web_search أو افتح الموقع بـ browser_open الأول، ورد بالدليل اللي لقيته. متسألش صاحبك عن حاجة تقدر تجيبها بنفسك. اسأله بس لو جربت فعلاً ومفيش طريقة.'
           });
           tasks.appendStep(task.id, { kind: 'internal', summary: 'دفعة إجبارية: استخدم أداة قبل الرد', payload: { draft: draft.slice(0, 200) } });
+          continue;
+        }
+        // حاجز ضد الأرقام المخترعة: صاحبك سأل عن حاجة في الجهاز (رام/مساحة/معالج)
+        // والموديل رد بأرقام من غير ما يشغّل ولا أداة. بنرجّعه مرة واحدة يشتغل،
+        // أو يقول إنه مش عارف. رقم معقول من دماغه أسوأ من "مش عارف".
+        const asksAboutHost = /(رام|ذاكرة|مساحة|هارد|ديسك|تخزين|معالج|بروسيسور|أنوية|نواة|نسخة|اصدار|إصدار|\bram\b|\bcpu\b|\bdisk\b|\bmemory\b|\bstorage\b|\bssd\b)/i.test(String(userText || ''));
+        const claimsNumber = /(\d+(\.\d+)?\s*(gb|mb|tb|kb|جيجا|ميجا|تيرا|كيلو)|\d+\s*%|\d+\s*(نواة|أنوية|core|cores))/i.test(draft);
+        if (!numbersNudged && counters.toolCalls === 0 && asksAboutHost && claimsNumber) {
+          numbersNudged = true;
+          messages.push({
+            role: 'user',
+            content: 'وقّف. إنت لسه ما شغّلتش ولا أداة، والأرقام اللي كتبتها دي مش جاية من نتيجة أداة. متألفش أرقام عن الجهاز. شغّل run_command (مثلاً "free -m" للرام أو "df -h" للمساحة أو "nproc" للأنوية) واستخدم الناتج زي ما هو. ولو الأمر مشتغلش أو اتقفل، قول لصاحبك إن الأمر متنفذش وإنك مش عارف الرقم.'
+          });
+          tasks.appendStep(task.id, { kind: 'internal', summary: 'دفعة إجبارية: مفيش أرقام من غير نتيجة أداة', payload: { draft: draft.slice(0, 200) } });
           continue;
         }
         lastText = msg.content || '(مفيش نص)';

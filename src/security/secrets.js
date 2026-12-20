@@ -88,7 +88,7 @@ function redact(text) {
 // مهام، وأهداف شغل. بتتنفذ مرة عند فتح القاعدة، وبترجع عدد الصفوف اللي
 // اتغيرت — الأرقام بس، ولا قيمة ولا جزء منها.
 function scrubStoredSecrets(db) {
-  const report = { messages: 0, tasks: 0, jobs: 0 };
+  const report = { messages: 0, tasks: 0, jobs: 0, steps: 0, toolCalls: 0, toolResults: 0 };
   const fix = (sql, update, rows, key) => {
     for (const row of rows) {
       const before = row.value;
@@ -111,7 +111,25 @@ function scrubStoredSecrets(db) {
     fix(null, 'UPDATE jobs SET goal = ? WHERE id = ?',
       db.all("SELECT id, goal AS value FROM jobs WHERE goal IS NOT NULL AND goal <> ''"), 'jobs');
   } catch (_) {}
-  report.total = report.messages + report.tasks + report.jobs;
+  // الأهم: خطوات المهمة. /resume بيقرا task_steps وبيرجّعها للموديل زي ما هي،
+  // فسر اتخزن هناك بيفضل يتبعت في كل استكمال — والتنضيف الأول مكانش بيبص عليها.
+  try {
+    fix(null, 'UPDATE task_steps SET summary = ? WHERE id = ?',
+      db.all("SELECT id, summary AS value FROM task_steps WHERE summary IS NOT NULL AND summary <> ''"), 'steps');
+    fix(null, 'UPDATE task_steps SET payload_json = ? WHERE id = ?',
+      db.all("SELECT id, payload_json AS value FROM task_steps WHERE payload_json IS NOT NULL AND payload_json <> ''"), 'steps');
+  } catch (_) {}
+  try {
+    fix(null, 'UPDATE tool_calls SET args_json = ? WHERE id = ?',
+      db.all("SELECT id, args_json AS value FROM tool_calls WHERE args_json IS NOT NULL AND args_json <> ''"), 'toolCalls');
+    fix(null, 'UPDATE tool_calls SET error = ? WHERE id = ?',
+      db.all("SELECT id, error AS value FROM tool_calls WHERE error IS NOT NULL AND error <> ''"), 'toolCalls');
+  } catch (_) {}
+  try {
+    fix(null, 'UPDATE tool_results SET content = ? WHERE id = ?',
+      db.all("SELECT id, content AS value FROM tool_results WHERE content IS NOT NULL AND content <> ''"), 'toolResults');
+  } catch (_) {}
+  report.total = report.messages + report.tasks + report.jobs + report.steps + report.toolCalls + report.toolResults;
   return report;
 }
 

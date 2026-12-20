@@ -4631,6 +4631,33 @@ module.exports = {
     store.db.close(); store2.db.close();
   });
 
+  await test('١٤١. التنضيف بيوصل لخطوات المهمة وسجل الأدوات — اللي /resume بيرجّعها للموديل', async () => {
+    const { scrubStoredSecrets } = require('../src/security/secrets');
+    const TOKEN = '7123456789:AAHfakeTokenValueForTestOnly_1234567890';
+    const store = openStore(path.join(tmpdir('scrub-steps-'), 'x.db'));
+    const t = store.tasks.create({ chatId: '111', objective: 'مهمة قديمة' });
+    store.db.run("INSERT INTO task_steps (task_id, idx, kind, summary, payload_json, created_at) VALUES (?,?,?,?,?,?)",
+      [t.id, 0, 'tool', `نفذت حاجة بالتوكن ${TOKEN}`, JSON.stringify({ token: TOKEN }), new Date().toISOString()]);
+    store.db.run("INSERT INTO tool_calls (task_id, tool_name, args_json, risk, ok, error, error_class, ms, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+      [t.id, 'read_url', JSON.stringify({ url: `https://x.test/?k=${TOKEN}` }), 0, 1, null, null, 1, new Date().toISOString()]);
+    store.db.run("INSERT INTO tool_results (tool_call_id, task_id, content, truncated, created_at) VALUES (?,?,?,?,?)",
+      [1, t.id, `الرد فيه ${TOKEN}`, 0, new Date().toISOString()]);
+    const report = scrubStoredSecrets(store.db);
+    assert.ok(report.steps >= 1, 'خطوات المهمة ما اتنضفتش: ' + JSON.stringify(report));
+    assert.ok(report.toolCalls >= 1, 'سجل الأدوات ما اتنضفش: ' + JSON.stringify(report));
+    assert.ok(report.toolResults >= 1, 'نتايج الأدوات ما اتنضفتش: ' + JSON.stringify(report));
+    for (const row of store.db.all('SELECT summary, payload_json FROM task_steps')) {
+      assert.ok(!String(row.summary).includes(TOKEN) && !String(row.payload_json).includes(TOKEN), 'سر فضل في خطوة');
+    }
+    for (const row of store.db.all('SELECT args_json FROM tool_calls')) {
+      assert.ok(!String(row.args_json).includes(TOKEN), 'سر فضل في سجل أداة');
+    }
+    for (const row of store.db.all('SELECT content FROM tool_results')) {
+      assert.ok(!String(row.content).includes(TOKEN), 'سر فضل في نتيجة أداة');
+    }
+    store.db.close();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

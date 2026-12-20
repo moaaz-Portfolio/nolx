@@ -116,18 +116,22 @@ async function main() {
   }
   // أسرار اتخزنت قبل ما الحاجز يتعمل: اتنضفت وقت فتح القاعدة. بنسجل الأرقام
   // بس — ولا قيمة ولا جزء منها بيدخل اللوج.
-  const scrub = db.secretScrub;
-  if (scrub && scrub.total) {
-    logger.warn(`شيلت أسرار من ${scrub.total} سطر قديم (رسايل ${scrub.messages}، مهام ${scrub.tasks}، شغل ${scrub.jobs})`);
-    try {
-      db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
-        [null, 'system', 'secret.scrubbed', `رسايل ${scrub.messages}، مهام ${scrub.tasks}، شغل ${scrub.jobs}`, new Date().toISOString()]);
-      conversations.setSession('secret_scrub_notice', String(scrub.total));
-    } catch (_) {}
-  }
-
   const tasks = createTasks(db);
   const conversations = createConversations(db);
+  // أسرار اتخزنت قبل ما الحاجز يتعمل: اتنضفت وقت فتح القاعدة. التنضيف لازم
+  // يمشي بعد إنشاء conversations — قبل كده كان بيستخدمه قبل تعريفه (TDZ)،
+  // والخطأ كان بيتبلع، فالإشعار لعمره ما وصل.
+  const scrub = db.secretScrub;
+  if (scrub && scrub.total) {
+    const summary = `رسايل ${scrub.messages}، مهام ${scrub.tasks}، خطوات ${scrub.steps}، أدوات ${scrub.toolCalls}، نتايج ${scrub.toolResults}، شغل ${scrub.jobs}`;
+    logger.warn(`شيلت أسرار من ${scrub.total} سطر قديم (${summary})`);
+    try {
+      db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
+        [null, 'system', 'secret.scrubbed', summary, new Date().toISOString()]);
+    } catch (err) { logger.warn('تدقيق التنضيف ما اتكتبش: ' + err.message); }
+    try { conversations.setSession('secret_scrub_notice', String(scrub.total)); }
+    catch (err) { logger.warn('إشعار التنضيف ما اتسجلش: ' + err.message); }
+  }
   const facts = createFacts(db);
   const recovery = createRecovery({ db, tasks });
   const provider = createProvider(config, logger);

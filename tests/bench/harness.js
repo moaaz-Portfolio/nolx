@@ -177,7 +177,11 @@ async function boot({ modelScript, env: extraEnv = {}, files = {}, chat = '111',
 
   const handler = createHandler({
     config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals,
-    agent, channels, commands, progress, human, loops, resume, deploy: null, jobs, jobsRunner
+    agent, channels, commands, progress, human, loops, resume, deploy: null, jobs, jobsRunner,
+    // نفس اللي bot.js بيعمله: قرار الرد (reply-mode) بياخد لفة موديل صغيرة،
+    // فالمزوّد لازم يوصل للمعالج. من غيره الفرع بيرجع للأرضية والرقم بيقيس
+    // الأرضية مش المنتج.
+    provider
   });
 
   const countTasks = () => Number(db.get('SELECT count(*) AS n FROM tasks').n || 0);

@@ -139,7 +139,7 @@ module.exports = {
     const db = database.open(dbFile);
     const loops = createLoops({ db, config: { nudge: {} } });
     loops.create({ chatId: OWNER, kind: 'unfinished', summary: 'ملف القرض ناقص صورة البطاقة', ask: 'تبعتلي الصورة؟', dueInMinutes: 1 });
-    db.run("UPDATE open_loops SET due_at = '2020-01-01T00:00:00.000Z'");
+    db.run("UPDATE outcomes SET next_look_at = '2020-01-01T00:00:00.000Z'");
     db.close();
   }
 

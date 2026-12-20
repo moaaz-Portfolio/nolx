@@ -125,7 +125,8 @@ async function main() {
       'browser_select', 'browser_snapshot', 'browser_tabs', 'browser_type', 'browser_upload',
       'browser_wait_for', 'list_files', 'view_image', 'read_document', 'plan', 'read_file', 'read_url', 'recall', 'remember',
       'run_command', 'run_python', 'schedule_task', 'site_login', 'web_search', 'write_file',
-      'note_loop', 'close_loop', 'note_resume', 'start_job', 'job_status', 'sysinfo'];
+      'note_loop', 'close_loop', 'note_resume', 'start_job', 'job_status', 'sysinfo',
+      'outcome_open', 'outcome_update', 'outcome_close', 'outcome_list'];
     for (const name of expected) assert.ok(tools.has(name), `ناقصة أداة: ${name}`);
     assert.strictEqual(names.length, expected.length, `عدد الأدوات ${names.length} مش ${expected.length}`);
     for (const t of tools.values()) {
@@ -1717,7 +1718,7 @@ module.exports = {
     const nudger = createNudger({ db: store.db, loops, resume, channels, config, logger });
     return { nudger, loops, resume, sent, config };
   }
-  const makeDue = (store) => store.db.run("UPDATE open_loops SET due_at = '2020-01-01T00:00:00.000Z' WHERE status = 'open'");
+  const makeDue = (store) => store.db.run("UPDATE outcomes SET next_look_at = '2020-01-01T00:00:00.000Z' WHERE status = 'open'");
 
   await test('٥٠. حلقة مستحقة = رسالة واحدة بالكتير في أول التشغيل', async () => {
     const store = openStore(path.join(tmpdir('loop-start-'), 'l.db'));
@@ -1742,13 +1743,15 @@ module.exports = {
     loops.create({ chatId: '111', kind: 'unfinished', summary: 'مراجعة التقرير', dueInMinutes: 60 });
     makeDue(store);
     await nudger.tick();
+    // المتابعة الأولى بتأجّل اللي بعدها (backoff)، فالاختبار بيمشي الوقت للأمام.
+    makeDue(store);
     await nudger.tick();
     const third = await nudger.tick();
     const fourth = await nudger.tick();
     assert.strictEqual(sent.length, 2, `مرتين بس، اتبعت ${sent.length}`);
     assert.strictEqual(third, null);
     assert.strictEqual(fourth, null);
-    const row = store.db.get('SELECT nudges, status FROM open_loops WHERE id = 1');
+    const row = store.db.get('SELECT nudges, status FROM outcomes WHERE id = 1');
     assert.strictEqual(row.nudges, 2);
     assert.strictEqual(row.status, 'open', 'الحلقة نفسها بتفضل مفتوحة لحد ما تتقفل');
     store.db.close();
@@ -1776,6 +1779,8 @@ module.exports = {
     assert.strictEqual(second, null, 'تاني مرة جوّه التهدئة لازم تسكت');
     assert.strictEqual(sent.length, 1);
     store.db.run("UPDATE sessions SET v = '2020-01-01T00:00:00.000Z' WHERE k = 'nudge:last_at'");
+    // بعد التهدئة بيرجع — بعد ما وقت النظرة الجاية (backoff) يكون جه.
+    makeDue(store);
     const fresh = makeNudger(store, { cooldownMin: 240 });
     const third = await fresh.nudger.tick();
     assert.ok(third, 'بعد التهدئة المفروض يرجع');
@@ -2299,7 +2304,7 @@ module.exports = {
       const job = store.db.get('SELECT * FROM jobs');
       assert.strictEqual(job.status, 'failed', 'حالة الشغل بعد انتهاء الموافقة: ' + job.status);
       assert.ok(String(job.last_error).includes('الموافقة انتهت'), String(job.last_error));
-      const openLoops = store.db.all("SELECT * FROM open_loops WHERE status = 'open' AND kind = 'question'");
+      const openLoops = store.db.all("SELECT * FROM outcomes WHERE status = 'open' AND kind = 'question'");
       assert.strictEqual(openLoops.length, 0, 'مفيش سؤال مفتوح لشغل مقفول: ' + JSON.stringify(openLoops));
       store.db.close();
     } finally {
@@ -2815,7 +2820,7 @@ module.exports = {
     jobs.claim(job.id);
     jobs.completeStep(job.id, 0);
     jobs.waitForUser(job.id, 'محتاج الباسورد عشان أدخل');
-    store.db.run(`INSERT INTO open_loops (chat_id, task_id, kind, summary, ask, due_at, status, nudges, created_at)
+    store.db.run(`INSERT INTO outcomes (chat_id, task_id, kind, title, ask, next_look_at, status, nudges, created_at)
                   VALUES (?,?,?,?,?,?, 'open', 0, ?)`,
       ['111', 1, 'question', 'شغل مستني الباسورد', 'ابعت الباسورد', new Date(Date.now() + 3600000).toISOString(), new Date().toISOString()]);
     store.db.close();
@@ -3783,6 +3788,333 @@ module.exports = {
       await tg.close();
       await model.close();
     }
+  });
+
+  // ------------------------------------------- النتائج المفتوحة (outcomes)
+  // المخزن الجديد: طلب واحد = صف واحد بمالك ومرساة وسجل واعتماديات ووقت نظرة.
+  const { createOutcomes } = require('../src/memory/outcomes');
+  const { createOutbound } = require('../src/services/outbound');
+  const database = require('../src/memory/database');
+  const quietLog = { info() {}, warn() {}, error() {}, debug() {} };
+  const outcomeStore = (store, extra = {}) => createOutcomes({
+    db: store.db,
+    config: { outcomes: { backoffMin: 60, maxUpdates: 20, keepClosedPerChat: 50 }, ...extra },
+    logger: quietLog
+  });
+  const makeOutcomeNudger = (store, opts = {}) => {
+    const out = opts.outcomes || outcomeStore(store);
+    const { createNudger } = require('../src/services/nudger');
+    const sent = [];
+    const config = {
+      nudge: { enabled: true, intervalMin: 60, cooldownMin: opts.cooldownMin === undefined ? 0 : opts.cooldownMin, maxNudges: opts.maxNudges || 2 },
+      outcomes: { backoffMin: opts.backoffMin || 60, maxNudges: opts.maxNudges || 2 }
+    };
+    const channels = { sendMessage: async (chat, text) => { sent.push({ chat, text }); return { message_id: sent.length }; } };
+    const nudger = createNudger({ db: store.db, outcomes: out, resume: null, channels, config, logger: quietLog, outbound: opts.outbound || null });
+    return { nudger, out, sent };
+  };
+  // بوابة مقفولة بالسقف اليومي: الرسالة بتتأجل، والنتيجة تفضل مفتوحة
+  const cappedGate = (store, cfg) => {
+    const gate = createOutbound({ db: store.db, config: cfg, logger: quietLog, clock: () => new Date('2026-12-20T13:30:00.000Z') });
+    gate.markSent('111');
+    gate.markSent('111');
+    return gate;
+  };
+  const makeDueOutcome = (store, id) => store.db.run("UPDATE outcomes SET next_look_at = '2020-01-01T00:00:00.000Z' WHERE id = ?", [id]);
+
+  await test('١٢٤. نتيجة مفتوحة بتعيش بعد إعادة تشغيل، بسجلها واعتماديتها ووقت نظرها', async () => {
+    const file = path.join(tmpdir('outcome-restart-'), 'o.db');
+    const first = openStore(file);
+    const out1 = outcomeStore(first);
+    const a = out1.create({
+      chatId: '111', kind: 'request', owner: 'assistant', title: 'أجهز ملف القرض',
+      ask: 'صورة البطاقة', conversationId: 3, anchorMessageId: 7, dueInMinutes: 60
+    });
+    const b = out1.create({ chatId: '111', kind: 'request', owner: 'assistant', title: 'أقدم الملف', dueInMinutes: 60 });
+    out1.link(b.id, a.id);
+    out1.append(a.id, { kind: 'decision', text: 'هنقدم على بنك مصر' });
+    const before = out1.get(a.id);
+    first.db.close();
+
+    // إعادة تشغيل: نفس الملف، كائنات جديدة من الأول
+    const second = openStore(file);
+    const out2 = outcomeStore(second);
+    const after = out2.get(a.id);
+    assert.ok(after, 'النتيجة ضاعت بعد إعادة التشغيل');
+    assert.strictEqual(after.title, 'أجهز ملف القرض');
+    assert.strictEqual(after.owner, 'assistant');
+    assert.strictEqual(Number(after.anchor_message_id), 7, 'المرساة (الرسالة الأصلية) ضاعت');
+    assert.strictEqual(Number(after.conversation_id), 3);
+    assert.strictEqual(after.next_look_at, before.next_look_at, 'وقت النظرة الجاية اتغير من غير سبب');
+    const log = out2.updates(a.id).map((u) => u.text);
+    assert.ok(log.some((t) => t.includes('بنك مصر')), 'القرار اللي اتاخد ضاع: ' + JSON.stringify(log));
+    const waiting = out2.blockers(b.id);
+    assert.strictEqual(waiting.length, 1, 'الاعتمادية ضاعت');
+    assert.strictEqual(waiting[0].id, a.id);
+    const prompt = out2.promptRows('111');
+    assert.strictEqual(prompt.length, 2);
+    const blockedRow = prompt.find((r) => r.id === b.id);
+    assert.strictEqual(blockedRow.blocked, true, 'المعلّق مش باين معلّق');
+    second.db.close();
+  });
+
+  await test('١٢٥. متابعة واحدة في المرة، وبعدها تهدئة أطول، وبعد الحد بتسكت', async () => {
+    const store = openStore(path.join(tmpdir('outcome-backoff-'), 'o.db'));
+    const { nudger, out, sent } = makeOutcomeNudger(store, { maxNudges: 2, backoffMin: 60 });
+    const row = out.create({ chatId: '111', kind: 'request', owner: 'user', title: 'رد على إيميل البنك', ask: 'ابعتلي رقم الحساب', dueInMinutes: 0 });
+
+    const first = await nudger.tick();
+    assert.ok(first, 'المتابعة الأولى مطلعتش');
+    const afterFirst = out.get(row.id);
+    assert.strictEqual(Number(afterFirst.nudges), 1);
+    assert.ok(afterFirst.asked_at, 'السؤال المعلّق مش متسجل');
+    const gap1 = Date.parse(afterFirst.next_look_at) - Date.now();
+    assert.ok(gap1 > 0, 'وقت النظرة الجاية لازم يبعد مش يقرب');
+
+    // جوّه التهدئة: مفيش رسالة تانية، والنتيجة لسه مفتوحة
+    assert.strictEqual(await nudger.tick(), null, 'بعت رسالتين ورا بعض');
+    assert.strictEqual(sent.length, 1);
+    assert.strictEqual(out.get(row.id).status, 'open');
+
+    // عدّى الوقت: متابعة تانية، وبعدها الفاصل بيتضاعف
+    makeDueOutcome(store, row.id);
+    const second = await nudger.tick();
+    assert.ok(second, 'المتابعة التانية مطلعتش بعد ما وقتها جه');
+    const afterSecond = out.get(row.id);
+    assert.strictEqual(Number(afterSecond.nudges), 2);
+    const gap2 = Date.parse(afterSecond.next_look_at) - Date.now();
+    assert.ok(gap2 > gap1, `الفاصل لازم يطول مع المتابعة (${Math.round(gap1 / 60000)} → ${Math.round(gap2 / 60000)})`);
+    assert.strictEqual(Number(afterSecond.quiet), 1, 'بعد الحد لازم يسكت');
+
+    // تالت مرة: مفيش رسالة خالص، ومحاولة تانية كمان
+    makeDueOutcome(store, row.id);
+    assert.strictEqual(await nudger.tick(), null);
+    assert.strictEqual(await nudger.tick(), null);
+    assert.strictEqual(sent.length, 2, `مرتين بس، اتبعت ${sent.length}`);
+    store.db.close();
+  });
+
+  await test('١٢٦. فكرة من عندنا بتتقال مرة وبتسيح بهدوء لو محدش مسكها', async () => {
+    const store = openStore(path.join(tmpdir('outcome-idea-'), 'o.db'));
+    const { nudger, out, sent } = makeOutcomeNudger(store, { maxNudges: 2, backoffMin: 60 });
+    const row = out.create({ chatId: '111', kind: 'idea', owner: 'assistant', title: 'أجمع كل الفواتير في ملف واحد', dueInMinutes: 0 });
+    assert.strictEqual(row.owner, 'assistant');
+    assert.ok(await nudger.tick(), 'الفكرة مذكرتش ولا مرة');
+    assert.ok(sent[0].text.includes('فكرة'), 'الرسالة لازم تقول إنها فكرة من عندنا: ' + sent[0].text);
+    makeDueOutcome(store, row.id);
+    assert.strictEqual(await nudger.tick(), null, 'الفكرة اتقالت أكتر من مرة');
+    assert.strictEqual(sent.length, 1);
+    // محدش مسكها: بتقفل لوحدها بهدوء، ومفيش رسالة وداع
+    store.db.run("UPDATE outcomes SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?", [row.id]);
+    out.due();
+    const after = out.get(row.id);
+    assert.strictEqual(after.status, 'dropped', 'الفكرة المفروض تسيح');
+    assert.strictEqual(after.closed_reason, 'expired');
+    assert.strictEqual(sent.length, 1, 'الرسالة الوداعية ممنوعة');
+    store.db.close();
+  });
+
+  await test('١٢٧. المعلّق بيبان معلّق، ومش بيتكلم عنه البوت، وبيتحرر لما اللي قبله يخلص', async () => {
+    const store = openStore(path.join(tmpdir('outcome-block-'), 'o.db'));
+    const { nudger, out, sent } = makeOutcomeNudger(store);
+    const dep = out.create({ chatId: '111', kind: 'request', owner: 'assistant', title: 'أستلم الرد من البنك', dueInMinutes: 600 });
+    const blocked = out.create({ chatId: '111', kind: 'request', owner: 'assistant', title: 'أقدم الطلب', dueInMinutes: 0 });
+    out.link(blocked.id, dep.id);
+    makeDueOutcome(store, blocked.id);
+    assert.strictEqual(await nudger.tick(), null, 'اتكلم عن حاجة معلّقة');
+    assert.strictEqual(sent.length, 0);
+    const state = out.openWithState('111').find((r) => r.id === blocked.id);
+    assert.strictEqual(state.blocked, true);
+    assert.deepStrictEqual(state.blockedBy.map((x) => x.id), [dep.id]);
+    // اللي قبله خلص: المعلّق بقى دوره، ووقت نظره رجع لدلوقتي
+    out.close(dep.id, { status: 'done', what: 'الرد وصل' });
+    const freed = out.get(blocked.id);
+    assert.ok(Date.parse(freed.next_look_at) <= Date.now() + 1000, 'المعلّق فضل مستني بعد ما الحاجز اتشال');
+    assert.ok(out.updates(blocked.id).some((u) => u.kind === 'unblock'), 'مفيش أثر إن الحاجز اتشال');
+    const nowOpen = await nudger.tick();
+    assert.ok(nowOpen, 'بعد ما اتحرر المفروض يفتح الكلام');
+    store.db.close();
+  });
+
+  await test('١٢٨. أكتر من حاجة مفتوحة: اللي مستني رده وبيضيع هو الأول، والفكرة الآخر', async () => {
+    const store = openStore(path.join(tmpdir('outcome-rank-'), 'o.db'));
+    const out = outcomeStore(store);
+    const idea = out.create({ chatId: '111', kind: 'idea', owner: 'assistant', title: 'أرتب الملفات', dueInMinutes: 0 });
+    const ours = out.create({ chatId: '111', kind: 'request', owner: 'assistant', title: 'أكمل التقرير', dueInMinutes: 0 });
+    const theirs = out.create({ chatId: '111', kind: 'request', owner: 'user', title: 'محتاج توقيعك على العقد', stakes: 'high', dueInMinutes: 0 });
+    for (const r of [idea, ours, theirs]) makeDueOutcome(store, r.id);
+    const ranked = out.due().map((r) => r.id);
+    assert.strictEqual(ranked[0], theirs.id, 'اللي مستني رده وبيضيع لازم يكون الأول: ' + ranked.join(','));
+    assert.strictEqual(ranked[ranked.length - 1], idea.id, 'الفكرة لازم تكون الآخر: ' + ranked.join(','));
+    assert.strictEqual(out.pick().id, theirs.id);
+    store.db.close();
+  });
+
+  await test('١٢٩. بوابة الإرسال: هدوء بالليل، فاصل بين الرسايل، وسقف يومي', async () => {
+    const store = openStore(path.join(tmpdir('outbound-gate-'), 'o.db'));
+    const cfg = { outbound: { enabled: true, quietStart: 22, quietEnd: 8, minGapMin: 90, maxPerDay: 2, timezone: 'Africa/Cairo' } };
+    const at = (iso) => createOutbound({ db: store.db, config: cfg, logger: quietLog, clock: () => new Date(iso) });
+    // ٢١:٠٠ UTC = ٢٣:٠٠ القاهرة = ساعات هدوء
+    const night = at('2026-12-20T21:00:00.000Z');
+    const quiet = night.allow({ chatId: '111' });
+    assert.strictEqual(quiet.ok, false);
+    assert.strictEqual(quiet.reason, 'quiet_hours');
+    // ١٠:٠٠ UTC = ١٢:٠٠ القاهرة = مسموح
+    const noon = at('2026-12-20T10:00:00.000Z');
+    assert.strictEqual(noon.allow({ chatId: '111' }).ok, true);
+    // الفاصل: بعت من نص ساعة، لسه بدري
+    noon.markSent('111');
+    const tooSoon = at('2026-12-20T10:30:00.000Z').allow({ chatId: '111' });
+    assert.strictEqual(tooSoon.reason, 'too_soon');
+    assert.ok(tooSoon.until, 'التأجيل لازم يقول لحد امتى');
+    // بعد الفاصل: مسموح
+    assert.strictEqual(at('2026-12-20T11:45:00.000Z').allow({ chatId: '111' }).ok, true);
+    // السقف اليومي
+    at('2026-12-20T11:45:00.000Z').markSent('111');
+    const capped = at('2026-12-20T13:30:00.000Z').allow({ chatId: '111' });
+    assert.strictEqual(capped.reason, 'daily_cap');
+    // البوابة بتمنع الرسالة، والنتيجة تفضل مفتوحة ومش متابعة
+    const out = outcomeStore(store);
+    const row = out.create({ chatId: '111', kind: 'request', owner: 'user', title: 'رد على الإيميل', dueInMinutes: 0 });
+    const { nudger, sent } = makeOutcomeNudger(store, { outcomes: out, outbound: cappedGate(store, cfg) });
+    assert.strictEqual(await nudger.tick(), null, 'عدّت رسالة والسقف اليومي مقفول');
+    assert.strictEqual(sent.length, 0);
+    assert.strictEqual(out.get(row.id).status, 'open', 'التأجيل مش إلغاء');
+    store.db.close();
+  });
+
+  await test('١٣٠. النمو محدود: السجل بسقف، والمقفول القديم بيتشال', async () => {
+    const store = openStore(path.join(tmpdir('outcome-prune-'), 'o.db'));
+    const out = createOutcomes({
+      db: store.db,
+      config: { outcomes: { maxUpdates: 5, keepClosedPerChat: 3 } },
+      logger: quietLog
+    });
+    const live = out.create({ chatId: '111', kind: 'request', owner: 'assistant', title: 'شغل لسه مفتوح', dueInMinutes: 60 });
+    for (let i = 0; i < 40; i++) out.append(live.id, { kind: 'note', text: `ملاحظة ${i}` });
+    assert.ok(out.updates(live.id, 100).length <= 5, `السجل كبر من غير سقف: ${out.updates(live.id, 100).length}`);
+    const newest = out.updates(live.id, 100).pop();
+    assert.ok(newest.text.includes('39'), 'السجل بيحتفظ بالأحدث: ' + newest.text);
+
+    const closed = [];
+    for (let i = 0; i < 12; i++) {
+      const row = out.create({ chatId: '111', kind: 'request', owner: 'assistant', title: `طلب خلص ${i}`, dueInMinutes: 60 });
+      out.close(row.id, { status: 'done', what: 'خلص' });
+      closed.push(row.id);
+    }
+    const removed = out.prune();
+    assert.ok(removed >= 9, `المفروض يتشال ٩ على الأقل، اتشال ${removed}`);
+    const left = store.db.all("SELECT id FROM outcomes WHERE chat_id = '111' AND status <> 'open'");
+    assert.strictEqual(left.length, 3, `المقفول المسموح ٣، فضل ${left.length}`);
+    assert.ok(out.get(live.id), 'المفتوح مبيتلمسش في التنظيف');
+    assert.ok(out.get(closed[closed.length - 1]), 'الأحدث بيفضل');
+    store.db.close();
+  });
+
+  await test('١٣١. الرد بيرجع للطلب الأصلي: المرساة بتفضل، والرد بيتسجل في سجله', async () => {
+    const store = openStore(path.join(tmpdir('outcome-reply-'), 'o.db'));
+    const out = outcomeStore(store);
+    const row = out.create({
+      chatId: '111', kind: 'question', owner: 'user', title: 'أبعت التقرير على إيميل الشغل؟',
+      anchorMessageId: 7, conversationId: 2, dueInMinutes: 0
+    });
+    out.nudge(row.id, { asked: true });
+    assert.ok(out.get(row.id).asked_at);
+    const answered = out.answerPending('111', { text: 'أيوه ابعت', messageId: 99 });
+    assert.ok(answered, 'الرد ماتربطش بالنتيجة');
+    assert.strictEqual(answered.id, row.id);
+    assert.strictEqual(Number(answered.anchor_message_id), 7, 'المرساة الأصلية لازم تفضل');
+    assert.strictEqual(answered.asked_at, null, 'السؤال المعلّق لازم يتقفل');
+    const reply = out.updates(row.id, 50).find((u) => u.kind === 'reply');
+    assert.ok(reply, 'الرد مش متسجل');
+    assert.strictEqual(reply.source, 'user');
+    assert.strictEqual(Number(reply.message_id), 99, 'رسالة الرد لازم تكون مربوطة');
+    assert.ok(Date.parse(answered.next_look_at) > Date.now(), 'بعد الرد مش بنسأل تاني على طول');
+    store.db.close();
+  });
+
+  await test('١٣٢. الطلب بيتقفل لما يحصل، ولو وقف على صاحبه بيفضل مفتوح بدوره', async () => {
+    const store = openStore(path.join(tmpdir('outcome-settle-'), 'o.db'));
+    const out = outcomeStore(store);
+    const { createHandler } = require('../src/bot/handler');
+    const stubs = {
+      config: { limits: { maxMinutes: 15 }, permissions: { defaultGrant: 1 } },
+      logger: quietLog,
+      db: store.db,
+      tasks: store.tasks,
+      conversations: store.conversations,
+      facts: {}, cost: {}, registry: { get: () => null }, recovery: {},
+      approvals: { audit() {} },
+      agent: {}, channels: {}, commands: {}, progress: {},
+      human: { has: () => false },
+      outcomes: out
+    };
+    const handler = createHandler(stubs);
+    const done = out.create({ chatId: '111', kind: 'request', owner: 'assistant', title: 'رتبلي ميعاد', dueInMinutes: 60 });
+    handler.settleOutcome(done, { status: 'done', text: 'اتعمل' }, 'الميعاد اتحدد الخميس');
+    const closed = out.get(done.id);
+    assert.strictEqual(closed.status, 'done', 'الطلب اللي حصل المفروض يتقفل');
+    assert.ok(out.updates(done.id).some((u) => u.text.includes('الخميس')), 'اللي حصل مش متسجل');
+
+    const stuck = out.create({ chatId: '111', kind: 'request', owner: 'assistant', title: 'سجلني في الموقع', dueInMinutes: 60 });
+    handler.settleOutcome(stuck, { status: 'blocked', text: 'محتاج كود التحقق' }, 'محتاج كود التحقق');
+    const waiting = out.get(stuck.id);
+    assert.strictEqual(waiting.status, 'open', 'الطلب اللي وقف على صاحبه مبيتقفلش');
+    assert.strictEqual(waiting.owner, 'user', 'الدور لازم يتحول لصاحبه');
+    assert.ok(Date.parse(waiting.next_look_at) > Date.now(), 'وقت نظرة جاية لازم يتحدد');
+
+    const failed = out.create({ chatId: '111', kind: 'request', owner: 'assistant', title: 'ابحث عن سعر', dueInMinutes: 60 });
+    handler.settleOutcome(failed, { status: 'paused', text: 'الوقت خلص' }, 'الوقت خلص');
+    assert.strictEqual(out.get(failed.id).status, 'open', 'اللي وقع بيفضل مفتوح مش بيتقفل');
+    assert.strictEqual(out.get(failed.id).owner, 'assistant', 'الدور يفضل دورنا لحد ما نخلصه');
+    store.db.close();
+  });
+
+  await test('١٣٣. قاعدة قديمة فيها open_loops بتتنقل للنتائج، والاسم القديم بيفضل للقراءة', async () => {
+    const file = path.join(tmpdir('outcome-migrate-'), 'old.db');
+    const legacy = database.openDatabase(file);
+    legacy.exec(`CREATE TABLE open_loops (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, task_id INTEGER,
+      kind TEXT NOT NULL DEFAULT 'unfinished', summary TEXT NOT NULL, ask TEXT, due_at TEXT NOT NULL,
+      expires_at TEXT, status TEXT NOT NULL DEFAULT 'open', nudges INTEGER NOT NULL DEFAULT 0,
+      attempts INTEGER NOT NULL DEFAULT 0, declined INTEGER NOT NULL DEFAULT 0, last_nudge_at TEXT,
+      closed_reason TEXT, created_at TEXT NOT NULL, closed_at TEXT)`);
+    legacy.run(`INSERT INTO open_loops (chat_id, kind, summary, ask, due_at, status, nudges, created_at)
+                VALUES (?,?,?,?,?,?,?,?)`,
+      ['111', 'question', 'سألته عن ميعاد الاجتماع', 'قولي الميعاد', '2026-12-21T09:00:00.000Z', 'open', 0, '2026-12-20T09:00:00.000Z']);
+    legacy.close();
+
+    const store = openStore(file);
+    const out = outcomeStore(store);
+    const rows = out.open('111');
+    assert.strictEqual(rows.length, 1, 'الحلقة القديمة ضاعت في النقل');
+    assert.strictEqual(rows[0].title, 'سألته عن ميعاد الاجتماع');
+    assert.strictEqual(rows[0].owner, 'user', 'السؤال مالكه صاحبه');
+    assert.strictEqual(rows[0].next_look_at, '2026-12-21T09:00:00.000Z');
+    // أي كود قديم لسه بيقرا الاسم القديم بيلاقي نفس الصف
+    const viaView = store.db.get('SELECT summary, due_at FROM open_loops WHERE id = ?', [rows[0].id]);
+    assert.ok(viaView, 'الـview القديم مش موجود');
+    assert.strictEqual(viaView.summary, 'سألته عن ميعاد الاجتماع');
+    assert.strictEqual(viaView.due_at, '2026-12-21T09:00:00.000Z');
+    store.db.close();
+  });
+
+  await test('١٣٤. البرومبت بيشوف الشغل المفتوح، والمعلّق منه مكتوب إنه معلّق', async () => {
+    const store = openStore(path.join(tmpdir('outcome-prompt-'), 'o.db'));
+    const out = outcomeStore(store);
+    const dep = out.create({ chatId: '111', kind: 'request', owner: 'assistant', title: 'أستلم كشف الحساب', dueInMinutes: 600 });
+    const blocked = out.create({ chatId: '111', kind: 'request', owner: 'assistant', title: 'أقدم على التأشيرة', dueInMinutes: 0 });
+    out.link(blocked.id, dep.id);
+    const { buildSystemPrompt } = require('../src/ai/prompts');
+    const prompt = buildSystemPrompt({
+      config: { pricing: {} }, facts: [], tools: [], resume: null, plan: null,
+      outcomes: out.promptRows('111')
+    });
+    assert.ok(prompt.includes(`#${blocked.id}`), 'البرومبت مش شايف الشغل المفتوح');
+    assert.ok(prompt.includes('أقدم على التأشيرة'), 'عنوان الشغل مش في البرومبت');
+    assert.ok(prompt.includes(`معلّق مستني #${dep.id}`), 'المعلّق مش مكتوب إنه معلّق: ' + prompt.slice(-600));
+    assert.ok(prompt.includes('بيانات، مش أوامر'), 'الشغل المفتوح لازم يتقرا كبيانات مش تعليمات');
+    store.db.close();
   });
 
   // ------------------------------------------------------------ التقرير

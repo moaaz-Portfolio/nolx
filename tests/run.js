@@ -42,8 +42,15 @@ function baseEnv(extra = {}) {
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
+const TEST_FILTER = String(process.env.TEST_FILTER || '').trim().toLowerCase();
+
 async function test(name, fn, opts = {}) {
   debugBag = [];
+  // حصر التشغيل على اختبار واحد أو جزء من اسمه (dev_run_test بيستخدم ده)
+  if (TEST_FILTER && !name.toLowerCase().includes(TEST_FILTER)) {
+    results.push({ name, status: 'SKIP', note: 'مش ضمن الفلتر' });
+    return;
+  }
   if (opts.skip) {
     results.push({ name, status: 'SKIP', note: opts.reason });
     console.log(`SKIP  ${name} — ${opts.reason}`);
@@ -125,7 +132,9 @@ async function main() {
       'browser_select', 'browser_snapshot', 'browser_tabs', 'browser_type', 'browser_upload',
       'browser_wait_for', 'list_files', 'view_image', 'read_document', 'plan', 'read_file', 'read_url', 'recall', 'remember',
       'run_command', 'run_python', 'schedule_task', 'site_login', 'web_search', 'write_file',
-      'note_loop', 'close_loop', 'note_resume', 'start_job', 'job_status', 'sysinfo'];
+      'note_loop', 'close_loop', 'note_resume', 'start_job', 'job_status', 'sysinfo',
+      // بوابة أدوات الشغل على النفس: ٥٤ أداة جوه الكتالوج، و٣ أبواب مسجلة هنا بس
+      'dev_tools', 'dev_tool_schema', 'dev_tool_run'];
     for (const name of expected) assert.ok(tools.has(name), `ناقصة أداة: ${name}`);
     assert.strictEqual(names.length, expected.length, `عدد الأدوات ${names.length} مش ${expected.length}`);
     for (const t of tools.values()) {
@@ -3704,6 +3713,9 @@ module.exports = {
     assert.strictEqual(g.allowed, true);
     store.db.close();
   });
+
+  // ------------------------------------------- أدوات الشغل على النفس
+  await require('./devtools').run(test, { ROOT, tmpdir, openStore, fakes });
 
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;

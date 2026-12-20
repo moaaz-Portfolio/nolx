@@ -21,6 +21,10 @@ function makePolicy() {
       await h.sleep(SLOW);
       if (t.length === 0) return h.toolCall('read_url', { url: 'https://example.com' });
       if (t.length === 1) return h.toolCall('read_url', { url: 'https://en.wikipedia.org/wiki/Cairo' });
+      // بعد الكتابة لازم الخطوة تقفل بنص، وإلا السكربت بيفضل يكتب للأبد لحد
+      // سقف الأدوات والشغل يوقف على "استخدمت 20 أداة" — ده كان بيخلي كل شغل
+      // في الاختبار ده يوصل waiting_on_user بدل done.
+      if (t.length >= 3) return h.say('خلصت الخطوة.');
       const tag = (lastUser.match(/شغل\s+([a-z0-9]+)/i) || [])[1] || 'x';
       return h.toolCall('write_file', { filename: `${tag}.txt`, content: `ناتج ${tag}`, send_to_telegram: false });
     }
@@ -75,7 +79,7 @@ async function main() {
   await bot.kill();
   const restarted = await h.startBot({ dir: bot.dir, tg: bot.tg, model: bot.model, env });
   restarted.script(makePolicy());
-  await h.sleep(22000);
+  await h.sleep(40000);
   clearInterval(timer);
   running = false;
 

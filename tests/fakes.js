@@ -229,6 +229,11 @@ async function startFakeModel(script = []) {
       usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, prompt_cache_hit_tokens: 10, prompt_cache_miss_tokens: 90 }
     }));
   });
+  // إبقاء الاتصال مفتوح: الخادم الوهمي كان بيقفل السوكيت بعد ٥ ثواني (افتراضي
+  // Node)، وundici عند العميل بيعيد استخدام سوكيت مقفول فيطلع "fetch failed"
+  // ويعيد المحاولة — ومع ٥ عمال في نفس الوقت الخطوة كانت بتاخد ٥٠ ثانية.
+  server.keepAliveTimeout = 120000;
+  server.headersTimeout = 125000;
   const port = await listen(server);
   return {
     baseUrl: `http://127.0.0.1:${port}/v1`,

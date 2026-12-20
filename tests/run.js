@@ -4204,7 +4204,7 @@ module.exports = {
     await other;
   });
 
-  await test('١١٧. read_url بيقفل العناوين الداخلية والقايمة المسموحة، زي browser_open', async () => {
+  await test('١٤٣. read_url بيقفل العناوين الداخلية والقايمة المسموحة، زي browser_open', async () => {
     const hosts = require('../src/security/hosts');
     assert.strictEqual(hosts.isPrivateHost('localhost'), true);
     assert.strictEqual(hosts.isPrivateHost('127.0.0.1'), true);
@@ -4229,7 +4229,7 @@ module.exports = {
   });
 
   const pdfjsMissing = (() => { try { require.resolve('pdfjs-dist'); return false; } catch (_) { return true; } })();
-  await test('١١٨. قراءة مستندات: PDF وWord ونص، واللي مش مدعوم بيقول كده', async () => {
+  await test('١٤٤. قراءة مستندات: PDF وWord ونص، واللي مش مدعوم بيقول كده', async () => {
     const tool = require('../src/tools/documents')[0];
     const dir = tmpdir('docs-');
     const ctx = { config: { storage: { output: dir } } };
@@ -4261,7 +4261,7 @@ module.exports = {
     assert.ok(/خارج المجلد/.test(String(await tool.handler({ filename: '../etc/passwd' }, ctx))));
   }, pdfjsMissing ? { skip: true, reason: 'pdfjs-dist مش مثبت في البيئة دي، فمسار PDF في أداة المستندات مش قابل للاختبار هنا' } : {});
 
-  await test('١١٩. الكلام العادي مبيبلعش فلوس ولا لينكات ولا أسئلة', async () => {
+  await test('١٤٥. الكلام العادي مبيبلعش فلوس ولا لينكات ولا أسئلة', async () => {
     const g = require('../src/ai/guards');
     assert.strictEqual(g.isCasual('شوف الفلوس اللي في حسابي'), false, 'سؤال فلوس مش كلام عادي');
     assert.strictEqual(g.isCasual('https://example.com/x'), false, 'لينك لوحده مش كلام عادي');
@@ -4271,7 +4271,7 @@ module.exports = {
     assert.strictEqual(g.isCasual('تمام'), true);
   });
 
-  await test('١٢٠. البرومبت بيقول للموديل ساعة القاهرة الحقيقية، مش UTC', async () => {
+  await test('١٤٦. البرومبت بيقول للموديل ساعة القاهرة الحقيقية، مش UTC', async () => {
     const { buildSystemPrompt } = require('../src/ai/prompts');
     const prompt = buildSystemPrompt({ config: {}, facts: [], tools: [] });
     const parts = new Intl.DateTimeFormat('en-GB', {
@@ -4291,7 +4291,7 @@ module.exports = {
     assert.ok(/توقيت القاهرة/.test(prompt), 'لازم يقول إن ده توقيت القاهرة');
   });
 
-  await test('١٢١. شغل بيرجع من رد صاحبك ويكمّل لآخره برسالة نتيجة واحدة', async () => {
+  await test('١٤٧. شغل بيرجع من رد صاحبك ويكمّل لآخره برسالة نتيجة واحدة', async () => {
     const store = openStore(path.join(tmpdir('resume-'), 'r.db'));
     const { createJobs } = require('../src/memory/jobs');
     const quiet = { info() {}, warn() {}, error() {}, debug() {} };
@@ -4316,7 +4316,7 @@ module.exports = {
     store.db.close();
   });
 
-  await test('١٢٢. كلمة الموافقة جوّه جملة بتشتغل بالرقم الصح، والرقم الغلط مبيوافقش', async () => {
+  await test('١٤٨. كلمة الموافقة جوّه جملة بتشتغل بالرقم الصح، والرقم الغلط مبيوافقش', async () => {
     const { createApprovals } = require('../src/bot/approvals');
     const { createHandler } = require('../src/bot/handler');
     const human = require('../src/bot/human');
@@ -4358,7 +4358,7 @@ module.exports = {
     store.db.close();
   });
 
-  await test('١٢٣. كل نص بيوصل لصاحبه: مخاطبة على طول، من غير لغة داخلية، والسطور اللي اشتكى منها', async () => {
+  await test('١٤٩. كل نص بيوصل لصاحبه: مخاطبة على طول، من غير لغة داخلية، والسطور اللي اشتكى منها', async () => {
     const copy = require('../src/bot/copy');
     const all = copy.__all();
     assert.ok(all.length >= 60, `النصوص اللي اتقرت قليلة: ${all.length}`);
@@ -4440,7 +4440,7 @@ module.exports = {
     }
   });
 
-  await test('١٢٤. فعل خطير بدأ ومخلصش مبيتنفذش تاني لوحده بعد استكمال', async () => {
+  await test('١٥٠. فعل خطير بدأ ومخلصش مبيتنفذش تاني لوحده بعد استكمال', async () => {
     const { createAgent } = require('../src/ai/agent');
     const store = openStore(path.join(tmpdir('intent-'), 'i.db'));
     const quiet = { info() {}, warn() {}, error() {}, debug() {} };
@@ -4614,7 +4614,7 @@ module.exports = {
     store.db.close();
   });
 
-  await test('١٢٥. سر اتكتب في الشات مبيتخزنش ومبيتبعتش للموديل، وصاحبه بيتبلغ كل مرة', async () => {
+  await test('١٥١. سر اتكتب في الشات مبيتخزنش ومبيتبعتش للموديل، وصاحبه بيتبلغ كل مرة', async () => {
     const { redact } = require('../src/security/secrets');
     const copy = require('../src/bot/copy');
 
@@ -4720,7 +4720,7 @@ module.exports = {
     reopened.db.close();
   });
 
-  await test('١٢٦. الأرضية الحتمية: تلات مخارج لما الموديل مش موجود (الأرضية مش المنتج)', async () => {
+  await test('١٥٢. الأرضية الحتمية: تلات مخارج لما الموديل مش موجود (الأرضية مش المنتج)', async () => {
     const { floor, ALLOWED_REACTIONS, SHORTLIST } = require('../src/bot/reply-mode');
     const pick = (text, state = {}) => floor({ text, state });
 
@@ -4750,7 +4750,7 @@ module.exports = {
     assert.strictEqual(pick('اوكي استمر', { running: false }).kind, 'continue_nothing');
   });
 
-  await test('١٢٧. الموديل هو اللي بيقرر: رياكت، كلام، ولا سكوت — على تليجرام الحقيقي', async () => {
+  await test('١٥٣. الموديل هو اللي بيقرر: رياكت، كلام، ولا سكوت — على تليجرام الحقيقي', async () => {
     const tg = await fakes.startFakeTelegram();
     const model = await fakes.startFakeModel([{ role: 'assistant', content: 'شفت اللي حصل، هبص عليه.' }]);
     // القرار من الموديل: بنحكم على نص رسالة صاحبك زي ما الموديل الحقيقي بيعمل.
@@ -4797,7 +4797,7 @@ module.exports = {
     }
   });
 
-  await test('١٢٨. الموديل قال رياكت على خبر وحش: البوت مبيرياكتش (قاعدة أمان مش تفضيل)', async () => {
+  await test('١٥٤. الموديل قال رياكت على خبر وحش: البوت مبيرياكتش (قاعدة أمان مش تفضيل)', async () => {
     const provider = {
       modelName: 'stub',
       chat: async () => ({ message: { role: 'assistant', content: '{"mode":"react","emoji":"👍","why":"تأكيد"}' }, usage: { prompt_tokens: 90, completion_tokens: 10, total_tokens: 100 } })
@@ -4821,7 +4821,7 @@ module.exports = {
     } finally { h.store.db.close(); }
   });
 
-  await test('١٢٩. الموديل رجّع كلام غلط أو اتأخر: الأرضية بتقرر وصاحبك بيوصله كلام', async () => {
+  await test('١٥٥. الموديل رجّع كلام غلط أو اتأخر: الأرضية بتقرر وصاحبك بيوصله كلام', async () => {
     // كلام مش JSON
     const garbage = makeReplyHarness({ provider: { modelName: 'stub', chat: async () => ({ message: { role: 'assistant', content: 'مش عارف أقرر' } }) } });
     try {
@@ -4858,7 +4858,7 @@ module.exports = {
     } finally { slow.store.db.close(); }
   });
 
-  await test('١٣٠. مفيش موديل خالص: الأرضية بتقرر، صاحبك بيوصله كلام، ومفيش كراش', async () => {
+  await test('١٥٦. مفيش موديل خالص: الأرضية بتقرر، صاحبك بيوصله كلام، ومفيش كراش', async () => {
     const h = makeReplyHarness({ provider: null });
     try {
       const res = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'تمام', isOwner: true, messageId: 51 });
@@ -4877,7 +4877,7 @@ module.exports = {
     } finally { h.store.db.close(); }
   });
 
-  await test('١٣١. الرياكت لما يفشل بعد قرار الموديل: كلام، مش سكوت', async () => {
+  await test('١٥٧. الرياكت لما يفشل بعد قرار الموديل: كلام، مش سكوت', async () => {
     const h = makeReplyHarness({
       failReaction: true,
       provider: { modelName: 'stub', chat: async () => ({ message: { role: 'assistant', content: '{"mode":"react","emoji":"🫡","why":"تأكيد"}' } }) }

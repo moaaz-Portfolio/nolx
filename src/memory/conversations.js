@@ -3,16 +3,19 @@ const now = () => new Date().toISOString();
 
 function createConversations(db) {
   const api = {
-    ensureUser({ telegramId, username = null, firstName = null }) {
-      const id = String(telegramId);
+    ensureUser({ telegramId, externalId, username = null, firstName = null, channel = 'telegram' }) {
+      // externalId = الهوية في القناة اللي جات منها الرسالة: رقم تليجرام أو
+      // JID واتساب. العمود اسمه telegram_id من أول يوم، وبنستخدمه زي ما هو
+      // عشان مفيش هجرة بيانات ولا صفوف قديمة تتلخبط.
+      const id = String(externalId !== undefined && externalId !== null ? externalId : telegramId);
       const existing = db.get('SELECT * FROM users WHERE telegram_id = ?', [id]);
       if (existing) {
-        db.run('UPDATE users SET last_seen_at = ?, username = COALESCE(?, username), first_name = COALESCE(?, first_name) WHERE id = ?',
-          [now(), username, firstName, existing.id]);
+        db.run('UPDATE users SET last_seen_at = ?, username = COALESCE(?, username), first_name = COALESCE(?, first_name), channel = COALESCE(channel, ?) WHERE id = ?',
+          [now(), username, firstName, channel, existing.id]);
         return db.get('SELECT * FROM users WHERE id = ?', [existing.id]);
       }
-      const r = db.run('INSERT INTO users (telegram_id, username, first_name, created_at, last_seen_at) VALUES (?,?,?,?,?)',
-        [id, username, firstName, now(), now()]);
+      const r = db.run('INSERT INTO users (telegram_id, username, first_name, created_at, last_seen_at, channel) VALUES (?,?,?,?,?,?)',
+        [id, username, firstName, now(), now(), channel]);
       return db.get('SELECT * FROM users WHERE id = ?', [r.lastInsertRowid]);
     },
 

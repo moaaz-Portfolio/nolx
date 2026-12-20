@@ -28,11 +28,18 @@ jobs:
           path: |
             data
             profiles
+            wa-auth
           key: nolx-state-${{ github.run_id }}
           restore-keys: |
             nolx-state-
       - name: run bot
         env:
+          CHANNELS: telegram
+          WA_LINK_MODE: pairing
+          WA_AUTH_DIR: wa-auth
+          WA_MAX_RECONNECTS: '4'
+          WA_OWNER_NUMBERS: ${{ secrets.WA_OWNER_NUMBERS }}
+          WA_PAIR_NUMBER: ${{ secrets.WA_PAIR_NUMBER }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           OWNER_TELEGRAM_ID: ${{ secrets.OWNER_TELEGRAM_ID }}
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
@@ -60,6 +67,7 @@ jobs:
           path: |
             data
             profiles
+            wa-auth
           key: nolx-state-${{ github.run_id }}
       - name: verify state saved
         if: always()

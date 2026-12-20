@@ -5,3 +5,4 @@ logs/
 output/
 profiles/
 *.log
+wa-auth/

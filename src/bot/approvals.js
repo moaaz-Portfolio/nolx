@@ -23,7 +23,10 @@ function createApprovals({ db, config, tg, human, logger }) {
     const approvalId = r.lastInsertRowid;
 
     const preview = JSON.stringify(sanitizeArgs(args), null, 2).slice(0, 1200);
-    const text = [
+    // واتساب مفيهوش أزرار جوه الرسالة، فالطلب بيقول له يكتب الكلمة. تليجرام
+    // بيفضل بالأزرار زي ما هو.
+    const canButtons = typeof tg.supportsButtons === 'function' ? tg.supportsButtons(chatId) : true;
+    const lines = [
       `⚠️ طلب موافقة`,
       ``,
       `الأداة: ${tool.name}`,
@@ -38,18 +41,23 @@ function createApprovals({ db, config, tg, human, logger }) {
       '```',
       ``,
       `عندك ${seconds} ثانية. لو مردتش، الطلب بيقفل ومفيش تنفيذ.`
-    ].join('\n');
+    ];
+    lines.push('');
+    lines.push(canButtons
+      ? 'دوس على زرار موافق أو رفض.'
+      : 'اكتب: موافق — أو — رفض. أي كلمة تانية بتتحسب إنك مردتش.');
+    const text = lines.join('\n');
 
     let sent = null;
     try {
-      sent = await tg.sendMessage(chatId, text, {
+      sent = await tg.sendMessage(chatId, text, canButtons ? {
         reply_markup: {
           inline_keyboard: [[
             { text: '✅ موافق', callback_data: `ap:${approvalId}:yes` },
             { text: '❌ رفض', callback_data: `ap:${approvalId}:no` }
           ]]
         }
-      });
+      } : {});
     } catch (err) {
       logger.error('approvals: مقدرتش أبعت طلب الموافقة —', err.message);
       db.run('UPDATE approvals SET status = ?, decided_at = ? WHERE id = ?', ['failed', now(), approvalId]);

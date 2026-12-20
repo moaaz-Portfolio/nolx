@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS users (
   telegram_id TEXT NOT NULL UNIQUE,
   username TEXT,
   first_name TEXT,
+  channel TEXT DEFAULT 'telegram',
   created_at TEXT NOT NULL,
   last_seen_at TEXT NOT NULL
 );
@@ -215,11 +216,22 @@ CREATE INDEX IF NOT EXISTS idx_errors_task ON error_logs(task_id);
 
 function initSchema(db) {
   db.exec(SCHEMA);
+  migrate(db);
   return db;
+}
+
+// هجرة صغيرة على قاعدة موجودة أصلاً (زي data/nolx.db في الكاش). كل خطوة
+// بتتنفذ مرة واحدة، والخطأ المتوقع (العمود موجود) بيتبلع.
+function migrate(db) {
+  const addColumn = (table, ddl) => {
+    try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`); } catch (_) {}
+  };
+  // القناة اللي اتكلم منها المستخدم: telegram أو whatsapp
+  addColumn('users', "channel TEXT DEFAULT 'telegram'");
 }
 
 function open(file) {
   return initSchema(openDatabase(file));
 }
 
-module.exports = { open, openDatabase, initSchema, SCHEMA };
+module.exports = { open, openDatabase, initSchema, migrate, SCHEMA };

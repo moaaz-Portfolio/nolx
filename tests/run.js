@@ -1277,6 +1277,256 @@ module.exports = {
     assert.strictEqual(pruneImages(messages, 0), 0, 'مفيش حاجة تتشال قبل البداية');
   });
 
+
+  // -------------------------------------------------- 37) قناة واتساب
+  await test('٣٧. موزّع القنوات: wa: لواتساب والباقي لتليجرام، وواتساب مفيهوش أزرار', async () => {
+    const { createChannels } = require('../src/bot/channels');
+    const calls = [];
+    const telegram = {
+      sendMessage: async (k, t) => { calls.push(['tg', k, t]); return { message_id: 1 }; },
+      supportsInlineButtons: true
+    };
+    const whatsapp = {
+      sendMessage: async (k, t) => { calls.push(['wa', k, t]); return { message_id: 'x' }; },
+      supportsInlineButtons: false
+    };
+    const ch = createChannels({ logger: null, telegram, whatsapp });
+    assert.strictEqual(ch.channelOf('111'), 'telegram');
+    assert.strictEqual(ch.channelOf('wa:2010@s.whatsapp.net'), 'whatsapp');
+    assert.strictEqual(ch.supportsButtons('111'), true);
+    assert.strictEqual(ch.supportsButtons('wa:2010@s.whatsapp.net'), false);
+    await ch.sendMessage('111', 'أ');
+    await ch.sendMessage('wa:2010@s.whatsapp.net', 'ب');
+    assert.deepStrictEqual(calls.map((c) => c[0]), ['tg', 'wa'], 'كل مفتاح لازم يروح لقناته');
+    const onlyWa = createChannels({ logger: null, telegram: null, whatsapp });
+    assert.throws(() => onlyWa.sendMessage('111', 'x'), /تليجرام/, 'قناة مش متشغلة لازم ترمي خطأ واضح');
+  });
+
+  await test('٣٨. واتساب: رسايل صاحب البوت بس، والغريب بيتجاهل ويتسجل', async () => {
+    const fakes2 = require('./fakes');
+    const { createWhatsApp } = require('../src/bot/whatsapp');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const fake = fakes2.createFakeWhatsAppSocket({
+      lidFor: {
+        '201000000001@s.whatsapp.net': '999@lid',
+        '999@lid': '201000000001@s.whatsapp.net'
+      }
+    });
+    const got = [];
+    const wa = createWhatsApp({
+      config: { whatsapp: { authDir: tmpdir('wa-owner-'), ownerNumbers: ['201000000001'], ownerLids: [], qrMinIntervalMs: 0, pairTimeoutMs: 60000 } },
+      logger: quiet,
+      onInbound: async (e) => got.push(e),
+      socketFactory: () => fake.sock
+    });
+    await wa.start();
+
+    fake.emit('messages.upsert', { type: 'notify', messages: [fakes2.waInbound({ from: '201000000001@s.whatsapp.net', text: 'أهلاً' })] });
+    fake.emit('messages.upsert', { type: 'notify', messages: [fakes2.waInbound({ from: '999@lid', text: 'من LID' })] });
+    fake.emit('messages.upsert', { type: 'notify', messages: [fakes2.waInbound({ from: '201099999999@s.whatsapp.net', text: 'أنا مين' })] });
+    fake.emit('messages.upsert', { type: 'notify', messages: [fakes2.waInbound({ from: '123-456@g.us', text: 'جروب' })] });
+    fake.emit('messages.upsert', { type: 'notify', messages: [fakes2.waInbound({ from: '201000000001@s.whatsapp.net', text: 'أنا', fromMe: true })] });
+    await sleep(400);
+
+    const owners = got.filter((g) => g.isOwner);
+    const strangers = got.filter((g) => !g.isOwner);
+    assert.deepStrictEqual(owners.map((o) => o.text), ['أهلاً', 'من LID'], 'المالك بس، سواء بالرقم أو بالـLID');
+    assert.strictEqual(strangers.length, 1, 'رسالة الغريب لازم تتسجل كرفض');
+    assert.strictEqual(strangers[0].isOwner, false);
+    assert.strictEqual(owners[0].chatKey, 'wa:201000000001@s.whatsapp.net');
+    assert.strictEqual(owners[1].chatKey, 'wa:201000000001@s.whatsapp.net', 'الـLID لازم يتحول لنفس الشات بتاع الرقم');
+    wa.stop();
+  });
+
+  await test('٣٩. جلسة واتساب بتتحفظ على القرص وترجع بعد إعادة التشغيل', async () => {
+    const { openAuthState } = require('../src/bot/whatsapp-auth');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const dir = tmpdir('wa-auth-');
+    const a = await openAuthState(dir, quiet);
+    assert.ok(a.kind === 'sqlite' || a.kind === 'files', 'نوع الجلسة: ' + a.kind);
+    a.state.creds.me = { id: '201000000001:1@s.whatsapp.net', name: 'NOLX' };
+    await a.state.keys.set({ session: { '2010@s.whatsapp.net': { token: 'abc' } } });
+    await a.saveCreds();
+    a.close();
+
+    const b = await openAuthState(dir, quiet);
+    assert.ok(b.state.creds.me && b.state.creds.me.id === '201000000001:1@s.whatsapp.net', 'الاعتماد لازم يرجع زي ما هو');
+    const keys = await b.state.keys.get('session', ['2010@s.whatsapp.net']);
+    assert.ok(keys['2010@s.whatsapp.net'] && keys['2010@s.whatsapp.net'].token === 'abc', 'مفاتيح الجلسة لازم ترجع');
+    b.close();
+    assert.ok(fs.readdirSync(dir).length > 0, 'مفيش أي حاجة اتكتبت في مجلد الجلسة');
+  });
+
+  await test('٤٠. طلب الموافقة على واتساب بيطلب كلمة موافق أو رفض بدل أزرار', async () => {
+    const { createApprovals } = require('../src/bot/approvals');
+    const store = openStore(path.join(tmpdir('ap-'), 'ap.db'));
+    const sent = [];
+    const waTg = {
+      supportsButtons: () => false,
+      sendMessage: async (chat, text, extra) => { sent.push({ chat, text, extra }); return { message_id: 1 }; }
+    };
+    const approvals = createApprovals({
+      db: store.db,
+      config: { permissions: { approvalTimeoutSec: 60 }, telegram: { ownerId: '111' } },
+      tg: waTg,
+      human: { waitFor: async () => ({ ok: true, value: 'no' }) },
+      logger: { error() {} }
+    });
+    const res = await approvals.request({
+      task: { id: 7, objective: 'حاجة خطرة' },
+      tool: { name: 'shell', risk: 3 },
+      args: { cmd: 'rm -rf /' },
+      chatId: 'wa:2010@s.whatsapp.net'
+    });
+    assert.strictEqual(res.allowed, false, 'الرفض لازم يمنع');
+    const msg = sent[0].text;
+    assert.ok(msg.includes('موافق') && msg.includes('رفض'), 'لازم يقول الكلمتين: ' + msg.slice(-200));
+    assert.ok(msg.includes('اكتب'), 'لازم يقول له يكتب مش يدوس: ' + msg.slice(-200));
+    assert.strictEqual(sent[0].extra && sent[0].extra.reply_markup, undefined, 'واتساب مفيهوش أزرار');
+    store.db.close();
+  });
+
+  await test('٤١. واتساب: رسالة داخلة = رد واحد خارج، وبنفس الوكيل', async () => {
+    const fakes2 = require('./fakes');
+    const { createWhatsApp } = require('../src/bot/whatsapp');
+    const { createChannels } = require('../src/bot/channels');
+    const { createHandler } = require('../src/bot/handler');
+    const { createProgress } = require('../src/services/progress');
+    const { createApprovals } = require('../src/bot/approvals');
+    const human = require('../src/bot/human');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+
+    const store = openStore(path.join(tmpdir('wa-e2e-'), 'nolx.db'));
+    const fake = fakes2.createFakeWhatsAppSocket();
+    const wa = createWhatsApp({
+      config: { whatsapp: { authDir: tmpdir('wa-e2e-auth-'), ownerNumbers: ['201000000001'], ownerLids: [], qrMinIntervalMs: 0, pairTimeoutMs: 60000 } },
+      logger: quiet,
+      onInbound: (e) => handler.handleInbound(e),
+      socketFactory: () => fake.sock
+    });
+    const channels = createChannels({ logger: quiet, telegram: null, whatsapp: wa });
+    const config = {
+      permissions: { defaultGrant: 1, approvalTimeoutSec: 60, askTimeoutSec: 60 },
+      limits: { maxMinutes: 5 },
+      progress: { minEditMs: 0 },
+      notifyProgress: true,
+      telegram: { ownerId: '111' }
+    };
+    const progress = createProgress({ tg: channels, config, logger: quiet });
+    const approvals = createApprovals({ db: store.db, config, tg: channels, human, logger: quiet });
+    let sawReporter = false;
+    const agent = {
+      run: async ({ task, chatId, reporter }) => {
+        assert.ok(task.id, 'المهمة لازم تتعمل زي تليجرام');
+        assert.strictEqual(chatId, 'wa:201000000001@s.whatsapp.net');
+        await reporter.status('بفكر…');
+        sawReporter = true;
+        return { text: 'شفت رسالتك' };
+      }
+    };
+    const handler = createHandler({
+      config, logger: quiet, db: store.db, tasks: store.tasks, conversations: store.conversations,
+      facts: store.facts, cost: {}, registry: {}, recovery: store.recovery, approvals, agent,
+      channels, commands: { handle: async () => null, HELP: '' }, progress, human
+    });
+    await wa.start();
+    await handler.handleInbound({
+      chatKey: 'wa:201000000001@s.whatsapp.net',
+      fromId: '201000000001@s.whatsapp.net',
+      text: 'قولي حاجة',
+      isOwner: true,
+      channel: 'whatsapp'
+    });
+    await fakes2.waitUntil(() => fake.sent.some((s) => s.content && s.content.text === 'شفت رسالتك'), 8000);
+
+    const texts = fake.sent.filter((s) => s.content && s.content.text).map((s) => s.content.text);
+    const replies = texts.filter((t) => !t.startsWith('⏳'));
+    assert.ok(sawReporter, 'رسالة الحالة لازم تتنده');
+    assert.deepStrictEqual(replies, ['شفت رسالتك'], 'رد واحد بس: ' + JSON.stringify(texts));
+    assert.ok(texts.some((t) => t.startsWith('⏳')), 'رسالة الحالة لازم تظهر');
+    const t = store.tasks.current('wa:201000000001@s.whatsapp.net');
+    assert.ok(t && t.objective === 'قولي حاجة', 'المهمة اتسجلت بمفتاح واتساب');
+    const msgs = store.conversations.messages('wa:201000000001@s.whatsapp.net', 10);
+    assert.ok(msgs.some((m) => m.role === 'assistant' && m.content === 'شفت رسالتك'), 'الرد اتسجل في المحادثة');
+    const user = store.db.get('SELECT * FROM users WHERE telegram_id = ?', ['201000000001@s.whatsapp.net']);
+    assert.ok(user && user.channel === 'whatsapp', 'المستخدم متسجل على قناة واتساب');
+    wa.stop();
+    store.db.close();
+  });
+
+  await test('٤٢. CHANNELS=whatsapp من غير WA_OWNER_NUMBERS: البوت بيرفض يشتغل ويقول السبب', async () => {
+    const dir = tmpdir('wa-noref-');
+    const env = baseEnv({
+      CHANNELS: 'whatsapp', WA_OWNER_NUMBERS: '', TELEGRAM_BOT_TOKEN: '', OWNER_TELEGRAM_ID: '',
+      DB_PATH: path.join(dir, 'a.db')
+    });
+    const child = spawn(process.execPath, ['bot.js'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d.toString(); });
+    child.stderr.on('data', (d) => { out += d.toString(); });
+    const code = await new Promise((resolve) => {
+      child.on('exit', (c) => resolve(c));
+      setTimeout(() => { try { child.kill('SIGKILL'); } catch (_) {} resolve('timeout'); }, 15000);
+    });
+    assert.strictEqual(code, 1, 'لازم يقفل بفشل مش يفضل شغال: ' + out.slice(-500));
+    assert.ok(out.includes('WA_OWNER_NUMBERS'), 'السبب لازم يكون واضح: ' + out.slice(-500));
+  });
+
+  await test('٤٣. CHANNELS=both من غير رقم واتساب: تليجرام بيكمّل وقناة واتساب بتتقفل بتحذير', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const dir = tmpdir('both-');
+    const env = baseEnv({
+      CHANNELS: 'both', WA_OWNER_NUMBERS: '',
+      TELEGRAM_API_BASE: tg.apiBase, DB_PATH: path.join(dir, 'a.db')
+    });
+    const bot = spawnBot(env, tg);
+    await bot.ready;
+    // اللوج بيكتب على stderr، وبيوصل على pipe مش في نفس اللحظة
+    let all = '';
+    for (let i = 0; i < 40; i++) {
+      const snap = bot.getOutput();
+      all = snap.out + snap.err;
+      if (all.includes('WA_OWNER_NUMBERS')) break;
+      await sleep(100);
+    }
+    assert.ok(all.includes('WA_OWNER_NUMBERS'), 'لازم يوضح إن قناة واتساب مش هتشتغل: ' + all.slice(-600));
+    assert.strictEqual(bot.child.exitCode, null, 'تليجرام لازم يكمل شغال');
+    await bot.stop();
+    await tg.close();
+  });
+
+
+  await test('٤٤. واتساب: كود الربط بيتبعت نص بدل ما يتطلب QR', async () => {
+    const fakes2 = require('./fakes');
+    const { createWhatsApp } = require('../src/bot/whatsapp');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const fake = fakes2.createFakeWhatsAppSocket();
+    const codes = [];
+    const qrs = [];
+    const wa = createWhatsApp({
+      config: {
+        whatsapp: {
+          authDir: tmpdir('wa-pair-'), ownerNumbers: ['201000000000'], ownerLids: [],
+          linkMode: 'pairing', pairNumber: '994400000000', maxPairAttempts: 3,
+          pairRetryMs: 0, pairTimeoutMs: 60000, qrMinIntervalMs: 0
+        }
+      },
+      logger: quiet,
+      onQr: async (q) => qrs.push(q),
+      onPairingCode: async (c) => codes.push(c),
+      socketFactory: () => fake.sock
+    });
+    await wa.start();
+    assert.strictEqual(wa.linkMode, 'pairing', 'وضع الربط لازم يبقى كود');
+    // البايلز بيبعت حدث QR حتى في وضع الكود — هو الإشارة إن السوكت جاهز
+    fake.emit('connection.update', { qr: 'QR-STRING' });
+    await sleep(200);
+    assert.deepStrictEqual(codes, ['ABCD-EFGH'], 'الكود لازم يوصل زي ما واتساب رجّعه');
+    assert.strictEqual(fake.state.pairNumber, '994400000000', 'الرقم اللي اتبعت لواتساب');
+    assert.strictEqual(qrs.length, 0, 'مفيش QR في وضع الكود');
+    wa.stop();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

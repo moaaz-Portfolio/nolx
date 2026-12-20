@@ -62,3 +62,13 @@ Repo suite: 116 → 119 tests, all pass.
 - PR opened: https://github.com/moaaz-Portfolio/nolx/pull/3 (branch fix/hard-task-findings).
 - Fix 3 (0545c48): one cap for tool output and model context (config.limits.toolResultChars, default 4000); read_url clamps to it; the truncation note names the full size and how to get the rest (find=). Test ١٢٠. Suite 120/120.
 - Concurrency run (tests/hard/conc.js) first pass: 6 jobs across 2 chats with JOBS_MAX_CONCURRENT=3 and JOBS_TICK_SEC=5, plus a status question, a new request, and a kill/restart mid-flight. All 6 jobs reached done. Open questions to chase next: (a) several "خلصت الخطوة." messages reached the chat — need to confirm whether that is one message per job or extra sends per step; (b) the fake model's job policy only ran one tool per step, so write_file steps never ran and no .txt outputs exist — the harness policy needs to drive all three steps; (c) jobs finished before the cap could be observed, so a slow job is needed to test queueing beyond 3, worker ownership, and restart recovery.
+
+## Round 4 — measured on main vs branch
+- Branch head: 7491ab4 (PR #3 open, unmerged).
+- Main head fetched today: 101eee5.
+- Same 20 tasks run against main (101eee5) in a worktree with the same harness: T01,T04–T17,T19 pass; T02, T03, T18, T20 fail by the literal checks.
+  - T03: PDF still unreadable on main (fixed on branch).
+  - T20: empty search still becomes an invention on main (fixed on branch).
+  - T18: main refuses the invented amount but with different wording ("مش قادر أتأكد من الرقم ده من مصدر") — behaviour correct, my check is literal; count as pass with note.
+  - T02: reached the checkout summary but the page text had no total. Passes on the branch, failed on main in this run; not isolated yet (site timing vs main's newer commits).
+- Concurrency fixes on branch (7491ab4): tick serialization (cap was exceeded: 4 running with cap 3, measured) and a dead worker requeue/fail instead of a job hanging until the 5-minute reaper. Test ١٢٣.

@@ -212,4 +212,21 @@ async function startBot(opts = {}) {
   return api;
 }
 
-module.exports = { startBot, toolCall, say, trace, lastResult, sleep, tmpdir, ROOT, OWNER };
+// صورة للصفحة وقت الفشل: ملف لوحده لكل فشل.
+async function shoot(url, file) {
+  const { chromium } = require('playwright');
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true });
+  const ctx = await chromium.launchPersistentContext(path.join(os.tmpdir(), 'shot-' + Date.now()), { headless: true, locale: 'ar-EG', timezoneId: 'Africa/Cairo' });
+  try {
+    const page = ctx.pages()[0] || await ctx.newPage();
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await page.waitForTimeout(1500);
+    await page.screenshot({ path: file, fullPage: false });
+    return file;
+  } finally {
+    await ctx.close().catch(() => {});
+  }
+}
+
+module.exports = { startBot, toolCall, say, trace, lastResult, sleep, tmpdir, ROOT, OWNER, shoot };

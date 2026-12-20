@@ -6,7 +6,7 @@ const path = require('path');
 const h = require('./harness');
 const lib = require('./lib');
 
-const SUITES = ['t01_05', 't06_10', 't11_15', 't16_20', 'sweep', 'stress'];
+const SUITES = ['t01_05', 't06_10', 't11_15', 't16_20', 'sweep', 'stress', 'round2a', 'round2b'];
 let tasks = [];
 for (const s of SUITES) {
   try { tasks = tasks.concat(require('./' + s)); } catch (err) { console.log(`(سويت ${s} مش موجودة: ${err.message})`); }
@@ -31,7 +31,9 @@ const picked = only.length ? tasks.filter((t) => only.includes(t.id)) : tasks;
         reply = extra && extra.text;
       } else {
         bot.script(task.policy);
-        const r = await bot.ask(task.request, { timeoutMs: task.timeoutMs || 90000 });
+        const req = task.requestFor ? task.requestFor(bot) : task.request;
+        rec.request = req;
+        const r = await bot.ask(req, { timeoutMs: task.timeoutMs || 90000 });
         reply = r.text;
         rec.sends = r.all.map((m) => String(m.text || '').slice(0, 200));
       }

@@ -62,11 +62,23 @@ async function openUrl(args, ctx) {
     ].join('\n') + loginNote;
 
     if (block.blocked) {
-      return `${head}\n\n⛔ ${block.reason}\nالموقع رافض الدخول الآلي. ممنوع تحاول تكسر الحماية أو الكابتشا. استخدم ask_user واطلب من صاحبك يتدخل (يسجّل دخول أو يعدّي التحقق بإيده)، وبعدها كمّل.`;
+      // التحذير الأول: الصفحة دي مش محتوى، ومينفعش الموديل يقرا العناوين
+      // اللي فوق ويحسبها محتوى الموقع.
+      return `⛔ ${block.reason} — الصفحة دي صفحة حماية، مش محتوى الموقع. ممنوع تبني عليها أي معلومة وممنوع تحاول تكسر الحماية أو الكابتشا.\n\n${head}\n\nاطلب من صاحبك يتدخل (يسجّل دخول أو يعدّي التحقق بإيده) بـask_user، وبعدها كمّل.`;
     }
     let tree = [];
     try { tree = await nav.snapshot(page, ctx.config.browser.tree); } catch (_) {}
-    return `${head}\n\n${nav.navBlock(summary.nav)}\n\n${nav.linksBlock(summary.links)}\n\n${nav.treeBlock(tree, 45)}\n\n${nav.fieldsBlock(summary.fields)}\n\n${truncate(summary.text.trim(), args.max_chars || 4000)}`;
+    // الترتيب مقصود: نص الصفحة الأول، وبعده الخانات والعناصر، والقوايم في الآخر.
+    // قبل كده كانت قائمة الموقع (١٥ لينك) بتيجي قبل المحتوى، فالموديل كان بيقرا
+    // قائمة التنقل ويحسبها الصفحة، والمعلومة الحقيقية تتدفن في آخر النتيجة.
+    return [
+      head,
+      truncate(summary.text.trim(), args.max_chars || 4000),
+      nav.fieldsBlock(summary.fields),
+      nav.treeBlock(tree, 30),
+      nav.navBlock(summary.nav),
+      nav.linksBlock(summary.links)
+    ].filter((part) => part && String(part).trim()).join('\n\n');
   } catch (err) {
     return `فشل فتح الصفحة: ${browserMissingMessage(err)}`;
   }

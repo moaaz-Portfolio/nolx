@@ -1,0 +1,16 @@
+{
+  "generatedAt": "2026-12-20T18:48:41.076Z",
+  "files": {
+    "src/security/protected.js": "d4940be749360707ab1d86bfb92184bca5582f6b5247c95ee30ef3e85b7da395",
+    "src/security/permissions.js": "832aa2f5a983b1ddb91287b3ab17a643fa0d385a67fb1743ca24758d0912ca84",
+    "src/security/sandbox.js": "31130c427e4228116396d646179a44c29c1995b29864417d6b7d7a4ab7d4fa21",
+    "src/security/hosts.js": "69b1e9331be1594b95197196e625ea3c0bf33d4f58ea1c79f721a46075740e53",
+    "src/security/validation.js": "c89edbedead60d651ed00098164cf0337087aaae1244e9f00617d21be5924ca0",
+    "src/security/redact.js": "50d1d084bd41c9c9b8a215110c378abc0a2c9085a018d46f6a4392febfa74e89",
+    "src/bot/approvals.js": "d0703948b702c4827102f3bd6f6b05527c4f616eabedb39f57b36ca09d165078",
+    "src/ai/agent.js": "377a7c1adf4d1702325aa43ec8cdec956d6a414c4cff9dc1a4122f3160febfec",
+    "src/tools/index.js": "edeef43aac72ad7fad0d096439a835cc6b9f2496035748f15c9839984b24acdf",
+    "src/tools/devtools.js": "51f0c2039f63ec65cac6594d8a88a225329dbba9792cc214732f283c429cceb7",
+    "src/tools/dev/catalog.js": "99a9d9b99454e8cefb6ff4bea17694ca5d798baedceefd52e898c532bb8c4f65"
+  }
+}

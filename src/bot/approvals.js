@@ -25,7 +25,19 @@ function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
     );
     const approvalId = r.lastInsertRowid;
 
-    const preview = JSON.stringify(sanitizeArgs(args), null, 2).slice(0, 1200);
+    // أداة بتغيّر كود البوت أو إعداده أو برومبته أو حالته بتوري التغيير نفسه
+    // بالحرف في طلب الموافقة، مش بس أسماء الوسائط. الوسائط السرية بتتحجب زي
+    // العادة، والمعاينة بتيجي من الأداة نفسها.
+    let change = '';
+    if (typeof tool.approvalPreview === 'function') {
+      try {
+        change = String((await tool.approvalPreview(args)) || '').slice(0, 1800);
+      } catch (err) {
+        change = '';
+        audit(task.id, 'approval.preview_failed', { approvalId, tool: tool.name, error: String(err.message).slice(0, 300) });
+      }
+    }
+    const preview = JSON.stringify(sanitizeArgs(args), null, 2).slice(0, change ? 600 : 1200);
     // واتساب مفيهوش أزرار جوه الرسالة، فالطلب بيقول له يكتب الكلمة. تليجرام
     // بيفضل بالأزرار زي ما هو.
     const canButtons = typeof tg.supportsButtons === 'function' ? tg.supportsButtons(chatId) : true;
@@ -42,6 +54,7 @@ function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
       '```',
       preview,
       '```',
+      ...(change ? ['', 'التغيير بالحرف:', '```', change, '```'] : []),
       ``,
       `عندك ${seconds} ثانية. لو مردتش، الطلب بيقفل ومفيش تنفيذ.`
     ];

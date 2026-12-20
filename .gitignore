@@ -13,3 +13,4 @@ data/
 state.enc
 state.tar.gz
 *.corrupt-*
+node_modules

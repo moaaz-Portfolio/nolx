@@ -8,10 +8,25 @@ function allowed(command, allowlist) {
   return allowlist.some((a) => cmd === a || cmd.startsWith(a + ' '));
 }
 
+// أمر قراءة بحت: أول كلمة في الأمر لازم تكون في قايمة القراءة، ومفيش أي رمز
+// بيسمح بسلسلة أوامر. ده اللي بيخلي free و df و ls تشتغل من غير موافقة.
+function isReadOnly(command, list) {
+  const cmd = String(command || '').trim();
+  if (!cmd) return false;
+  if (/[|&;><`$]/.test(cmd)) return false;
+  const bin = cmd.split(/\s+/)[0];
+  return Array.isArray(list) && list.includes(bin);
+}
+
 module.exports = {
   name: 'run_command',
-  description: 'تنفيذ أمر من قائمة مسموح بها. مقفول افتراضياً، وموافقة صاحبك على الأمر نفسه بتفتحه مرة واحدة.',
+  description: 'تنفيذ أمر. أوامر التشخيص للقراءة بس (free, df, du, ls, nproc, uname, uptime, ps) بتشتغل من غير موافقة. أي أمر تاني محتاج موافقة صاحبك.',
   risk: 3,
+  // خطر الاستدعاء: أمر قراءة بحت = صفر، فمفيش طلب موافقة عليه.
+  riskFor(args, config) {
+    const list = config && config.shell && config.shell.readOnly;
+    return isReadOnly(args && args.command, list) ? 0 : 3;
+  },
   parameters: {
     type: 'object',
     properties: {
@@ -24,6 +39,7 @@ module.exports = {
     // موافقة صريحة من صاحب البوت على الاستدعاء ده بالتحديد (خطر 3) بتفتح الأمر
     // الواحد ده، حتى لو الشل مقفول أو الأمر مش في قائمة السماح. الموافقة على
     // استدعاء واحد مش بتفتح الشل كله، والرموز الممنوعة بتفضل ممنوعة.
+    const readOnly = isReadOnly(command, ctx.config.shell.readOnly);
     let approved = Boolean(ctx && ctx.approval && ctx.approval.reason === 'approved');
     // مش بنثق في علم في الذاكرة لوحده: بنتأكد من صف الموافقة نفسه إنه موافقة
     // مالك خلصت (approved + decided_by=owner) قبل ما ننفذ.
@@ -31,11 +47,11 @@ module.exports = {
       const row = ctx.db.get('SELECT status, decided_by FROM approvals WHERE id = ?', [ctx.approval.approvalId]);
       approved = Boolean(row && row.status === 'approved' && row.decided_by === 'owner');
     }
-    if (!ctx.config.shell.enabled && !approved) {
+    if (!ctx.config.shell.enabled && !approved && !readOnly) {
       return 'تنفيذ الأوامر مقفول. صاحبك لازم يفتحه من .env (SHELL_ENABLED=1) ويحدد الأوامر المسموحة، أو يوافق على الأمر ده نفسه لما البوت يطلبه.';
     }
     if (/[|&;><`$]/.test(command)) return 'الأمر فيه رموز ممنوعة (| & ; > < ` $). ابعته بسيط.';
-    if (!approved && !allowed(command, ctx.config.shell.allowlist)) {
+    if (!approved && !readOnly && !allowed(command, ctx.config.shell.allowlist)) {
       return `الأمر مش في قائمة السماح. المسموح: ${ctx.config.shell.allowlist.join(', ')}`;
     }
     const [bin, ...rest] = command.split(/\s+/);

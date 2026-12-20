@@ -231,7 +231,11 @@ function load() {
       enabled: env.SHELL_ENABLED === '1',
       timeoutMs: num(env.SHELL_TIMEOUT_MS, 30000),
       maxOutputChars: num(env.SHELL_MAX_OUTPUT, 4000),
-      allowlist: (env.SHELL_ALLOWLIST || 'dir,echo,whoami,node --version,python --version,where').split(',').map((s) => s.trim()).filter(Boolean)
+      allowlist: (env.SHELL_ALLOWLIST || 'dir,echo,whoami,node --version,python --version,where').split(',').map((s) => s.trim()).filter(Boolean),
+      // أوامر قراءة بحتة للتشخيص: بتتنفذ من غير موافقة، لأنها مش بتغيّر حاجة.
+      // أي حاجة بتكتب أو تحذف أو تنزّل أو تروح الشبكة بتفضل محتاجة موافقة.
+      readOnly: (env.SHELL_READONLY || 'free,df,du,ls,nproc,uname,uptime,ps')
+        .split(',').map((s) => s.trim()).filter(Boolean)
     },
     tools: {
       dir: path.resolve(ROOT, env.TOOLS_DIR || 'src/tools')

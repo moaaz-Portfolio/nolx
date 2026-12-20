@@ -2,6 +2,7 @@
 // حلقة تنفيذ الأيجنت: موديل → أداة → نتيجة → موديل، لحد ما يخلص أو يوصل حد.
 const { buildSystemPrompt } = require('./prompts');
 const { validateArgs } = require('../security/validation');
+const { effectiveRisk } = require('../security/permissions');
 const { classifyError } = require('../utils/retry');
 const { truncate, summarize } = require('../utils/text');
 const control = require('../services/control');
@@ -89,7 +90,8 @@ function createAgent(deps) {
   }
 
   async function executeTool({ tool, args, task, chatId, callId, counters, stepIndex }) {
-    const risk = Number(tool.risk || 0);
+    // خطر الاستدعاء نفسه: أداة زي run_command خطرها 3، لكن أمر قراءة بحت خطرها 0.
+    const risk = effectiveRisk(tool, args, config);
 
     // 1) فحص الوسائط
     const check = validateArgs(tool, args);
@@ -123,7 +125,7 @@ function createAgent(deps) {
     }
 
     // 4) بوابة الموافقة
-    const gate = await approvals.gate({ task, tool, args, chatId });
+    const gate = await approvals.gate({ task, tool, args, chatId, risk });
     if (!gate.allowed) {
       const reasonText = gate.reason === 'timeout'
         ? `مفيش رد من صاحبك خلال الوقت المسموح، فالطلب اتقفل.`

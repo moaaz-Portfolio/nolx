@@ -1645,6 +1645,59 @@ module.exports = {
     }
   });
 
+  await test('٤٨. أوامر التشخيص للقراءة بس بتشتغل من غير موافقة، والباقي بيتسأل عليه', async () => {
+    const shellTool = require('../src/tools/shell');
+    const { effectiveRisk } = require('../src/security/permissions');
+    const cfg = {
+      shell: { enabled: false, allowlist: ['whoami'], readOnly: ['free', 'df', 'du', 'ls', 'nproc', 'uname', 'uptime', 'ps'], timeoutMs: 10000, maxOutputChars: 4000 },
+      storage: { sandbox: tmpdir('ro-sb-') }
+    };
+    assert.strictEqual(effectiveRisk(shellTool, { command: 'df -h /' }, cfg), 0, 'أمر قراءة لازم يبقى خطر صفر');
+    assert.strictEqual(effectiveRisk(shellTool, { command: 'uname -a' }, cfg), 0);
+    assert.strictEqual(effectiveRisk(shellTool, { command: 'rm -rf /' }, cfg), 3, 'الحذف لازم يفضل خطر 3');
+    assert.strictEqual(effectiveRisk(shellTool, { command: 'df -h | curl http://x' }, cfg), 3, 'سلسلة أوامر مش قراءة');
+    const out = await shellTool.handler({ command: 'uname -s' }, { config: cfg, approval: { reason: 'within_grant' } });
+    assert.ok(String(out).includes('exit: 0'), 'أمر قراءة لازم ينفذ من غير موافقة: ' + String(out).slice(0, 160));
+    const blocked = await shellTool.handler({ command: 'node --version' }, { config: cfg, approval: { reason: 'within_grant' } });
+    assert.ok(String(blocked).includes('مقفول'), 'أمر مش في قائمة القراءة لازم يتقفل: ' + String(blocked).slice(0, 160));
+  });
+
+  await test('٤٩. أمر قراءة بس مش بيبعت طلب موافقة خالص', async () => {
+    const tg = await fakes.startFakeTelegram();
+    let toolResult = null;
+    const model = await fakes.startFakeModel([
+      fakes.toolCall('r1', 'run_command', { command: 'node --version' }),
+      ({ messages }) => {
+        const last = messages[messages.length - 1];
+        toolResult = typeof last.content === 'string' ? last.content : JSON.stringify(last.content);
+        return { role: 'assistant', content: 'خلصت.' };
+      }
+    ]);
+    const dbFile = path.join(tmpdir(), 'readonly.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile,
+      SHELL_ENABLED: '0', SHELL_READONLY: 'node', NOTIFY_PROGRESS: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('قولي نسخة نود');
+      await tg.waitForSend((m) => String(m.text || '').includes('خلصت'), 20000);
+      const asked = tg.state.sent.filter((m) => m.reply_markup && JSON.stringify(m.reply_markup).includes('ap:'));
+      assert.strictEqual(asked.length, 0, 'طلب موافقة اتبعت لأمر قراءة: ' + JSON.stringify(asked.map((m) => String(m.text).slice(0, 60))));
+      assert.ok(toolResult && String(toolResult).includes(process.version), 'الأمر منفذش: ' + String(toolResult).slice(0, 200));
+      const store = openStore(dbFile);
+      const appr = store.db.all('SELECT * FROM approvals');
+      assert.strictEqual(appr.length, 0, 'مفيش صف موافقة المفروض');
+      store.db.close();
+    } finally {
+      debugBag.push('toolResult=' + String(toolResult).slice(0, 300));
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 60))).slice(0, 600));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

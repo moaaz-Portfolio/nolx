@@ -38,6 +38,18 @@ function effectiveGrant(task, config) {
   return Math.max(0, Math.min(3, grant));
 }
 
+// خطر الاستدعاء نفسه. الأداة تقدر تقول إن الاستدعاء ده أرخص من خطرها العام
+// (زي run_command: أوامر القراءة بتاعة التشخيص مش بتغيّر حاجة)، فمش بنسأل عليها.
+function effectiveRisk(tool, args, config) {
+  if (tool && typeof tool.riskFor === 'function') {
+    try {
+      const r = Number(tool.riskFor(args, config));
+      if (isRisk(r)) return r;
+    } catch (_) { /* لو الحساب وقع، بنرجع لخطر الأداة العام */ }
+  }
+  return Number((tool && tool.risk) || 0);
+}
+
 function requiresApproval(tool, grant) {
   return Number(tool.risk || 0) > grant;
 }
@@ -59,4 +71,4 @@ function sanitizeArgs(args) {
   return walk(args);
 }
 
-module.exports = { RISK, RISK_LABELS, RISK_DETAILS, isRisk, label, describe, effectiveGrant, requiresApproval, sanitizeArgs };
+module.exports = { RISK, RISK_LABELS, RISK_DETAILS, isRisk, label, describe, effectiveGrant, effectiveRisk, requiresApproval, sanitizeArgs };

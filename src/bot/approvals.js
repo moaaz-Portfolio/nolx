@@ -11,8 +11,9 @@ function createApprovals({ db, config, tg, human, logger }) {
       [taskId || null, actor, action, typeof detail === 'string' ? detail : JSON.stringify(detail), now()]);
   }
 
-  async function request({ task, tool, args, chatId }) {
-    const risk = Number(tool.risk || 0);
+  async function request({ task, tool, args, chatId, risk: riskOverride }) {
+    // خطر الاستدعاء ممكن يبقى أقل من خطر الأداة (أمر قراءة بحت جوه run_command).
+    const risk = Number.isInteger(riskOverride) ? riskOverride : Number(tool.risk || 0);
     const seconds = Number(config.permissions.approvalTimeoutSec) || 180;
     const expiresAt = new Date(Date.now() + seconds * 1000).toISOString();
     const r = db.run(
@@ -88,13 +89,14 @@ function createApprovals({ db, config, tg, human, logger }) {
     return { allowed, reason: allowed ? 'approved' : 'denied', approvalId, messageId: sent && sent.message_id };
   }
 
-  async function gate({ task, tool, args, chatId }) {
+  async function gate({ task, tool, args, chatId, risk: riskOverride }) {
     const grant = Number(task.grant_level);
-    if (!requiresApproval(tool, grant)) {
+    const callRisk = Number.isInteger(riskOverride) ? riskOverride : Number(tool.risk || 0);
+    if (!requiresApproval({ ...tool, risk: callRisk }, grant)) {
       audit(task.id, 'tool.auto_allowed', { tool: tool.name, risk: tool.risk, grant }, 'system');
       return { allowed: true, reason: 'within_grant' };
     }
-    return request({ task, tool, args, chatId });
+    return request({ task, tool, args, chatId, risk: callRisk });
   }
 
   // من bot.js: زرار اتضغط

@@ -132,9 +132,7 @@ function load() {
       // صورة الصفحة للموديل. لو الموديل مش بيقبل صور، الكود بيكمّل نص لوحده.
       enabled: env.VISION_ENABLED !== '0',
       maxWidth: num(env.VISION_MAX_WIDTH, 1100),
-      quality: num(env.VISION_QUALITY, 60),
-      // تتبعت الصور لصاحبك على تليجرام؟ لو النت بتاعه ضعيف أو بيدفع داتا، خليها 0.
-      sendToUser: env.SEND_SCREENSHOTS !== '0'
+      quality: num(env.VISION_QUALITY, 60)
     },
     security: {
       // فاضي = كل النطاقات مسموحة. أول ما تحدد نطاقات، البوت يرفض أي رابط برّاها.

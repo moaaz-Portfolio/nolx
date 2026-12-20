@@ -42,7 +42,6 @@ jobs:
           LOGIN_PASSWORD: ${{ secrets.LOGIN_PASSWORD }}
           LOGIN_ORIGINS: ${{ secrets.LOGIN_ORIGINS }}
           BROWSER_HEADLESS: '1'
-          SEND_SCREENSHOTS: '0'
           BROWSER_CHANNEL: ''
           BROWSER_ARGS: '--no-sandbox,--disable-dev-shm-usage,--disable-gpu'
           DB_PATH: data/nolx.db

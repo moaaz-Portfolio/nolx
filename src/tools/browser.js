@@ -127,13 +127,7 @@ async function screenshot(args, ctx) {
     const file = path.join(ctx.config.storage.output, `screenshot-${Date.now()}.png`);
     await session.page.screenshot({ path: file, fullPage: !!args.full_page });
     const summary = await nav.pageSummary(session.page);
-    const sendToUser = !(ctx.config.vision && ctx.config.vision.sendToUser === false);
-    const out = {
-      text: sendToUser
-        ? `أخدت صورة للصفحة: ${summary.title} (${summary.url})`
-        : `أخدت صورة للصفحة: ${summary.title} (${summary.url})\n(الصورة مش هتتبعت لصاحبك — الإعدادات كده. لو هو طلبها صراحة، قوله إنها متقفلة.)`,
-      photos: sendToUser ? [file] : []
-    };
+    const out = { text: `أخدت صورة للصفحة: ${summary.title} (${summary.url})`, photos: [file] };
     // نفس الصفحة، لقطة تانية مصغّرة، بتروح للموديل مع النص
     if (args.send_to_model !== false) {
       const img = await captureForModel(session, ctx);

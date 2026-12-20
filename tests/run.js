@@ -6468,23 +6468,31 @@ module.exports = {
     await say('كلب', 'MOD2b');
     assert.strictEqual(deletes().length, 1, 'كلمة ملتبسة لوحدها اتمسحت');
 
-    // (ج) نفس الكلمة وهي موجهة لحد بمنشن: بتتمسح.
+    // (ج) «كلب» اتشالت من القايمة بطلب صاحبه: حتى مع منشن مش بتتمسح.
     await say('كلب', 'MOD3', '201000000002@s.whatsapp.net', { mentions: ['201000000003@s.whatsapp.net'] });
-    assert.strictEqual(deletes().length, 2, 'الكلمة الملتبسة الموجهة بمنشن ما اتمسحتش: ' + JSON.stringify(deletes()));
-    assert.strictEqual(h.ownerNotes.length, 2, 'بلاغ الحذف الموجه ما وصلش');
-    // والنداء لوحده كفاية من غير منشن.
+    assert.strictEqual(deletes().length, 1, 'كلمة شالها صاحبه لسه بتتمسح: ' + JSON.stringify(deletes()));
     await say('يا كلب', 'MOD4');
-    assert.strictEqual(deletes().length, 3, 'النداء ما كفاش للكلمة الملتبسة');
+    assert.strictEqual(deletes().length, 1, '«يا كلب» لسه بتتمسح وهي مش في القايمة');
+    // (ج-٢) الإنجليزي بنفس المعالجة: ليت سبيك وحروف مكررة وملزوق.
+    await say('this is sh1t', 'MOD4b', '201000000002@s.whatsapp.net');
+    assert.strictEqual(deletes().length, 2, 'الشتيمة الإنجليزي المشفّرة ما اتمسحتش: ' + JSON.stringify(deletes()));
+    assert.ok(h.ownerNotes[1].includes('shit'), 'بلاغ الإنجليزي مش بيقول الكلمة: ' + h.ownerNotes[1]);
+    await say('what the fuuuck', 'MOD4c', '201000000002@s.whatsapp.net');
+    assert.strictEqual(deletes().length, 3, 'الحروف المكررة في الإنجليزي ما اتغطتش');
+    await say('f u c k', 'MOD4d', '201000000002@s.whatsapp.net');
+    assert.strictEqual(deletes().length, 4, 'الإنجليزي الملزوق ما اتغطاش');
 
     // (د) الفلتر مش بيتوقف على السلطة: شتيمة من رقم صاحب البوت نفسه بتتمسح زي أي حد.
+    const beforeOwner = deletes().length;
+    const notesBefore = h.ownerNotes.length;
     await say('يا 3رص', 'MOD5', `${WA_OWNER}@s.whatsapp.net`);
-    assert.strictEqual(deletes().length, 4, 'الفلتر اتحايل على رقم صاحب البوت');
-    assert.strictEqual(h.ownerNotes.length, 4, 'بلاغ شتيمة صاحب البوت ما وصلش');
+    assert.strictEqual(deletes().length, beforeOwner + 1, 'الفلتر اتحايل على رقم صاحب البوت');
+    assert.strictEqual(h.ownerNotes.length, notesBefore + 1, 'بلاغ شتيمة صاحب البوت ما وصلش');
 
     // (هـ) رسالة عادية في الجروب من غير تنبيه: ولا مسح ولا موديل.
     const beforeModel = h.modelCalls.length;
     await say('الجو حلو النهاردة', 'MOD6');
-    assert.strictEqual(deletes().length, 4, 'رسالة عادية اتمسحت');
+    assert.strictEqual(deletes().length, beforeOwner + 1, 'رسالة عادية اتمسحت');
     assert.strictEqual(h.modelCalls.length, beforeModel, 'رسالة عادية وصلت للموديل');
     h.store.db.close();
     h.wa.stop();

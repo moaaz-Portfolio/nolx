@@ -27,8 +27,10 @@ const DEFAULT_FILE = 'config/profanity.txt';
 const AMBIGUOUS_SECTION = /ملتبس/;
 
 const DIGIT_LETTERS = { '2': 'ء', '3': 'ع', '4': 'ذ', '5': 'خ', '6': 'ط', '7': 'ح', '8': 'ق', '9': 'ص' };
-// حروف لاتينية بتتكتب بدل العربي في الشتيمة.
-const LATIN_LETTERS = { a: 'ا', e: 'ي', o: 'و', u: 'و', i: 'ي', h: 'ه', k: 'ك', b: 'ب', t: 'ت', s: 'س', m: 'م', n: 'ن', r: 'ر', l: 'ل', d: 'د', z: 'ز', f: 'ف', q: 'ق', g: 'ج', w: 'و', y: 'ي', c: 'ك', p: 'ب', v: 'ف', j: 'ج' };
+// الإنجليزي بيتكتب في الجروب بليت سبيك وبحروف مكررة وملزوق: نفس المعالجة،
+// بس على حروفه هو. الأرقام اللي بتتكتب بدل الحروف: 0=o، 1=i، 3=e، 4=a، 5=s،
+// 7=t، 8=b، و@=a و$=s.
+const LEET = { '0': 'o', '1': 'i', '3': 'e', '4': 'a', '5': 's', '6': 'g', '7': 't', '8': 'b', '9': 'g', '@': 'a', '$': 's', '!': 'i' };
 
 function normalize(text) {
   let s = String(text || '')
@@ -38,8 +40,32 @@ function normalize(text) {
     .replace(/ى/g, 'ي')
     .toLowerCase();
   s = s.replace(/[0-9]/g, (d) => DIGIT_LETTERS[d] || d);
-  s = s.replace(/[a-z]/g, (c) => LATIN_LETTERS[c] || c);
   s = s.replace(/(.)\1{2,}/g, '$1'); // «كلبببب» تبقى «كلب»
+  return s;
+}
+
+// الفرانكو: العربي مكتوب بحروف لاتينية وأرقام (a7a = أحا). بنحوّل الحروف
+// اللاتينية لحروفها العربية وبندمج المتكرر، عشان «a7a» و«a7aa» و«أحا» يوصلوا
+// لنفس الكلمة. الحروف المكررة بتتدمج هنا بس (مش في العربي الخالص)، عشان
+// «الله» تفضل «الله» ومتبقاش «اله».
+const FRANCO = { a: 'ا', b: 'ب', t: 'ت', s: 'س', m: 'م', n: 'ن', h: 'ه', k: 'ك', l: 'ل', r: 'ر', w: 'و', y: 'ي', f: 'ف', q: 'ق', d: 'د', z: 'ز', j: 'ج', g: 'ج', o: 'و', u: 'و', i: 'ي', e: 'ي', c: 'ك', p: 'ب', v: 'ف', x: 'كس' };
+
+function francoFold(text) {
+  const base = normalize(text);
+  let out = '';
+  for (const ch of base) {
+    const mapped = FRANCO[ch] || ch;
+    if (out && out[out.length - 1] === mapped) continue;
+    out += mapped;
+  }
+  return out;
+}
+
+// تطبيع الإنجليزي: صغير، ليت سبيك لحروفه، والحروف المكررة بتترد.
+function normalizeLatin(text) {
+  let s = String(text || '').toLowerCase();
+  s = s.replace(/[0-9@$!]/g, (c) => LEET[c] || c);
+  s = s.replace(/(.)\1{2,}/g, '$1');
   return s;
 }
 
@@ -74,8 +100,11 @@ function createProfanityFilter({ config, root, logger }) {
   const settings = wa.profanity || {};
   const file = path.resolve(root || '.', settings.file || DEFAULT_FILE);
   const list = loadList(file);
-  const words = new Set(list.words.map(normalize).filter(Boolean));
-  const ambiguous = new Set(list.ambiguous.map(normalize).filter(Boolean));
+  const isLatin = (w) => /[a-z]/i.test(w);
+  const words = new Set(list.words.filter((w) => !isLatin(w)).map(normalize).filter(Boolean));
+  const ambiguous = new Set(list.ambiguous.filter((w) => !isLatin(w)).map(normalize).filter(Boolean));
+  const latinWords = new Set(list.words.filter(isLatin).map((w) => normalizeLatin(w).replace(/\s+/g, ' ').trim()).filter(Boolean));
+  const latinAmbiguous = new Set(list.ambiguous.filter(isLatin).map((w) => normalizeLatin(w).replace(/\s+/g, ' ').trim()).filter(Boolean));
   // الملتبسة بتتحط في القايمة الكبيرة كمان: هي كلمة في القايمة، بس محتاجة
   // إن الرسالة تكون موجهة لحد عشان تتحذف.
   const all = new Set([...words, ...ambiguous]);
@@ -90,14 +119,33 @@ function createProfanityFilter({ config, root, logger }) {
     const tokens = tokenize(text);
     const joined = tokens.join('');
     const spaced = ` ${tokens.join(' ')} `;
+    // لو فيه حروف لاتينية، بنجرب كمان الصيغة الفرانكو (a7a = أحا).
+    const franco = /[a-z]/i.test(String(text || '')) ? francoFold(text) : '';
+    const francoTokens = franco ? franco.split(/[^\p{L}\p{N}]+/u).filter(Boolean) : [];
+    const francoJoined = francoTokens.join('');
     const vocative = tokens.some((t, i) => VOCATIVE.has(t) && i < tokens.length - 1);
     const directed = addressed === true || vocative;
+
+    // الإنجليزي: على النص اللاتيني، بالكلمة وبالملزوق.
+    const latinTokens = normalizeLatin(text).split(/[^a-z]+/).filter(Boolean);
+    const latinJoined = latinTokens.join('');
+    const latinSpaced = ` ${latinTokens.join(' ')} `;
+    for (const w of latinWords) {
+      const flat = w.replace(/\s+/g, '');
+      const tokenHit = latinTokens.includes(w) || (w.includes(' ') && latinSpaced.includes(` ${w} `));
+      const joinedHit = flat.length >= 4 && latinJoined.includes(flat);
+      if (!tokenHit && !joinedHit) continue;
+      if (latinAmbiguous.has(w) && !directed) continue;
+      return { hit: true, word: w, ambiguous: latinAmbiguous.has(w) };
+    }
 
     for (const w of all) {
       const word = w.replace(/\s+/g, '');
       const spacedWord = w.replace(/\s+/g, ' ').trim();
-      const tokenHit = tokens.includes(word) || (spacedWord.includes(' ') && spaced.includes(` ${spacedWord} `));
-      const joinedHit = word.length >= 4 && joined.includes(word);
+      const tokenHit = tokens.includes(word) || (spacedWord.includes(' ') && spaced.includes(` ${spacedWord} `))
+        || francoTokens.includes(word);
+      const joinedHit = (word.length >= 4 && joined.includes(word))
+        || (franco && word.length >= 4 && francoJoined.includes(word));
       if (!tokenHit && !joinedHit) continue;
       if (ambiguous.has(word) && !directed) continue;
       return { hit: true, word, ambiguous: ambiguous.has(word) };
@@ -105,7 +153,7 @@ function createProfanityFilter({ config, root, logger }) {
     return null;
   }
 
-  return { check, enabled, size: all.size, ambiguousSize: ambiguous.size, source: list.source };
+  return { check, enabled, size: all.size + latinWords.size + latinAmbiguous.size, ambiguousSize: ambiguous.size, source: list.source };
 }
 
-module.exports = { createProfanityFilter, normalize, tokenize, loadList, VOCATIVE };
+module.exports = { createProfanityFilter, normalize, normalizeLatin, francoFold, tokenize, loadList, VOCATIVE };

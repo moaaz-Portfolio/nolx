@@ -6,11 +6,12 @@
 // القاعدة اللي أهم من الميزة: مفيش رسالة من غير سبب، وواحدة كل فترة طويلة بالكتير.
 const now = () => new Date().toISOString();
 
-function createNudger({ db, loops, channels, config, logger }) {
+function createNudger({ db, loops, resume, channels, config, logger }) {
   const cfg = config.nudge || {};
   const enabled = cfg.enabled !== false;
   const cooldownMin = Number.isFinite(Number(cfg.cooldownMin)) ? Number(cfg.cooldownMin) : 240;
   const maxNudges = Number(cfg.maxNudges) || 2;
+  const resumeSilenceHours = Number(cfg.resumeSilenceHours) || 6;
   let timer = null;
   let lastAt = null;
 
@@ -44,6 +45,32 @@ function createNudger({ db, loops, channels, config, logger }) {
     return `${head}${tail}`;
   }
 
+  function resumeDue() {
+    if (!resume) return null;
+    try {
+      const rows = resume.due(resumeSilenceHours);
+      return rows && rows.length ? rows[0] : null;
+    } catch (err) {
+      logger.warn('nudge: مقدرتش أقرا نقطة الكلام — ' + err.message);
+      return null;
+    }
+  }
+
+  // كنا واقفين عند… — سطر واحد بس، وبعد كده السطر ده ميتفتحش تاني لوحده.
+  async function sendResume(point) {
+    const text = `كنا واقفين عند: ${String(point.line).slice(0, 240)}\nتحب نكمل فيه؟`;
+    try {
+      await channels.sendMessage(point.chat_id, text);
+    } catch (err) {
+      logger.warn('nudge: الإرسال فشل — ' + err.message);
+      return null;
+    }
+    resume.markNudged(point.chat_id);
+    markSent(now());
+    logger.info(`nudge: رجعت لنقطة الكلام في ${point.chat_id}`);
+    return { resumeChat: point.chat_id, text };
+  }
+
   // اللب: بيسأل لو فيه حلقة مستحقة ويبعت واحدة. مفيش حاجة = مفيش رسالة.
   async function sendDue() {
     if (!enabled) return null;
@@ -55,7 +82,12 @@ function createNudger({ db, loops, channels, config, logger }) {
       logger.warn('nudge: مقدرتش أقرا الحلقات — ' + err.message);
       return null;
     }
-    if (!due.length) return null;
+    // الحلقة بتغلب: لو فيه حلقة مستحقة، بنسيب نقطة الكلام لمرة تانية.
+    if (!due.length) {
+      const point = resumeDue();
+      if (!point) return null;
+      return sendResume(point);
+    }
     const pick = due[0];
     const text = compose(pick);
     try {

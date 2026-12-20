@@ -233,7 +233,8 @@ function load() {
       intervalMin: num(env.NUDGE_INTERVAL_MIN, 180),
       cooldownMin: num(env.NUDGE_COOLDOWN_MIN, 240),
       maxNudges: num(env.NUDGE_MAX, 2),
-      ttlDays: num(env.NUDGE_TTL_DAYS, 7)
+      ttlDays: num(env.NUDGE_TTL_DAYS, 7),
+      resumeSilenceHours: num(env.NUDGE_RESUME_HOURS, 6)
     },
     shell: {
       enabled: env.SHELL_ENABLED === '1',

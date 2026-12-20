@@ -122,7 +122,7 @@ async function main() {
       'browser_select', 'browser_snapshot', 'browser_tabs', 'browser_type', 'browser_upload',
       'browser_wait_for', 'list_files', 'plan', 'read_file', 'read_url', 'recall', 'remember',
       'run_command', 'run_python', 'schedule_task', 'site_login', 'web_search', 'write_file',
-      'note_loop', 'close_loop'];
+      'note_loop', 'close_loop', 'note_resume'];
     for (const name of expected) assert.ok(tools.has(name), `ناقصة أداة: ${name}`);
     assert.strictEqual(names.length, expected.length, `عدد الأدوات ${names.length} مش ${expected.length}`);
     for (const t of tools.values()) {
@@ -1707,10 +1707,12 @@ module.exports = {
     const sent = [];
     const config = { nudge: { enabled: true, intervalMin: 60, cooldownMin: opts.cooldownMin === undefined ? 0 : opts.cooldownMin, maxNudges: opts.maxNudges || 2, ttlDays: 7 } };
     const loops = createLoops({ db: store.db, config });
+    const { createResume } = require('../src/memory/resume');
+    const resume = createResume({ db: store.db });
     const channels = { sendMessage: async (chat, text) => { sent.push({ chat, text }); return { message_id: sent.length }; } };
     const logger = { info() {}, warn() {}, error() {}, debug() {} };
-    const nudger = createNudger({ db: store.db, loops, channels, config, logger });
-    return { nudger, loops, sent, config };
+    const nudger = createNudger({ db: store.db, loops, resume, channels, config, logger });
+    return { nudger, loops, resume, sent, config };
   }
   const makeDue = (store) => store.db.run("UPDATE open_loops SET due_at = '2020-01-01T00:00:00.000Z' WHERE status = 'open'");
 
@@ -1797,6 +1799,76 @@ module.exports = {
     loops.create({ chatId: '111', kind: 'question', summary: 'سؤال مستني رد', dueInMinutes: 60 });
     loops.closeQuestions('111', 'answered');
     assert.strictEqual(loops.open('111').length, 0, 'رد صاحبك لازم يقفل السؤال');
+    store.db.close();
+  });
+
+  await test('٥٥. نقطة الكلام اللي عدّى عليها ٦ ساعات بتطلع رسالة واحدة أول التشغيل', async () => {
+    const store = openStore(path.join(tmpdir('resume-due-'), 'r.db'));
+    const { nudger, resume, sent } = makeNudger(store);
+    resume.save({ chatId: '111', line: 'كنا بنجهز ملف القرض، وفاضل صورة البطاقة', worth: true });
+    store.db.run("UPDATE chat_resume SET updated_at = '2020-01-01T00:00:00.000Z'");
+    const first = await nudger.runStart();
+    const second = await nudger.runStart();
+    assert.ok(first, 'مفيش رسالة اتبعتت');
+    assert.strictEqual(second, null);
+    assert.strictEqual(sent.length, 1, `رسالة واحدة بس، اتبعت ${sent.length}`);
+    assert.ok(sent[0].text.includes('كنا واقفين عند'), sent[0].text);
+    assert.ok(sent[0].text.includes('ملف القرض'), sent[0].text);
+    store.db.run("UPDATE sessions SET v = '2020-01-01T00:00:00.000Z' WHERE k = 'nudge:last_at'");
+    const again = await nudger.tick();
+    assert.strictEqual(again, null, 'نفس السطر اتبعت مرتين');
+    store.db.close();
+  });
+
+  await test('٥٦. نقطة كلام أحدث من ٦ ساعات مبتطلعش رسالة', async () => {
+    const store = openStore(path.join(tmpdir('resume-fresh-'), 'r.db'));
+    const { nudger, resume, sent } = makeNudger(store);
+    resume.save({ chatId: '111', line: 'كنا بنتكلم عن المحاضرة ١٤', worth: true });
+    const res = await nudger.runStart();
+    assert.strictEqual(res, null);
+    assert.strictEqual(sent.length, 0);
+    store.db.close();
+  });
+
+  await test('٥٧. نقطة كلام متسجلة worth=false مبتطلعش رسالة', async () => {
+    const store = openStore(path.join(tmpdir('resume-closed-'), 'r.db'));
+    const { nudger, resume, sent } = makeNudger(store);
+    resume.save({ chatId: '111', line: 'خلاص، قال شكراً', worth: false });
+    store.db.run("UPDATE chat_resume SET updated_at = '2020-01-01T00:00:00.000Z'");
+    const res = await nudger.runStart();
+    assert.strictEqual(res, null, 'الموضوع المقفول اترجع');
+    assert.strictEqual(sent.length, 0);
+    store.db.close();
+  });
+
+  await test('٥٨. حلقة مستحقة ونقطة كلام مستحقة: رسالة واحدة، والحلقة هي اللي بتغلب', async () => {
+    const store = openStore(path.join(tmpdir('resume-vs-loop-'), 'r.db'));
+    const { nudger, loops, resume, sent } = makeNudger(store);
+    loops.create({ chatId: '111', kind: 'unfinished', summary: 'مراجعة التقرير الشهري', dueInMinutes: 60 });
+    makeDue(store);
+    resume.save({ chatId: '111', line: 'كنا بنجهز ملف القرض', worth: true });
+    store.db.run("UPDATE chat_resume SET updated_at = '2020-01-01T00:00:00.000Z'");
+    const res = await nudger.runStart();
+    assert.ok(res, 'مفيش رسالة');
+    assert.strictEqual(sent.length, 1, `رسالة واحدة بس، اتبعت ${sent.length}`);
+    assert.ok(sent[0].text.includes('مراجعة التقرير'), 'الحلقة المفروض تغلب: ' + sent[0].text);
+    assert.ok(!sent[0].text.includes('ملف القرض'));
+    store.db.close();
+  });
+
+  await test('٥٩. note_resume بيسجل سطر واحد لكل شات والجديد بيمسح القديم', async () => {
+    const store = openStore(path.join(tmpdir('resume-tool-'), 'r.db'));
+    const { createResume } = require('../src/memory/resume');
+    const resume = createResume({ db: store.db });
+    const tool = require('../src/tools/resume').find((t) => t.name === 'note_resume');
+    const ctx = { resume, chatId: '111' };
+    await tool.handler({ line: 'كنا بنجهز ملف القرض' }, ctx);
+    await tool.handler({ line: 'خلصنا ملف القرض، بقى فاضل صورة البطاقة' }, ctx);
+    const row = resume.get('111');
+    assert.ok(row.line.includes('صورة البطاقة'), row.line);
+    assert.strictEqual(row.worth, 1);
+    await tool.handler({ line: 'شكراً، خلاص', worth: false }, ctx);
+    assert.strictEqual(resume.get('111').worth, 0, 'worth=false لازم يتسجل');
     store.db.close();
   });
 

@@ -190,6 +190,14 @@ CREATE TABLE IF NOT EXISTS audit_log (
   ts TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS chat_resume (
+  chat_id TEXT PRIMARY KEY,
+  line TEXT NOT NULL,
+  worth INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL,
+  nudged_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS open_loops (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   chat_id TEXT NOT NULL,

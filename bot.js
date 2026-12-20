@@ -26,6 +26,7 @@ const { createCostTracker } = require('./src/services/cost_tracker');
 const { createProgress } = require('./src/services/progress');
 const { createScheduler } = require('./src/services/scheduler');
 const { createLoops } = require('./src/memory/loops');
+const { createResume } = require('./src/memory/resume');
 const { createNudger } = require('./src/services/nudger');
 const registryLib = require('./src/tools');
 const human = require('./src/bot/human');
@@ -121,9 +122,10 @@ async function main() {
 
   // الحلقات المفتوحة: حاجات وعد بيها أو شغل لسه مخلصش. البوت بيرجع يفتحها بنفسه.
   const loops = createLoops({ db, config });
+  const resume = createResume({ db });
 
   const agent = createAgent({
-    config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg: channels, cost, ask, loops
+    config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg: channels, cost, ask, loops, resume
   });
 
   const scheduler = createScheduler({ db, config, agent, tasks, tg: channels, logger });
@@ -139,7 +141,7 @@ async function main() {
   handlerRef = handler;
 
   // المتابعة: رسالة واحدة أول التشغيل لو فيه حلقة مستحقة، وبعدها مؤقّت بيسكت لو مفيش حاجة.
-  const nudger = createNudger({ db, loops, channels, config, logger });
+  const nudger = createNudger({ db, loops, resume, channels, config, logger });
   nudger.start();
   setTimeout(() => { nudger.runStart().catch((err) => logger.warn('nudge: ' + err.message)); }, 5000);
 

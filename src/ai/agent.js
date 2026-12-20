@@ -83,7 +83,7 @@ function storableMessage(msg) {
 }
 
 function createAgent(deps) {
-  const { config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg, cost, loops } = deps;
+  const { config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg, cost, loops, resume } = deps;
 
   function sameCallKey(name, args) {
     return `${name}|${JSON.stringify(args || {})}`;
@@ -149,7 +149,8 @@ function createAgent(deps) {
       // نتيجة بوابة الموافقة. الأدوات اللي مقفولة افتراضياً (زي run_command)
       // بتقراها عشان موافقة صاحبك على الاستدعاء ده تفتحه، من غير ما تفتح الشل كله.
       approval: { allowed: gate.allowed, reason: gate.reason, approvalId: gate.approvalId || null },
-      loops: loops || null
+      loops: loops || null,
+      resume: resume || null
     };
 
     let lastError = null;

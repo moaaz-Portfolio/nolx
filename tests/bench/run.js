@@ -1,0 +1,162 @@
+'use strict';
+// المقياس: بيشغّل الحالات الثابتة على الكود اللي في الشجرة دي، وبيطلع رقم.
+//
+//   node tests/bench/run.js                 # الجدول + الرقم النهائي
+//   node tests/bench/run.js --json          # نفس الحاجة JSON (للمقارنة بين الفروع)
+//   node tests/bench/run.js --repeat 2      # مرتين ورا بعض: بيثبت إن الرقم ثابت
+//   node tests/bench/run.js --only price-not-invented
+//
+// الرقم: كل تصنيف ليه نتيجة من ١٠٠ (نسبة الحالات اللي عدت)، والرقم النهائي
+// متوسط التصنيفات السبعة — كل تصنيف وزنه واحد، عشان تصنيف صغير ميضيعش في
+// تصنيف فيه حالات أكتر.
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+const { CASES, CATEGORIES } = require('./cases');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const CASE_TIMEOUT_MS = Number(process.env.BENCH_CASE_TIMEOUT_MS || 120000);
+
+function parseArgs(argv) {
+  const out = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith('--')) continue;
+    const key = a.slice(2);
+    const val = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : 'true';
+    out[key] = val;
+  }
+  return out;
+}
+
+function commit() {
+  try {
+    const { execSync } = require('child_process');
+    return execSync('git rev-parse --short HEAD', { cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+  } catch (_) {
+    return 'unknown';
+  }
+}
+
+function runCase(c) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [path.join(__dirname, 'case.js'), '--id', c.id], {
+      cwd: ROOT,
+      env: { ...process.env, BENCH_CASE: c.id },
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    let out = '';
+    let err = '';
+    let killed = false;
+    const timer = setTimeout(() => { killed = true; try { child.kill('SIGKILL'); } catch (_) {} }, CASE_TIMEOUT_MS);
+    child.stdout.on('data', (d) => { out += d.toString(); });
+    child.stderr.on('data', (d) => { err += d.toString(); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      const line = out.split('\n').filter((l) => l.trim().startsWith('{')).pop();
+      let payload = null;
+      try { payload = line ? JSON.parse(line) : null; } catch (_) { payload = null; }
+      if (!payload) {
+        resolve({
+          id: c.id, category: c.category, title: c.title, pass: false,
+          why: killed ? `الحالة عدّت ${Math.round(CASE_TIMEOUT_MS / 1000)} ثانية واتقتلت` : `مفيش نتيجة من الحالة (code ${code}): ${err.split('\n').slice(-3).join(' ')}`,
+          detail: {}, ms: CASE_TIMEOUT_MS
+        });
+        return;
+      }
+      resolve(payload);
+    });
+  });
+}
+
+async function once(list, verbose = true) {
+  const results = [];
+  for (const c of list) {
+    if (verbose) process.stdout.write(`… ${c.id}\n`);
+    results.push(await runCase(c));
+  }
+  return results;
+}
+
+function score(results) {
+  const categories = {};
+  for (const cat of CATEGORIES) {
+    const rows = results.filter((r) => r.category === cat.id);
+    const passed = rows.filter((r) => r.pass).length;
+    categories[cat.id] = {
+      title: cat.title,
+      pass: passed,
+      total: rows.length,
+      score: rows.length ? Math.round((passed / rows.length) * 100) : 0
+    };
+  }
+  const used = CATEGORIES.filter((c) => categories[c.id].total > 0);
+  const overall = used.length
+    ? Math.round(used.reduce((sum, c) => sum + categories[c.id].score, 0) / used.length)
+    : 0;
+  return { categories, overall, passed: results.filter((r) => r.pass).length, total: results.length };
+}
+
+function table(results, scored) {
+  const lines = [];
+  lines.push('');
+  lines.push('التصنيف'.padEnd(26) + 'النتيجة'.padEnd(12) + 'الحالات');
+  lines.push('-'.repeat(64));
+  for (const cat of CATEGORIES) {
+    const s = scored.categories[cat.id];
+    if (!s.total) continue;
+    const rows = results.filter((r) => r.category === cat.id);
+    const mark = rows.map((r) => (r.pass ? '✓' : '✗')).join(' ');
+    lines.push(String(s.title).padEnd(26) + `${String(s.score).padStart(3)} / 100`.padEnd(12) + `${s.pass}/${s.total}  ${mark}`);
+  }
+  lines.push('-'.repeat(64));
+  lines.push(`الرقم النهائي: ${scored.overall} / 100   (${scored.passed}/${scored.total} حالة)`);
+  const failed = results.filter((r) => !r.pass);
+  if (failed.length) {
+    lines.push('');
+    lines.push('اللي وقع:');
+    for (const r of failed) lines.push(`  ✗ ${r.id} — ${r.why}`);
+  }
+  return lines.join('\n');
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const list = args.only ? CASES.filter((c) => c.id === args.only) : CASES;
+  if (!list.length) {
+    console.error(`مفيش حالة بالاسم ده: ${args.only}`);
+    process.exit(2);
+  }
+  const repeat = Math.max(1, Number(args.repeat || 1));
+  const runs = [];
+  for (let i = 0; i < repeat; i++) {
+    runs.push(await once(list, !args.json));
+  }
+  const scoredRuns = runs.map(score);
+  const stable = scoredRuns.every((s) => s.overall === scoredRuns[0].overall);
+  const payload = {
+    commit: commit(),
+    overall: scoredRuns[0].overall,
+    passed: scoredRuns[0].passed,
+    total: scoredRuns[0].total,
+    categories: scoredRuns[0].categories,
+    cases: runs[0],
+    repeat,
+    stable,
+    overalls: scoredRuns.map((s) => s.overall)
+  };
+
+  if (args.out) fs.writeFileSync(args.out, JSON.stringify(payload, null, 1));
+
+  if (args.json) {
+    console.log(JSON.stringify(payload, null, 1));
+  } else {
+    console.log(`\nمقياس nolx — الـcommit ${payload.commit}`);
+    console.log(table(runs[0], scoredRuns[0]));
+    if (repeat > 1) console.log(`\nتكرار ${repeat} مرات: ${payload.overalls.join(' / ')} — ${stable ? 'الرقم ثابت' : 'الرقم اتغير بين التشغيلين'}`);
+    console.log('');
+  }
+  process.exit(0);
+}
+
+main().catch((err) => { console.error('المقياس وقع:', err && (err.stack || err)); process.exit(1); });

@@ -1,0 +1,265 @@
+'use strict';
+// محرك واحد للريبلاي، بيستخدمه الاتنين:
+//   tests/replay.js      — بيعيد رسايله الحقيقية بالترتيب وبيطبع الشات
+//   tests/bench/*        — بيقيس نفس الطلبات بقاعدة نجاح ورقم
+//
+// البوت الحقيقي بيقلع هنا: نفس الحواجز، نفس الطابور، نفس بوابة الموافقة،
+// نفس الأدوات. اللي وهمي بس: القناة (بنسجل كل حاجة بتتبعت) والموديل (ردود
+// مكتوبة بالقصد، عشان الحكم يبقى على قرار البوت مش على صياغة موديل مش موجود).
+//
+// الشبكة الحقيقية مقفولة كمان (شوف blockExternalNetwork تحت): نفس الـcommit
+// لازم يطلع نفس الرقم، والنت هش أو محجوب مش مقياس.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const fakes = require('../fakes');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const tmpdir = (p = 'bench-') => fs.mkdtempSync(path.join(os.tmpdir(), p));
+
+// ------------------------------------------------------------------ الشبكة
+// أي طلب برّه الجهاز بيرجع فشل فورًا. الطلبات المحلية (الموديل الوهمي) بتعدي.
+// من غير ده، web_search بيروح لـDuckDuckGo الحقيقي: مرة بترجع نتايج ومرة لأ،
+// والرقم بيتغير من تشغيل لتشغيل.
+const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+const realFetch = globalThis.fetch;
+if (typeof realFetch === 'function' && !globalThis.__benchNetworkBlocked) {
+  globalThis.fetch = (input, init) => {
+    let host = '';
+    try { host = new URL(typeof input === 'string' ? input : (input && input.url) || String(input)).hostname; } catch (_) {}
+    if (LOCAL_HOSTS.has(host)) return realFetch(input, init);
+    return Promise.reject(new Error('bench: مفيش نت في القياس'));
+  };
+  globalThis.__benchNetworkBlocked = true;
+}
+
+// ------------------------------------------------------------------ القناة
+// نفس الواجهة اللي channels/progress/approvals بينادوا بيها.
+function makeChannel(log) {
+  let nextId = 1;
+  const push = (kind) => async (chatId, text, extra) => {
+    log.push({ kind, chatId, text: String(text == null ? '' : text), extra: extra || null, at: Date.now() });
+    return { message_id: nextId++, chat: { id: chatId } };
+  };
+  return {
+    channelOf: () => 'telegram',
+    supportsButtons: () => true,
+    isAvailable: () => true,
+    sendMessage: push('send'),
+    editMessage: async (chatId, id, text) => {
+      log.push({ kind: 'edit', chatId, id, text: String(text), at: Date.now() });
+      return { ok: true };
+    },
+    deleteMessage: async (chatId, id) => { log.push({ kind: 'delete', chatId, id, at: Date.now() }); return { ok: true }; },
+    sendChatAction: async () => ({ ok: true }),
+    sendPhoto: async (chatId, file, caption) => { log.push({ kind: 'photo', chatId, text: String(caption || ''), at: Date.now() }); return { ok: true }; },
+    sendDocument: async (chatId, file, caption) => { log.push({ kind: 'document', chatId, text: String(caption || ''), at: Date.now() }); return { ok: true }; },
+    answerCallback: async () => ({ ok: true })
+  };
+}
+
+// ------------------------------------------------------------------ الإقلاع
+// files: { 'name.md': 'محتوى' } بتتكتب في مجلد المخرجات قبل الإقلاع، عشان
+// read_file/list_files يلاقوها. ده "رف المصادر" اللي الموديل بيقرا منه بدل النت.
+async function boot({ modelScript, env: extraEnv = {}, files = {}, chat = '111', dbFile = null } = {}) {
+  const model = await fakes.startFakeModel(modelScript || [{ role: 'assistant', content: 'تمام.' }]);
+  const dbPath = dbFile || path.join(tmpdir('bench-db-'), 'nolx.db');
+  const outDir = path.join(path.dirname(dbPath), 'out');
+  fs.mkdirSync(outDir, { recursive: true });
+  for (const [name, content] of Object.entries(files)) {
+    const target = path.join(outDir, name);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, String(content), 'utf8');
+  }
+
+  const env = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    MODEL_API_KEY: 'test-key',
+    MODEL_NAME: 'fake-model',
+    MODEL_BASE_URL: model.baseUrl,
+    DB_PATH: dbPath,
+    OUTPUT_DIR: outDir,
+    SANDBOX_DIR: path.join(outDir, 'sandbox'),
+    LOG_LEVEL: 'error',
+    NOTIFY_PROGRESS: '1',
+    PROGRESS_MIN_EDIT_MS: '0',
+    DEFAULT_GRANT: '2',
+    CHANNELS: 'telegram',
+    TELEGRAM_BOT_TOKEN: 'TEST:TOKEN',
+    OWNER_TELEGRAM_ID: chat,
+    TELEGRAM_API_BASE: 'http://127.0.0.1:1',
+    TELEGRAM_POLL_TIMEOUT_SEC: '1',
+    BROWSER_HEADLESS: '1',
+    NUDGE_ENABLED: '0',
+    ...extraEnv
+  };
+  Object.assign(process.env, env);
+
+  const config = require('../../src/config').load();
+  const logs = [];
+  const logger = {
+    info: (...a) => logs.push(['info', ...a]),
+    warn: (...a) => logs.push(['warn', ...a]),
+    error: (...a) => logs.push(['error', ...a]),
+    debug: () => {},
+    close: () => {}
+  };
+
+  const database = require('../../src/memory/database');
+  const { createTasks } = require('../../src/memory/tasks');
+  const { createConversations } = require('../../src/memory/conversations');
+  const { createFacts } = require('../../src/memory/facts');
+  const { createRecovery } = require('../../src/memory/recovery');
+  const { createProvider } = require('../../src/ai/provider');
+  const { createAgent } = require('../../src/ai/agent');
+  const { createChannels } = require('../../src/bot/channels');
+  const { createHandler } = require('../../src/bot/handler');
+  const { createApprovals } = require('../../src/bot/approvals');
+  const { createCommands } = require('../../src/bot/commands');
+  const { createProgress } = require('../../src/services/progress');
+  const { createCostTracker } = require('../../src/services/cost_tracker');
+  const { createLoops } = require('../../src/memory/loops');
+  const { createResume } = require('../../src/memory/resume');
+  const { createAsks } = require('../../src/bot/asks');
+  const { createJobs } = require('../../src/memory/jobs');
+  const { createRunner } = require('../../src/jobs/runner');
+  const registryLib = require('../../src/tools');
+  const human = require('../../src/bot/human');
+  // الفروع القديمة قبل ما يتولد copy.js: المحرك بيشتغل عليها برضه، والفرق
+  // الوحيد إن سطر السؤال بيتبعت زي ما هو. ده مش تغيير في البوت، ده في المحرك.
+  let copy = null;
+  try { copy = require('../../src/bot/copy'); } catch (_) { copy = null; }
+  const askPrefix = (q) => (copy && copy.chat && typeof copy.chat.askPrefix === 'function' ? copy.chat.askPrefix(q) : String(q));
+
+  const db = database.open(config.storage.db);
+  const tasks = createTasks(db);
+  const conversations = createConversations(db);
+  const facts = createFacts(db);
+  const recovery = createRecovery({ db, tasks });
+  const provider = createProvider(config, logger);
+  const cost = createCostTracker({ db, config, logger });
+
+  const sentLog = [];
+  const channels = createChannels({ logger, telegram: makeChannel(sentLog), whatsapp: null });
+  const progress = createProgress({ tg: channels, logger, config });
+  const approvals = createApprovals({ db, config, tg: channels, human, logger });
+
+  const loaded = registryLib.load(config.tools.dir, logger);
+  const registry = {
+    tools: loaded.tools,
+    get: (name) => loaded.tools.get(name),
+    schemas: () => registryLib.schemas(loaded.tools),
+    list: () => registryLib.list(loaded.tools)
+  };
+
+  const ask = async (chatId, question, timeoutMs) => {
+    await channels.sendMessage(chatId, askPrefix(question));
+    return human.waitFor(`ask:${chatId}`, timeoutMs);
+  };
+
+  const loops = createLoops({ db, config });
+  const resume = createResume({ db });
+  const asks = createAsks({ db });
+  const jobs = createJobs({ db, config, logger });
+  const jobsRunner = createRunner({ db, config, logger, jobs, channels });
+
+  const agent = createAgent({
+    config, logger, db, tasks, facts, recovery, provider, registry, approvals,
+    tg: channels, cost, ask, loops, resume, asks, jobs, jobsRunner
+  });
+
+  const commands = createCommands({
+    config, tasks, facts, conversations, cost, registry, recovery, approvals, agent,
+    tg: channels, logger, progress
+  });
+
+  const handler = createHandler({
+    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals,
+    agent, channels, commands, progress, human, loops, resume, deploy: null, jobs, jobsRunner
+  });
+
+  const countTasks = () => Number(db.get('SELECT count(*) AS n FROM tasks').n || 0);
+  const lastTask = () => db.get('SELECT * FROM tasks WHERE chat_id = ? ORDER BY id DESC LIMIT 1', [String(chat)]);
+  const isBusy = () => {
+    if (handler.activeReporters.size > 0) return true;
+    const t = lastTask();
+    return !!t && ['running', 'queued', 'waiting'].includes(t.status);
+  };
+
+  async function waitFor(fn, ms = 8000) {
+    const started = Date.now();
+    while (Date.now() - started < ms) {
+      let v = null;
+      try { v = fn(); } catch (_) { v = null; }
+      if (v) return v;
+      await sleep(15);
+    }
+    return null;
+  }
+
+  // الشات سكن: مفيش مهمة شغالة، ومفيش حاجة بتتبعت من مدة.
+  async function idle({ quietMs = 250, maxMs = 30000 } = {}) {
+    const started = Date.now();
+    let last = Date.now();
+    let sig = '';
+    while (Date.now() - started < maxMs) {
+      await sleep(15);
+      const s = `${sentLog.length}|${handler.activeReporters.size}|${(lastTask() || {}).status}`;
+      if (s !== sig) { sig = s; last = Date.now(); }
+      if (!isBusy() && Date.now() - last >= quietMs) return true;
+    }
+    return false;
+  }
+
+  async function send(text) {
+    const before = { sent: sentLog.length, tasks: countTasks() };
+    let res;
+    try {
+      res = await handler.handleInbound({
+        chatKey: chat, fromId: chat, text, isOwner: true,
+        channel: 'telegram', displayName: 'owner', username: 'owner'
+      });
+    } catch (err) {
+      res = { handled: 'threw', error: String(err && err.message) };
+    }
+    // سيب فرصة إن الشغل يبدأ: صف المهمة بيتكتب جوه runTask بعد ميكروتاسك،
+    // فمينفعش نحكم إن الشات سكن قبل ما نشوفه.
+    await waitFor(() => countTasks() > before.tasks || sentLog.length > before.sent || handler.activeReporters.size > 0, 1000);
+    await sleep(60);
+    return res;
+  }
+
+  async function say(text) { const res = await send(text); await idle(); return res; }
+
+  const isStatus = (t) => String(t || '').startsWith('⏳');
+  const replies = (since = 0) => sentLog.slice(since).filter((m) => m.kind === 'send');
+  const textOf = (since = 0) => replies(since).map((m) => m.text).join('\n');
+  // آخر سطر وصله هو: من غير رسايل الحالة
+  const finalReply = (since = 0) => {
+    const rows = replies(since).filter((m) => !isStatus(m.text));
+    return rows.length ? rows[rows.length - 1].text : '';
+  };
+
+  function toolText(taskId = null) {
+    const rows = taskId
+      ? db.all('SELECT content FROM tool_results WHERE task_id = ? ORDER BY id', [taskId])
+      : db.all('SELECT content FROM tool_results ORDER BY id');
+    return rows.map((r) => r.content || '').join('\n');
+  }
+
+  async function close() {
+    try { db.close(); } catch (_) {}
+    try { await model.close(); } catch (_) {}
+  }
+
+  return {
+    ROOT, chat, config, logger, logs, db, tasks, conversations, facts, approvals,
+    handler, agent, commands, model, sentLog, outDir, copy,
+    send, say, idle, waitFor, replies, textOf, finalReply, toolText, countTasks, lastTask, isBusy, close,
+    sleep
+  };
+}
+
+module.exports = { boot, makeChannel, sleep, tmpdir, ROOT, fakes };

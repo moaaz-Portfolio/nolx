@@ -65,6 +65,12 @@ function createRecall({ memory, conversations = null, config = {} }) {
     };
   }
 
+  // أرقام اللي اتقرا فعلاً في الرسالة دي: ده اللي بيتحقق منه أي ادعاء
+  // بيتكلم عن ذاكرة. مش قايمة كلمات — مجموعة أرقام.
+  function citedIds(result) {
+    return (result && result.memories ? result.memories : []).map((m) => Number(m.id)).filter(Number.isFinite);
+  }
+
   // السطر اللي بيتقال لما مفيش حاجة: صريح، وقصير، ومن غير أي تخمين.
   function notFoundLine(query) {
     const q = String(query || '').trim().slice(0, 60);
@@ -76,7 +82,7 @@ function createRecall({ memory, conversations = null, config = {} }) {
   function formatMemory(row) {
     const label = KIND_LABEL[row.kind] || row.kind;
     const when = day(row.updated_at);
-    return `- [${label}${when ? ' · ' + when : ''}] ${row.subject}: ${row.body}`;
+    return `- [${label}${when ? ' · ' + when : ''}] ${row.subject}: ${row.body} (#${row.id})`;
   }
 
   function formatHistory(hit) {
@@ -106,7 +112,7 @@ function createRecall({ memory, conversations = null, config = {} }) {
     return lines.join('\n');
   }
 
-  return { gather, describe, notFoundLine, formatMemory, formatHistory, KIND_LABEL, HISTORY_MIN };
+  return { gather, describe, notFoundLine, formatMemory, formatHistory, citedIds, KIND_LABEL, HISTORY_MIN };
 }
 
 module.exports = { createRecall, KIND_LABEL, HISTORY_MIN };

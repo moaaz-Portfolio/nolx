@@ -4313,6 +4313,30 @@ module.exports = {
     db.close();
   });
 
+
+  await test('١٣٩. كل ذكرى ليها رقم: البرومبت وأداة recall بيحملوا نفس الرقم اللي بيتحقق منه', async () => {
+    const dir = tmpdir('mem-');
+    const st = openMemoryStore(path.join(dir, 'm.db'));
+    const saved = st.memory.remember({ subject: 'قرار_الدفع', body: 'هيدفع بفيزا الراجل', kind: 'decision' });
+    const id = saved.row.id;
+    const prompt = require('../src/ai/prompts').buildSystemPrompt({
+      config: {}, facts: [], tools: [],
+      memories: { standing: st.memory.standing(5), open: [], relevant: [], recent: [], history: [] }
+    });
+    assert.ok(prompt.includes('(#' + id + ')'), 'البرومبت لازم يحمل رقم الذكرى: ' + prompt.slice(0, 400));
+    assert.ok(/ذكر رقمها/.test(prompt), 'البرومبت بيطلب إن الرد يذكر الرقم');
+
+    const tool = require('../src/tools/memory').find((t) => t.name === 'recall');
+    const out = await tool.handler({ query: 'قرار الدفع' }, {
+      memory: st.memory, recall: st.recall, chatId: '111', facts: null
+    });
+    assert.ok(out.includes('(#' + id + ')'), 'نتيجة الأداة لازم تحمل نفس الرقم: ' + out.slice(0, 300));
+
+    const gathered = st.recall.gather('قرار الدفع', { chatId: '111' });
+    assert.deepStrictEqual(st.recall.citedIds(gathered), [id], 'اللي اتقرا في الرسالة دي هو اللي بيتحقق منه');
+    st.db.close();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

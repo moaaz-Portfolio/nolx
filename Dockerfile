@@ -1,7 +1,8 @@
 # NOLX على سيرفر. Node + Chromium.
 FROM node:22-bookworm-slim
 
-ENV NODE_ENV=production \
+ENV TZ=Africa/Cairo \
+    NODE_ENV=production \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     DB_PATH=/data/nolx.db \
     BROWSER_SESSIONS_DIR=/data/profiles \

@@ -61,7 +61,14 @@ function buildSystemPrompt({ config, facts = [], tools = [], resume = null, plan
     parts.push(`كمّل من النقطة دي، متعيدش الخطوات اللي خلصت.`);
   }
 
-  parts.push('', `وقت دلوقتي: ${new Date().toISOString()} — توقيت القاهرة.`);
+  // الساعة اللي الموديل بيشوفها لازم تبقى ساعة صاحبه، مش ساعة السيرفر (UTC).
+  // السيرفر في Actions على UTC، فالسطر القديم كان بيقول للموديل إن UTC هو
+  // توقيت القاهرة — وكل تذكير أو موعد كان بيطلع ساعتين بدري.
+  const cairoNow = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hour12: false, timeZoneName: 'shortOffset'
+  }).format(new Date());
+  parts.push('', `وقت دلوقتي: ${cairoNow} (توقيت القاهرة). أي وقت بتحسبه يبقى من الساعة دي.`);
   return parts.join('\n');
 }
 

@@ -82,6 +82,8 @@ jobs:
           DB_PATH: data/nolx.db
           BROWSER_SESSIONS_DIR: profiles
           LOG_LEVEL: info
+          # ساعة صاحب البوت، مش ساعة السيرفر: الجدولة والمنبهات بتتحسب بيها
+          TZ: Africa/Cairo
           DEPLOY_LOG: deploy-log.txt
         run: timeout 18000 node bot.js || true
       - name: stop browser

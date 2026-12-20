@@ -408,7 +408,11 @@ function open(file) {
   if (fs.existsSync(file)) {
     try {
       db = openDatabase(file);
-      if (!quickCheck(db)) throw new Error('SQLITE_CORRUPT: quick_check مش راجع ok');
+      if (!quickCheck(db)) {
+        // قاعدة مشغولة لحظة الفحص مش تالفة: بنستنى لحظة ونفحص تاني قبل أي حكم
+        sleepSync(400);
+        if (!quickCheck(db)) throw new Error('SQLITE_CORRUPT: quick_check مش راجع ok');
+      }
     } catch (err) {
       try { if (db) db.close(); } catch (_) {}
       db = null;

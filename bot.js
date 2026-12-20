@@ -469,6 +469,17 @@ async function main() {
   }
 }
 
+// Node 22 بيقفل العملية على أي promise مردودة من غير ما حد يمسكها. في تشغيل
+// ٥ ساعات ده معناه إن البوت بيموت ويسكت لآخر التشغيل، والتشغيل نفسه يبان ناجح.
+process.on('unhandledRejection', (err) => {
+  logger.error('promise مردودة من غير ما حد يمسكها — ' + ((err && err.stack) || err));
+});
+process.on('uncaughtException', (err) => {
+  logger.error('خطأ مش متمسوك — ' + ((err && err.stack) || err));
+  // بنقفل بنفس مسار الإغلاق العادي عشان الحالة تتكتب قبل الخروج
+  try { process.kill(process.pid, 'SIGTERM'); } catch (_) { process.exit(1); }
+});
+
 main().catch((err) => {
   logger.error('فشل التشغيل:', err.stack || err.message);
   process.exit(1);

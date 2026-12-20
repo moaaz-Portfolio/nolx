@@ -107,6 +107,14 @@ async function main() {
     process.exit(0);
   }
 
+  // نبضة كل ٢٠ ثانية: الخطوة الواحدة في المتصفح ممكن تاخد دقايق، والمشغّل
+  // بيعتبر الشغل ميت لو آخر نبضة بقت أقدم من ٥ دقايق، فيفتحله عامل تاني
+  // وينفّذ نفس الخطوة مرتين. النبضة دي هي اللي بتخلي "شغال" تفضل شغال.
+  const heartbeatTimer = setInterval(() => {
+    try { jobs.heartbeat(job.id); } catch (_) {}
+  }, 20000);
+  if (heartbeatTimer.unref) heartbeatTimer.unref();
+
   const steps = jobs.planOf(job);
   if (!steps.length) {
     jobs.fail(job.id, 'الخطة فاضية');
@@ -168,7 +176,9 @@ async function main() {
     db.run('UPDATE jobs SET task_id = ? WHERE id = ?', [task.id, job.id]);
   }
 
-  const startedAt = Date.parse(job.started_at || job.created_at) || Date.now();
+  // ميزانية الوقت لكل تشغيل، مش من أول لحظة اتفتح فيها الشغل: الشغل اللي
+  // اتقطع بيرجع ولسه عنده وقت، بدل ما يلاقي ميزانيته خلصت من ساعات فيقفل نفسه.
+  const startedAt = Date.now();
   const maxMs = Math.max(1, Number(config.jobs.maxMinutes) || 180) * 60000;
   const stepCap = Math.max(1, Number(config.jobs.maxSteps) || 12);
 

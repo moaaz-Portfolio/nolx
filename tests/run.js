@@ -3520,6 +3520,24 @@ module.exports = {
     store.db.close();
   });
 
+  await test('١١٥. الخصوصية: مفيش حالة خاصة متتبعة في جيت، والريبو بيحميها', async () => {
+    const { execFileSync } = require('child_process');
+    const git = (...a) => execFileSync('git', a, { cwd: ROOT, encoding: 'utf8' });
+    const tracked = git('ls-files').split('\n').filter(Boolean);
+    const bad = tracked.filter((f) => /^(data|wa-auth|profiles|output)\//.test(f) || /\.corrupt-/.test(f) || /^state\.(enc|tar\.gz)$/.test(f));
+    assert.deepStrictEqual(bad, [], 'حالة خاصة متتبعة: ' + bad.join(', '));
+
+    const ignore = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8');
+    for (const need of ['data/', 'state.enc', '*.corrupt-*']) {
+      assert.ok(ignore.includes(need), '.gitignore ناقص: ' + need);
+    }
+    const guard = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'guard.yml'), 'utf8');
+    assert.ok(/git ls-files/.test(guard) && /data/.test(guard), 'حارس CI لازم يفحص المسارات المتتبعة');
+    const history = git('log', '--all', '--name-only', '--pretty=format:').split('\n');
+    const leaked = history.filter((f) => /^(data|wa-auth|profiles)\//.test(f));
+    assert.deepStrictEqual(leaked, [], 'التاريخ فيه حالة خاصة: ' + leaked.slice(0, 5).join(', '));
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

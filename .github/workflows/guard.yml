@@ -1,0 +1,24 @@
+name: guard
+
+# حارس بسيط: يفشل لو أي حالة خاصة اتحطت في جيت. الريبو عام، وdata/nolx.db
+# فيه محادثات صاحب البوت — الـcommit الواحد بيكفي عشان ينشرها.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  no-private-state:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: no private state tracked
+        run: |
+          set -euo pipefail
+          bad=$(git ls-files | grep -E '^(data|wa-auth|profiles|output)/|\.corrupt-|^state\.(enc|tar\.gz)$' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::حالة خاصة متتبعة في جيت:"
+            echo "$bad"
+            exit 1
+          fi
+          echo "مفيش حالة خاصة في جيت"

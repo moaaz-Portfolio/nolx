@@ -69,7 +69,16 @@ function isBrowserMissing(err) {
   return false;
 }
 
+// TESTS_ONLY=١٣٧,١١٣ يشغّل الاختبارات اللي اسمها فيه بس. للتحقق السريع أثناء
+// التطوير؛ من غيره كل حاجة بتشتغل زي ما هي.
+function wanted(name) {
+  const only = process.env.TESTS_ONLY;
+  if (!only) return true;
+  return only.split(',').map((x) => x.trim()).filter(Boolean).some((tok) => name.includes(tok));
+}
+
 async function test(name, fn, opts = {}) {
+  if (!wanted(name)) return;
   debugBag = [];
   if (opts.skip) {
     results.push({ name, status: 'SKIP', note: opts.reason });
@@ -4570,7 +4579,7 @@ module.exports = {
     assert.strictEqual(typeof click.riskFor({}), 'number');
   });
 
-  await test('١٣٧. الموافقة بتوصل للضغطة فعلًا، و/stop بيوقف كل الشغل مش مهمة واحدة', async () => {
+  await test('١٣٨. الموافقة بتوصل للضغطة فعلًا، و/stop بيوقف كل الشغل مش مهمة واحدة', async () => {
     const { createAgent } = require('../src/ai/agent');
     const store = openStore(path.join(tmpdir('approve-ctx-'), 'a.db'));
     const quiet2 = { info() {}, warn() {}, error() {}, debug() {} };
@@ -4607,8 +4616,8 @@ module.exports = {
     });
     const t1 = store2.tasks.create({ chatId: '111', objective: 'شغل أول' });
     const t2 = store2.tasks.create({ chatId: '111', objective: 'شغل تاني' });
-    store2.db.run("INSERT INTO jobs (chat_id, goal, status, created_at, updated_at) VALUES (?,?,?,?,?)",
-      ['111', 'شغل في الخلفية', 'running', new Date().toISOString(), new Date().toISOString()]);
+    store2.db.run("INSERT INTO jobs (chat_id, goal, plan_json, status, created_at, updated_at) VALUES (?,?,?,?,?,?)",
+      ['111', 'شغل في الخلفية', '[]', 'running', new Date().toISOString(), new Date().toISOString()]);
     const said = await commands.handle('/stop', { chatId: '111', db: store2.db, userId: 1 });
     assert.ok(String(said).includes('وقفت'), String(said));
     for (const t of [t1, t2]) {

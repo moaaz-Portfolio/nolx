@@ -4,6 +4,14 @@
 // النص، التشغيل اللي بعده بيكمل من الخطوة اللي بعد آخر خطوة مسجلة — مش من الأول.
 const now = () => new Date().toISOString();
 
+// سؤال عن الحالة مش إجابة على سؤال الشغل. لو صاحبك بيسأل "بتعمل إيه"،
+// مينفعش نعتبر رسالته رد على شغل مستني منه — وإلا الشغل هيكمل بجواب غلط.
+const STATUS_QUESTION = /(بتعمل\s*(ايه|إيه)|شغال\s*(في|على)\s*(ايه|إيه)|وصلت\s*(فين|لحد\s*فين)|الشغل|الجوب|\bjobs?\b|خلصت\s*(ولا|لسه)|لسه\s*شغال|فاضل\s*(ايه|إيه)|مستني\s*(ايه|إيه)|بعد\s*(ايه|إيه))/i;
+
+function looksLikeJobQuestion(text) {
+  return STATUS_QUESTION.test(String(text || ''));
+}
+
 const ACTIVE = ['queued', 'running', 'waiting_on_user', 'blocked'];
 const TERMINAL = ['done', 'failed', 'cancelled'];
 
@@ -162,6 +170,7 @@ function createJobs({ db, config, logger }) {
   }
 
   return {
+    looksLikeJobQuestion,
     get, planOf, active, activeCount, create, claim, heartbeat, completeStep,
     finish, fail, cancel, waitForUser, answer, onOwnerMessage, recover, queued, recent,
     enqueueMessage, pendingMessages, markMessageSent, markMessageFailed,
@@ -169,4 +178,4 @@ function createJobs({ db, config, logger }) {
   };
 }
 
-module.exports = { createJobs };
+module.exports = { createJobs, looksLikeJobQuestion };

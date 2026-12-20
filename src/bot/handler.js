@@ -46,7 +46,10 @@ function createHandler({
     // نفس الخطوة اللي وقف عندها (نفس مسار المتابعة الموجود).
     if (jobs) {
       try {
-        if (jobs.onOwnerMessage(chatId, text) && jobsRunner) jobsRunner.tick();
+        // سؤال عن الحالة مش رد على الشغل. لو ردّينا بيه على شغل مستني،
+        // الشغل هيكمل بجواب غلط — وهو أصلاً بيسأل بس.
+        const isQuestion = jobs.looksLikeJobQuestion(text);
+        if (!isQuestion && jobs.onOwnerMessage(chatId, text) && jobsRunner) jobsRunner.tick();
       } catch (_) {}
     }
     const user = conversations.ensureUser({ externalId: fromId, username, firstName: displayName, channel });

@@ -60,7 +60,7 @@ jobs:
           CHANNELS: both
           # كود ربط بس. مفيش صورة QR غير لما WA_QR_FALLBACK يبقى 1.
           WA_LINK_MODE: pairing
-          WA_QR_FALLBACK: '0'
+          WA_QR_FALLBACK: '1'
           WA_AUTH_DIR: wa-auth
           WA_MAX_RECONNECTS: '4'
           WA_PAIR_TIMEOUT_MS: '1800000'

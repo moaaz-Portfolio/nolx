@@ -122,7 +122,7 @@ async function main() {
       'browser_select', 'browser_snapshot', 'browser_tabs', 'browser_type', 'browser_upload',
       'browser_wait_for', 'list_files', 'plan', 'read_file', 'read_url', 'recall', 'remember',
       'run_command', 'run_python', 'schedule_task', 'site_login', 'web_search', 'write_file',
-      'note_loop', 'close_loop', 'note_resume', 'start_job'];
+      'note_loop', 'close_loop', 'note_resume', 'start_job', 'job_status'];
     for (const name of expected) assert.ok(tools.has(name), `ناقصة أداة: ${name}`);
     assert.strictEqual(names.length, expected.length, `عدد الأدوات ${names.length} مش ${expected.length}`);
     for (const t of tools.values()) {
@@ -2321,7 +2321,7 @@ module.exports = {
   await test('٧٥. تالت شغل بيترفض، والخطوات والوقت ليهم حدود', async () => {
     const store = openStore(path.join(tmpdir('job-limit-'), 'j.db'));
     const { createJobs } = require('../src/memory/jobs');
-    const jobTool = require('../src/tools/jobs');
+    const jobTool = require('../src/tools/jobs').startJob;
     const config = { jobs: { enabled: true, maxConcurrent: 2, maxSteps: 12, maxMinutes: 180 } };
     const jobs = createJobs({ db: store.db, config });
     const ctx = { config, jobs, chatId: '111', task: { id: 1 } };
@@ -2357,7 +2357,7 @@ module.exports = {
     const { createJobs } = require('../src/memory/jobs');
     const { createRunner } = require('../src/jobs/runner');
     const { createChannels } = require('../src/bot/channels');
-    const jobTool = require('../src/tools/jobs');
+    const jobTool = require('../src/tools/jobs').startJob;
     const quiet = { info() {}, warn() {}, error() {}, debug() {} };
     const config = {
       jobs: { enabled: true, maxConcurrent: 2, tickSec: 60 },
@@ -2724,7 +2724,131 @@ module.exports = {
 
     const wf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'bot.yml'), 'utf8');
     assert.ok(/WA_LINK_MODE: pairing/.test(wf), 'WA_LINK_MODE لازم يكون pairing صريح');
-    assert.ok(/WA_QR_FALLBACK: '0'/.test(wf), 'WA_QR_FALLBACK لازم يكون 0 في الوركفلو');
+    assert.ok(/WA_QR_FALLBACK: '1'/.test(wf), 'صاحبك طلب QR، فالفلاج لازم يكون 1 دلوقتي');
+  });
+
+  // ------------------------------------------------ سؤال "بتعمل إيه؟"
+  const jobStore = (prefix) => {
+    const store = openStore(path.join(tmpdir(prefix), 'j.db'));
+    const { createJobs } = require('../src/memory/jobs');
+    const config = { jobs: { enabled: true, maxConcurrent: 2, maxSteps: 12, maxMinutes: 180 } };
+    const jobs = createJobs({ db: store.db, config });
+    return { store, jobs, config };
+  };
+
+  await test('٨٧. مفيش شغل: الحالة بتقول كده، والموديل هو اللي بيكتب الرد', async () => {
+    const { store, jobs } = jobStore('status-empty-');
+    const tool = require('../src/tools/jobs').jobStatus;
+    const out = String(await tool.handler({}, { jobs, chatId: '111' }));
+    assert.ok(out.includes('مفيش'), 'لازم يقول مفيش شغل: ' + out);
+    assert.ok(!/#\d+/.test(out), 'مفيش أرقام شغل في البيانات: ' + out);
+    store.db.close();
+
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([({ messages }) => {
+      const hasTool = messages.some((m) => m.role === 'tool');
+      if (hasTool) return { role: 'assistant', content: 'مفيش شغل شغال دلوقتي يا صاحبي.' };
+      return fakes.toolCall('s1', 'job_status', {});
+    }]);
+    const dbFile = path.join(tmpdir('status-chat-'), 'c.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('بتعمل ايه دلوقتي؟');
+      const sent = await tg.waitForSend((m) => String(m.text || '').includes('مفيش شغل'), 30000);
+      assert.strictEqual(String(sent.text).trim(), 'مفيش شغل شغال دلوقتي يا صاحبي.', 'الرد لازم يكون كلام الموديل زي ما هو');
+      const lastReq = model.state.requests[model.state.requests.length - 1];
+      const toolMsg = (lastReq.messages || []).find((m) => m.role === 'tool');
+      assert.ok(toolMsg, 'الموديل لازم يكون شاف بيانات الحالة');
+      assert.ok(String(toolMsg.content).includes('مفيش'), 'البيانات لازم تقول مفيش شغل: ' + String(toolMsg.content).slice(0, 200));
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 80))).slice(0, 700));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('٨٨. شغل واحد شغال: الهدف، الخطوة الحالية، اللي بعدها، والوقت عليها', async () => {
+    const { store, jobs } = jobStore('status-one-');
+    const job = jobs.create({ chatId: '111', channel: 'telegram', goal: 'تقرير عن السوق', steps: ['اجمع المصادر', 'قارن الأرقام', 'اكتب التقرير'] });
+    jobs.claim(job.id);
+    jobs.completeStep(job.id, 0);
+    store.db.run('UPDATE jobs SET last_heartbeat = ? WHERE id = ?', [new Date(Date.now() - 7 * 60000).toISOString(), job.id]);
+    const tool = require('../src/tools/jobs').jobStatus;
+    const out = String(await tool.handler({}, { jobs, chatId: '111' }));
+    debugBag.push('out=' + out);
+    assert.ok(out.includes('تقرير عن السوق'), 'الهدف لازم يبان: ' + out);
+    assert.ok(out.includes('قارن الأرقام'), 'الخطوة الحالية لازم تبان: ' + out);
+    assert.ok(out.includes('اكتب التقرير'), 'اللي بعدها لازم يبان: ' + out);
+    assert.ok(/\[1\] \(خلصت\)/.test(out), 'الخطوة اللي خلصت لازم تتعلم: ' + out);
+    assert.ok(/\[2\] \(شغالة\)/.test(out), 'الخطوة الحالية لازم تتعلم: ' + out);
+    assert.ok(/بقاله \d+ دقيقة/.test(out), 'الوقت على الخطوة لازم يبان: ' + out);
+    assert.ok(!/#\d+/.test(out), 'مفيش أرقام شغل: ' + out);
+    store.db.close();
+  });
+
+  await test('٨٩. سؤال عن شغل معيّن: بيتطابق بكلامه، ومبيجيبش التاني', async () => {
+    const { store, jobs } = jobStore('status-match-');
+    const a = jobs.create({ chatId: '111', channel: 'telegram', goal: 'تقرير عن السوق المصري', steps: ['اجمع', 'اكتب'] });
+    const b = jobs.create({ chatId: '111', channel: 'telegram', goal: 'متابعة إيميلات العملاء', steps: ['افتح الإيميل', 'رد'] });
+    jobs.claim(a.id);
+    jobs.claim(b.id);
+    const tool = require('../src/tools/jobs').jobStatus;
+    const out = String(await tool.handler({ about: 'وصلت فين في التقرير؟' }, { jobs, chatId: '111' }));
+    debugBag.push('out=' + out);
+    assert.ok(out.includes('تقرير عن السوق'), 'لازم يلاقي شغل التقرير: ' + out);
+    assert.ok(!out.includes('إيميلات العملاء'), 'مالوش لازمة يجيب الشغل التاني: ' + out);
+    assert.ok(out.includes('شغل واحد مطابق'), 'لازم يقول إنه اختار واحد: ' + out);
+    store.db.close();
+  });
+
+  await test('٩٠. سؤال عن الحالة جوه شغل مستني رد: مبيغيّرش الشغل', async () => {
+    const dbFile = path.join(tmpdir('status-wait-'), 'w.db');
+    const store = openStore(dbFile);
+    const { createJobs } = require('../src/memory/jobs');
+    const cfg = { jobs: { enabled: true, maxConcurrent: 2, maxSteps: 12, maxMinutes: 180 } };
+    const jobs = createJobs({ db: store.db, config: cfg });
+    const job = jobs.create({ chatId: '111', channel: 'telegram', goal: 'تقرير عن السوق', steps: ['اجمع المصادر', 'اكتب التقرير'], taskId: 1 });
+    jobs.claim(job.id);
+    jobs.completeStep(job.id, 0);
+    jobs.waitForUser(job.id, 'محتاج الباسورد عشان أدخل');
+    store.db.run(`INSERT INTO open_loops (chat_id, task_id, kind, summary, ask, due_at, status, nudges, created_at)
+                  VALUES (?,?,?,?,?,?, 'open', 0, ?)`,
+      ['111', 1, 'question', 'شغل مستني الباسورد', 'ابعت الباسورد', new Date(Date.now() + 3600000).toISOString(), new Date().toISOString()]);
+    store.db.close();
+
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([({ messages }) => {
+      const hasTool = messages.some((m) => m.role === 'tool');
+      if (hasTool) return { role: 'assistant', content: 'واقف عند الخطوة التانية، مستني الباسورد منك.' };
+      return fakes.toolCall('s2', 'job_status', { about: 'التقرير' });
+    }]);
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0',
+      NUDGE_ENABLED: '0', JOBS_TICK_SEC: '2', JOBS_HEARTBEAT_STALE_MIN: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('بتعمل ايه في التقرير؟');
+      const sent = await tg.waitForSend((m) => String(m.text || '').includes('واقف عند'), 30000);
+      assert.ok(String(sent.text).includes('الباسورد'), sent.text);
+      const store2 = openStore(dbFile);
+      const row = store2.db.get('SELECT status, user_reply FROM jobs WHERE id = ?', [job.id]);
+      assert.strictEqual(row.status, 'waiting_on_user', 'الشغل مينفعش يتحرك من سؤال: ' + row.status);
+      assert.ok(!row.user_reply, 'سؤال الحالة مينفعش يتسجل رد على الشغل: ' + row.user_reply);
+      const lastReq = model.state.requests[model.state.requests.length - 1];
+      const toolMsg = (lastReq.messages || []).find((m) => m.role === 'tool');
+      assert.ok(toolMsg && String(toolMsg.content).includes('محتاج الباسورد'), 'الموديل لازم يشوف اللي الشغل مستنيه');
+      store2.db.close();
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 90))).slice(0, 800));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
   });
 
   // ------------------------------------------------------------ التقرير

@@ -4,7 +4,7 @@
 // الشغل بيكمل من اللي بعدها.
 const { isWhatsAppKey } = require('../bot/whatsapp');
 
-module.exports = {
+const startJob = {
   name: 'start_job',
   description: 'سجّل شغل طويل أو متعدد الخطوات (تقرير، بحث، متابعة كذا حاجة، شغل هياخد وقت) كـjob في الخلفية. الخطوات مرتبة وكل واحدة تتعمل لوحدها. البوت بيبعت رسالة واحدة لما الشغل يخلص أو يقف.',
   risk: 1,
@@ -53,3 +53,98 @@ module.exports = {
     ].join('\n');
   }
 };
+
+// حالة الشغل: بيانات بس، من غير جمل جاهزة. الموديل هو اللي بيكتب الرد
+// على حسب اللي صاحبك سأله بالظبط.
+function minutesSince(iso) {
+  const t = Date.parse(iso || '');
+  if (!Number.isFinite(t)) return null;
+  return Math.max(0, Math.round((Date.now() - t) / 60000));
+}
+
+// "التقرير" و"تقرير" كلمة واحدة. بنشيل "ال" من الأول عشان المطابقة تشتغل
+// بكلامه العادي مش بجذر الكلمة اللي في الهدف.
+function bare(word) {
+  return String(word || '').replace(/^(وال|بال|كال|فال|ال)/, '');
+}
+
+function wordsOf(text) {
+  return String(text || '')
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w.length >= 3)
+    .map(bare)
+    .filter((w) => w.length >= 3);
+}
+
+// مطابقة بالكلام: كام كلمة من سؤاله موجودة في هدف الشغل أو خطواته
+function score(job, words) {
+  const hay = wordsOf(job.goal + ' ' + (job.plan_json || ''));
+  let hits = 0;
+  for (const w of words) if (hay.includes(w)) hits++;
+  return hits;
+}
+
+const jobStatus = {
+  name: 'job_status',
+  description: 'حالة الشغل اللي في الخلفية: الأهداف، الخطوات اللي خلصت والخطوة الحالية واللي بعدها، واللي مستني من صاحبك. للقراءة بس، مبتغيّرش حاجة. استخدمها لما يسأل بتعمل إيه أو وصلت فين.',
+  risk: 0,
+  retryable: true,
+  parameters: {
+    type: 'object',
+    properties: {
+      about: { type: 'string', maxLength: 200, description: 'كلامه عن شغل معيّن لو حدد واحد (اختياري). سيبه فاضي لو بيسأل عن الكل.' }
+    },
+    required: []
+  },
+  async handler(args, ctx) {
+    const jobs = ctx.jobs;
+    if (!jobs) return 'مفيش مدير شغل في التشغيل ده.';
+    const active = jobs.active();
+    const about = String(args.about || '').trim();
+
+    if (!active.length) {
+      const last = jobs.recent(ctx.chatId, 1)[0];
+      if (!last) return 'مفيش أي شغل في الخلفية، لا شغال ولا مسجل.';
+      return `مفيش شغل شغال دلوقتي. آخر شغل: "${last.goal}" — انتهى ${last.ended_at || last.updated_at}.`;
+    }
+
+    let picked = active;
+    let matchedBy = null;
+    if (about) {
+      const words = wordsOf(about);
+      const scored = active.map((j) => ({ j, s: score(j, words) })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
+      if (scored.length) {
+        picked = [scored[0].j];
+        matchedBy = about;
+      }
+    }
+
+    const lines = [];
+    lines.push(picked.length === 1 ? 'شغل واحد مطابق:' : `الشغل الشغال (${picked.length}):`);
+    for (const job of picked) {
+      const steps = jobs.planOf(job);
+      const idx = Number(job.step_index) || 0;
+      const waiting = job.status === 'waiting_on_user' || job.status === 'blocked';
+      const onStepSince = minutesSince(job.last_heartbeat || job.started_at || job.created_at);
+      lines.push('');
+      lines.push(`الهدف: ${job.goal}`);
+      if (waiting && job.result) lines.push(`مستني من صاحبك: ${String(job.result).slice(0, 300)}`);
+      if (job.user_reply) lines.push(`صاحبك رد بـ: ${String(job.user_reply).slice(0, 120)}`);
+      lines.push(`الخطوات (${steps.length}) — هو في الخطوة ${Math.min(idx + 1, steps.length)} من ${steps.length}${onStepSince !== null ? `، بقاله ${onStepSince} دقيقة عليها` : ''}:`);
+      steps.forEach((step, i) => {
+        const mark = i < idx ? 'خلصت' : i === idx ? (waiting ? 'واقفة' : 'شغالة') : 'لسه';
+        lines.push(`  [${i + 1}] (${mark}) ${step}`);
+      });
+      const next = steps[idx + 1];
+      if (next && !waiting) lines.push(`بعدها: ${next}`);
+    }
+    if (matchedBy) lines.push('', `(المطابقة كانت على كلامه: "${matchedBy}")`);
+    lines.push('', 'دي بيانات من جدول الشغل. اكتب الرد إنت بكلام صاحبك: قد إيه وصل، وإيه اللي بعده، وإيه اللي مستني منه — على قد اللي سأله. مفيش أرقام شغل ولا كلمات حالة داخلية.');
+    return lines.join('\n');
+  }
+};
+
+module.exports = [startJob, jobStatus];
+module.exports.jobStatus = jobStatus;
+module.exports.startJob = startJob;

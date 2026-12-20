@@ -4,15 +4,25 @@
 // بينادوا نفس الدالة، فالنتيجة: نفس إنشاء المهمة، نفس حلقة الأدوات، نفس
 // بوابة الموافقة، ونفس قاعدة "رسالة داخلة = رد واحد خارج".
 const control = require('../services/control');
+const copy = require('./copy');
 const { looksLikeInstructionDump, looksLikeStatusQuestion, NEUTRAL } = require('../ai/guards');
+const secrets = require('../security/secrets');
 
 // كلمات الإيقاف بالكلام العادي. مطابقة الكلمة كاملة بس، عشان "بس" في وسط جملة
 // متبقاش إيقاف.
 const STOP_WORDS = /^(وقف|وقفي|بس|كفاية|كفايه|بلاش|إلغاء|الغاء|stop|enough|cancel)$/i;
+// إلغاء بالطريقة اللي بيتكلم بيها: "لأ خلاص مش عايز"، "سيبه"، "مش محتاج".
+// بس لو الرسالة قصيرة — عشان مفيش طلب حقيقي بيتلغي بالغلط.
+const CANCEL_PHRASE = /(لأ\s*خلاص|لا\s*خلاص|مش\s*عايز(ه)?(\s*خلاص)?|سيبه|سيبها|بطّل|بطل|قفلها|مش\s*محتاج(ه)?|الغيه|الغيها)/i;
+// "كمّل" بعد توقف = استكمال، مش كلام عادي.
+const CONTINUE_WORD = /^(كمّل|كمل|كمّل\s*كده|كمل\s*كده|continue|resume)$/i;
 const { isCasual, isMistake } = require('../ai/guards');
+const { decideReply, RESUMABLE_STATUSES } = require('./reply-mode');
 
-const YES_WORDS = /^(موافق|موافقه|موافقة|أيوة|ايوه|yes|ok|تمام|انفذ|نفذ)$/i;
-const NO_WORDS = /^(رفض|لأ|لا|no|cancel|الغاء|إلغاء)$/i;
+// كلمات الموافقة ضيقة بالقصد: "تمام" و"ok" كلام حشو، ومينفعش يبقوا موافقة
+// على فلوس أو إرسال باسمه أو حذف. الموافقة كلمة واحدة صريحة + رقم الطلب.
+const YES_WORDS = /^(موافق|موافقة|موافقه)$/i;
+const NO_WORDS = /^(رفض)$/i;
 // كلام ختامي: مش موضوع نرجع نفتحه. لو الرسالة الأخيرة من النوع ده، مفيش
 // سطر متابعة تلقائي — وإلا بقى عندنا بينج مالوش لازمة.
 const CLOSING_WORDS = /^(شكرا|شكراً|تمام|خلاص|ماشي|أوكي|اوكي|اوك|تسلم|ربنا يكرمك|مفيش حاجة|ok|okay|thanks|thank you)[.!،, ]*$/i;
@@ -23,18 +33,23 @@ const now = () => new Date().toISOString();
 // بيرجع في rest عشان يتقال عليه بالاسم — سؤال من غير رد هو سؤال ضاع.
 function pickPendingAsk(human, chatId, text) {
   const prefix = `ask:${chatId}:`;
-  const keys = human.keysWithPrefix(prefix);
+  // أي بديل لـhuman في الاختبارات (أو نسخة أقدم) ممكن ميكونش فيه keysWithPrefix:
+  // بنرجع للمفتاح القديم بدل ما نقع.
+  const keys = typeof human.keysWithPrefix === 'function'
+    ? human.keysWithPrefix(prefix)
+    : (human.has && human.has(`ask:${chatId}`) ? [`ask:${chatId}`] : []);
   if (!keys.length) return null;
   const key = keys[0];
   human.resolve(key, text);
-  const id = Number(String(key).slice(prefix.length));
-  return { key, taskId: Number.isFinite(id) ? id : null, rest: keys.slice(1) };
+  const tail = String(key).slice(prefix.length);
+  const id = /^\d+$/.test(tail) ? Number(tail) : null;
+  return { key, taskId: id, rest: keys.slice(1) };
 }
 
 function createHandler({
   config, logger, db, tasks, conversations, facts, cost, registry, recovery,
   approvals, agent, channels, commands, progress, human, loops = null, resume = null, deploy = null,
-  jobs = null, jobsRunner = null
+  jobs = null, jobsRunner = null, provider = null
 }) {
   // المهمة اللي شغالة دلوقتي في كل شات. بتستخدم عشان ردك على سؤال يظهر في
   // رسالة الحالة بدل ما يتبعت رد جديد.
@@ -43,9 +58,74 @@ function createHandler({
   const activeReporters = new Map();      // taskId -> { chatId, reporter, objective }
   const chatTasks = new Map();            // chatId -> Set(taskId) الشغال دلوقتي
   const lastTaskStarted = new Map();      // chatId -> آخر مهمة بدأت
-  async function handleInbound({ chatKey, fromId, text: rawText, isOwner, channel = 'telegram', displayName = null, username = null }) {
+  // إيه اللي بيحصل دلوقتي فعلاً: شغال، واقف مستني موافقة، واقف مش شغال، أو مفيش حاجة.
+  function busyState(chatId, task) {
+    const pending = db.get(
+      `SELECT id FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [String(chatId)]
+    );
+    if (pending) return 'approval';
+    if (task && task.status === 'running') return 'running';
+    if (task) return 'paused';
+    return 'idle';
+  }
+
+  // آخر رياكت اتعمل على نفس النوع في الشات ده — عشان نفس التأكيد مرتين ورا
+  // بعض ميتحولش لضجيج.
+  const reactionKey = (chatId) => `react:${chatId}`;
+  function lastReaction(chatId) {
+    try {
+      const raw = conversations.getSession(reactionKey(chatId));
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) { return null; }
+  }
+  function rememberReaction(chatId, kind, messageId) {
+    try {
+      conversations.setSession(reactionKey(chatId), JSON.stringify({ kind, at: Date.now(), messageId }));
+    } catch (_) {}
+  }
+  // عرض «أرجّع الشغل اللي اتلغى؟»: بيتحفظ في الجلسة بعمر محدود، عشان لو
+  // ردّ بعد ساعة ميفتحش شغل قديم بالغلط.
+  const OFFER_TTL_MS = 30 * 60 * 1000;
+  const offerKey = (chatId) => `restore_offer:${chatId}`;
+  function saveOffer(chatId, taskId) {
+    try { conversations.setSession(offerKey(chatId), JSON.stringify({ taskId, at: Date.now() })); } catch (_) {}
+  }
+  function readOffer(chatId) {
+    try {
+      const raw = conversations.getSession(offerKey(chatId));
+      if (!raw) return null;
+      const row = JSON.parse(raw);
+      if (!row || !row.taskId) return null;
+      if (Date.now() - Number(row.at || 0) > OFFER_TTL_MS) { clearOffer(chatId); return null; }
+      return row.taskId;
+    } catch (_) { return null; }
+  }
+  function clearOffer(chatId) {
+    try { conversations.setSession(offerKey(chatId), ''); } catch (_) {}
+  }
+
+  // الرياكت على الرسالة اللي هو بعتها. مفيش رقم رسالة = مفيش رياكت، مش كراش.
+  async function sendReaction(chatId, messageId, emoji) {
+    if (!messageId) throw new Error('مفيش رقم الرسالة اللي أرد عليها');
+    if (typeof channels.setReaction !== 'function') throw new Error('القناة مفيهاش رياكت');
+    return channels.setReaction(chatId, messageId, emoji);
+  }
+
+  // وصف الفعل اللي مستني موافقة، بكلام عادي بدل اسم الأداة
+  function actionOf(toolName, argsJson) {
+    let args = {};
+    try { args = JSON.parse(argsJson || '{}'); } catch (_) {}
+    const tool = registry && typeof registry.get === 'function' ? registry.get(toolName) : null;
+    return copy.approvals.actionFor({ name: toolName, args, description: tool && tool.description });
+  }
+
+  async function handleInbound({ chatKey, fromId, text: rawText, isOwner, channel = 'telegram', displayName = null, username = null, messageId = null }) {
     const chatId = String(chatKey);
-    const text = String(rawText || '').trim();
+    // حاجز الأسرار: توكن أو مفتاح أو كلمة سر في الرسالة بيتشال قبل أي حاجة —
+    // قبل التخزين، وقبل ما تتبعت للموديل في أي دور جاي، وقبل ما تبقى مهمة أو
+    // إجابة على سؤال. اللي بيفضل في النص هو نوع الحاجة، مش قيمتها.
+    const scan = secrets.redact(String(rawText || ''));
+    const text = scan.text.trim();
 
     if (!isOwner) {
       db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
@@ -54,16 +134,50 @@ function createHandler({
       return { ignored: true };
     }
 
+    // رسالة فيها سر: بنقوله مرة واحدة في الشات ده إن الحاجة اتشالت، عشان
+    // مايفتكرش إنها اتسجلت. القيمة نفسها مش بتتقال في أي رد.
+    if (scan.changed) {
+      try {
+        db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
+          [null, 'owner', 'secret.redacted', `أنواع: ${scan.kinds.join('، ')} — القيمة مش مسجلة`, now()]);
+      } catch (_) {}
+      // كل مرة بيكتب سر بنقوله — مش مرة واحدة في عمر القاعدة. السكوت عن التانية
+      // كان معناه إنه بيسرب تاني من غير ما يعرف.
+      try { await channels.sendMessage(chatId, copy.chat.secretRemoved(scan.kinds)); } catch (_) {}
+    }
+
     // صاحبك كتب = أي سؤال كان مستني رد منه بقى اتجاوب.
     if (loops) { try { loops.closeQuestions(chatId, 'answered'); } catch (_) {} }
     // رد على تشيك-إن النشر: بيقفل، ولو قال مش شغال بتتحول حلقة فوراً.
     if (deploy) { try { deploy.answered(chatId, text); } catch (_) {} }
     // شغل مستني رد في الشات ده: رسالته بترجع الطابور، والمشغّل بيكمّل من
     // نفس الخطوة اللي وقف عندها (نفس مسار المتابعة الموجود).
+    // رد على سؤال «أعيد الفعل ولا نعتبره خلص؟» — من غير كده مفيش مخرج من الحلقة
+    if (/^(أعيده|عيده|اعيده|أعمله تاني|اعمله تاني|اعمله تانى|خلص|اتعمل|اعتبره خلص|متعملهوش|متعملهاش)$/i.test(text)) {
+      // القرار بيدور على صف النيّة المفتوح في الشات كله، مش على المهمة الحالية
+      // بس: لو المهمة خلصت أو اتقفلت، الكلمة كانت بتقع للتعامل العادي ومفيش
+      // قرار بيتسجل — والحلقة تفضل مفتوحة.
+      let row = null;
+      try {
+        row = db.get(
+          `SELECT tc.id AS id, tc.task_id AS task_id FROM tool_calls tc JOIN tasks t ON t.id = tc.task_id
+           WHERE t.chat_id = ? AND tc.error = 'intent' ORDER BY tc.id DESC LIMIT 1`, [String(chatId)]
+        );
+      } catch (_) {}
+      if (row) {
+        const again = /^(أعيده|عيده|اعيده|أعمله تاني|اعمله تاني|اعمله تانى)$/i.test(text);
+        db.run('UPDATE tool_calls SET error = ? WHERE id = ?', [again ? 'intent_resolved_retry' : 'intent_resolved_done', row.id]);
+        await channels.sendMessage(chatId, again ? 'تمام، هعيده مرة واحدة بس.' : 'تمام، اعتبرته خلص ومش هعيده.');
+        return { handled: 'intent_resolved', retry: again, taskId: row.task_id };
+      }
+    }
+
     // الشغل المستني رد: بس رسالة عادية (مش أمر، ومش سؤال حالة) بتتحسب رد.
     // ولو اتاخدت كرد، الرسالة بتخلص هنا — قبل كده كانت كمان بتعمل مهمة
     // جديدة بنفس النص، فيبقى فيه عمليتين شغالين على نفس الهدف.
-    if (jobs && !text.startsWith('/')) {
+    if (jobs && !text.startsWith('/') && !STOP_WORDS.test(text) && !isMistake(text)
+        && !/^(موافق|موافقة|موافقه|رفض)\s*#?\d{1,9}$/i.test(text)
+        && !(CANCEL_PHRASE.test(text) && text.split(/\s+/).length <= 5)) {
       try {
         const isQuestion = jobs.looksLikeJobQuestion(text);
         if (!isQuestion) {
@@ -80,7 +194,7 @@ function createHandler({
     if (text) conversations.addMessage({ conversationId: conversation.id, chatId, role: 'user', content: text });
 
     if (!text) {
-      await channels.sendMessage(chatId, 'ابعت نص. الصور والملفات مش مدعومة كمدخل لسه.');
+      await channels.sendMessage(chatId, copy.chat.emptyMessage);
       return { handled: 'empty' };
     }
 
@@ -94,28 +208,61 @@ function createHandler({
           conversations.addMessage({ conversationId: conversation.id, chatId, role: 'assistant', content: out });
           await channels.sendMessage(chatId, out);
         } else {
-          await channels.sendMessage(chatId, `أمر مش معروف: ${cmd}\n${commands.HELP}`);
+          await channels.sendMessage(chatId, copy.chat.unknownCommand(cmd));
         }
       } catch (err) {
         logger.error('command failed', cmd, err.message);
-        await channels.sendMessage(chatId, `حصل خطأ في تنفيذ الأمر: ${err.message}`);
+        await channels.sendMessage(chatId, copy.chat.commandFailed);
       }
       return { handled: 'command', command: cmd };
     }
 
     // "وقف" بالكلام العادي وقت مهمة شغالة = وقف فورًا، مش مهمة جديدة.
     // من غير ده، الكلمة كانت بتدخل الطابور وتنفذ بعد ما المهمة تخلص.
-    if (STOP_WORDS.test(text)) {
-      const running = db.all("SELECT id FROM tasks WHERE chat_id = ? AND status = 'running' ORDER BY id", [chatId]);
-      if (running.length) {
-        for (const row of running) {
+    if (STOP_WORDS.test(text) || (CANCEL_PHRASE.test(text) && text.split(/\s+/).length <= 5)) {
+      const running = tasks.current(chatId);
+      let stoppedJob = 0;
+      // الشغل في الخلفية في عملية تانية: بنقفل صف الشغل كمان، مش بس المهمة
+      try {
+        const rows = db.all("SELECT id, task_id FROM jobs WHERE chat_id = ? AND status IN ('queued','running','waiting_on_user','blocked')", [String(chatId)]);
+        for (const j of rows) {
+          db.run("UPDATE jobs SET status = 'cancelled', last_error = ?, ended_at = ?, updated_at = ? WHERE id = ?",
+            ['اتوقف بأمر من صاحبه', new Date().toISOString(), new Date().toISOString(), j.id]);
+          if (j.task_id) { try { control.cancel(Number(j.task_id)); } catch (_) {} }
+          stoppedJob++;
+        }
+      } catch (_) {}
+      // كل المهام الشغالة في الشات بتتوقف، مش آخر واحدة بس — الشات ممكن يكون
+      // فيه أكتر من مهمة دلوقتي.
+      const runningAll = db.all("SELECT id FROM tasks WHERE chat_id = ? AND status = 'running' ORDER BY id", [String(chatId)]);
+      if (runningAll.length) {
+        for (const row of runningAll) {
           control.cancel(row.id);
           tasks.setStatus(row.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' });
           approvals.audit(row.id, 'task.stopped', 'بالكلام: ' + text.slice(0, 40), 'owner');
         }
-        await channels.sendMessage(chatId, `وقفت المهمة #${running[0].id}.` +
-          (running.length > 1 ? `\n(كان فيه ${running.length} شغالين — وقفتهم كلهم.)` : ''));
-        return { handled: 'stopped', taskId: running[0].id };
+        // بنقول وقفنا إيه بالظبط: مهمة واحدة ولا أكتر، وكمان شغل في الخلفية.
+        const names = runningAll.map((r) => `المهمة #${r.id}`);
+        if (stoppedJob) names.push(`${stoppedJob} شغل في الخلفية`);
+        await channels.sendMessage(chatId, `وقفت: ${names.join('، ')}.`);
+        return { handled: 'stopped', taskId: runningAll[0].id, tasks: runningAll.length, jobs: stoppedJob };
+      }
+      if (stoppedJob) {
+        await channels.sendMessage(chatId, copy.chat.stopped);
+        return { handled: 'stopped', jobs: stoppedJob };
+      }
+    }
+
+    // "كمّل" بعد توقف = استكمال الشغل، مش كلام عادي ياخد رد اجتماعي.
+    // والقرار بنيوي مش على الكلمة: لو مفيش مهمة واقفة فعلاً، الرسالة بتكمل
+    // للقرار العادي (الموديل أو الأرضية) اللي بيقول الحقيقة — بدل ما «كمّل»
+    // من غير حاجة تتكمل تدّي انطباع إن فيه شغل رجع.
+    if (CONTINUE_WORD.test(text)) {
+      const parkedTask = tasks.current(chatId);
+      if (parkedTask && RESUMABLE_STATUSES.includes(String(parkedTask.status))) {
+        const out = await commands.handle('/resume', { chatId, db, userId: user.id });
+        if (out) await channels.sendMessage(chatId, out);
+        return { handled: 'resumed' };
       }
     }
 
@@ -141,7 +288,7 @@ function createHandler({
       } catch (_) {}
       try { if (loops) loops.closeQuestions(chatId, 'mistake'); } catch (_) {}
       approvals.audit(null, 'chat.mistake', text.slice(0, 120), 'owner');
-      await channels.sendMessage(chatId, 'تمام، مشيت عليها. مفيش حاجة مستنية منك دلوقتي.');
+      await channels.sendMessage(chatId, copy.chat.mistake);
       return { handled: 'mistake', cancelled };
     }
 
@@ -150,55 +297,173 @@ function createHandler({
     // سؤال مستني: المفتاح فيه رقم المهمة، فسؤالين من مهمتين شغالين في نفس
     // الوقت مالهمش نفس المفتاح. الرد بيروح لأقدم سؤال مستني، ولو فيه أسئلة
     // تانية مفتوحة بيتقاله عليها بالاسم — السكوت عليها معناه سؤال ضاع.
-    const askPrefix = `ask:${chatId}:`;
     const picked = pickPendingAsk(human, chatId, text);
     if (picked) {
-      const pendingAsks = [picked.key].concat(picked.rest);
       const asking = (picked.taskId && tasks.get(picked.taskId)) || tasks.current(chatId);
       const active = asking ? activeReporters.get(asking.id) : null;
-      if (active && active.reporter) await active.reporter.status('وصلني ردك، بكمّل…');
+      if (active && active.reporter) await active.reporter.status(copy.chat.answerAck);
       else await channels.sendChatAction(chatId, 'typing');
-      if (pendingAsks.length > 1) {
-        const rest = pendingAsks.slice(1).map((k) => {
-          const id = Number(String(k).slice(askPrefix.length));
+      if (picked.rest.length) {
+        const rest = picked.rest.map((k) => {
+          const id = Number(String(k).slice(`ask:${chatId}:`.length));
           const t = tasks.get(id);
           return `#${id}${t ? ' — ' + String(t.objective).slice(0, 50) : ''}`;
         });
-        await channels.sendMessage(chatId, `وصل ردك على المهمة #${asking ? asking.id : '?'}. لسه فيه ${pendingAsks.length - 1} سؤال مفتوح تاني: ${rest.join('، ')} — ابعته في رسالة لوحده.`);
+        await channels.sendMessage(chatId, `لسه فيه ${picked.rest.length} سؤال مفتوح تاني: ${rest.join('، ')} — ابعته في رسالة لوحده.`);
       }
       return { handled: 'answer', taskId: asking ? asking.id : null };
     }
 
     // موافقة بالنص (لو الأزرار مش متاحة — زي واتساب). الكلمة ممكن تيجي مع رقم
     // الطلب: "موافق 12". خطر 3 مش بيتنفذ بالكلمة لوحدها.
-    const approvalWord = /^(موافق|موافقه|موافقة|أيوة|ايوه|yes|ok|تمام|انفذ|نفذ|رفض|لأ|لا|no|cancel|الغاء|إلغاء)\s*#?(\d{1,9})?$/i.exec(text);
+    // الموافقة ممكن تيجي جوّه جملة: "تمام يا نولكس، موافق 12". بنقبلها بس لو
+    // فيه طلب مفتوح بالرقم ده فعلاً — والرقم هو اللي بيختار الصف.
+    const inSentence = /(?:^|\s)(موافق|موافقه|موافقة|رفض)\s*#?(\d{1,9})(?=\s|$|[.!،,؟?])/i.exec(text);
+    const approvalWord = inSentence
+      || /^(موافق|موافقه|موافقة|رفض)\s*#?(\d{1,9})?$/i.exec(text);
     if (approvalWord) {
-      const pending = db.get(`SELECT * FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [chatId]);
+      // لو الكلمة جت مع رقم: الصف هو الرقم ده بالظبط. غير كده: آخر طلب مفتوح.
+      const wantedId = approvalWord[2] ? Number(approvalWord[2]) : null;
+      const pending = wantedId
+        ? db.get(`SELECT * FROM approvals WHERE chat_id = ? AND id = ? AND status = 'pending'`, [chatId, wantedId])
+        : db.get(`SELECT * FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [chatId]);
+      if (wantedId && !pending) {
+        const live = db.get(`SELECT id FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [chatId]);
+        await channels.sendMessage(chatId, live
+          ? `مفيش طلب موافقة مفتوح بالرقم ${wantedId}. آخر طلب مستني ردك: ${live.id}.`
+          : `مفيش طلب موافقة مفتوح بالرقم ${wantedId}، ومفيش أي طلب مستني ردك دلوقتي.`);
+        return { handled: 'approval_unknown_id', approvalId: null };
+      }
       if (pending) {
         const decision = NO_WORDS.test(approvalWord[1]) ? 'no' : 'yes';
         const givenId = approvalWord[2] ? Number(approvalWord[2]) : null;
         const word = decision === 'no' ? 'رفض' : 'موافق';
-        if (Number(pending.risk) >= 3 && givenId !== pending.id) {
+        if (givenId !== pending.id) {
           await channels.sendMessage(chatId,
-            `الطلب ده خطر ${pending.risk} (${pending.tool_name}). عشان أتأكد إنك بتوافق عليه هو بالظبط، اكتب:\n${word} ${pending.id}`);
+            copy.chat.approvalNeedsId({ action: actionOf(pending.tool_name, pending.args_json), id: pending.id }));
           return { handled: 'approval_needs_id', approvalId: pending.id };
         }
+        if (pending.expires_at && Date.parse(pending.expires_at) < Date.now()) {
+          db.run("UPDATE approvals SET status = 'expired', decided_at = ? WHERE id = ? AND status = 'pending'", [new Date().toISOString(), pending.id]);
+          await channels.sendMessage(chatId, copy.chat.approvalExpired || 'الطلب ده انتهى وقته ومش هينفذ. لو لسه محتاجه، قولي وأنا هبعته تاني.');
+          return { handled: 'approval_expired', approvalId: pending.id };
+        }
         if (givenId !== null && givenId !== pending.id) {
-          await channels.sendMessage(chatId, `مفيش طلب موافقة مستني بالرقم ${givenId}. آخر طلب مستني ردك: ${pending.id} (${pending.tool_name}).`);
+          await channels.sendMessage(chatId,
+            copy.chat.approvalUnknownId({ given: givenId, action: actionOf(pending.tool_name, pending.args_json), id: pending.id }));
           return { handled: 'approval_unknown_id', approvalId: pending.id };
         }
         // القرار في الجدول كمان، عشان أي عامل شغال في عملية تانية يشوفه
         try { approvals.decide(pending.id, decision, 'owner'); } catch (_) {}
         human.resolve(`approval:${pending.id}`, decision);
-        await channels.sendMessage(chatId, decision === 'yes' ? 'اتنفذ.' : 'اترفض.');
+        await channels.sendMessage(chatId, decision === 'yes' ? copy.chat.approvalAccepted : copy.chat.approvalRefused);
         return { handled: 'approval', approvalId: pending.id, decision };
+      }
+      // قال كلمة موافقة ومفيش طلب مستني: بنقولها له صريح بدل ما نسيبها
+      // تتفسر على إنها رسالة عادية أو تتجاهل.
+      await channels.sendMessage(chatId, copy.chat.noPendingApproval);
+      return { handled: 'approval_none' };
+    }
+
+    // قرار الرد: كلام، رياكت، ولا سكوت — قبل أي مهمة وقبل أي جملة.
+    // الموديل هو اللي بيقرر، والأرضية الحتمية بتمسك لو الموديل وقع أو اتأخر.
+    // القرار بيشوف الشات مش الرسالة لوحدها، ووقته محدود.
+    const currentTask = tasks.current(chatId);
+    const busy = busyState(chatId, currentTask);
+    // الحقيقة اللي بتخلي «استمر» قرار: فيه مهمة موجودة وواقفة (اتوقفت أو
+    // اتقطعت)، ولا مفيش حاجة تتكمل أصلاً.
+    const parked = !!currentTask && RESUMABLE_STATUSES.includes(String(currentTask.status));
+    // المهمة الملغية مش بترجع من tasks.current (ده بيجيب اللي لسه قابلة للشغل)،
+    // فبنبص على آخر مهمة فعلاً في الشات.
+    const latestTask = (() => {
+      try { return db.get('SELECT id, status FROM tasks WHERE chat_id = ? ORDER BY id DESC LIMIT 1', [String(chatId)]) || null; }
+      catch (_) { return null; }
+    })();
+    const cancelledTask = !!latestTask && String(latestTask.status) === 'cancelled';
+    // عرض مفتوح (رجّع الشغل اللي اتلغى؟) — عمره نص ساعة، وبعده بيتنسي.
+    const offer = readOffer(chatId);
+    const decision = await decideReply({
+      text,
+      provider,
+      cost,
+      logger,
+      timeoutMs: (config.replyMode && config.replyMode.timeoutMs) || 8000,
+      state: {
+        waiting: busy === 'approval' ? 'approval' : null,
+        running: busy === 'running' || (chatTasks.get(chatId) ? chatTasks.get(chatId).size > 0 : false),
+        parked,
+        cancelled: cancelledTask,
+        offer,
+        reactions: typeof channels.supportsReactions === 'function' ? channels.supportsReactions(chatId) : false,
+        lastReaction: lastReaction(chatId)
+      }
+    });
+    approvals.audit(null, `reply.${decision.mode}`, `${decision.source} | ${decision.intent} | ${decision.why || ''} | ${decision.ms}ms | ${text.slice(0, 60)}`, 'system');
+
+    if (decision.mode === 'silence') {
+      logger.debug(`سكوت (${decision.source}/${decision.why}): ${text.slice(0, 60)}`);
+      return { handled: 'silent', why: decision.why, source: decision.source };
+    }
+
+    if (decision.mode === 'react') {
+      try {
+        await sendReaction(chatId, messageId, decision.emoji);
+        rememberReaction(chatId, decision.kind, messageId);
+        return { handled: 'reaction', emoji: decision.emoji, why: decision.why, source: decision.source };
+      } catch (err) {
+        // الرياكت وقع: صاحبك بيوصله كلام، مش سكوت.
+        logger.warn('الرياكت فشل — ' + err.message);
+        approvals.audit(null, 'reply.reaction_failed', `${decision.why}: ${String(err.message).slice(0, 140)}`, 'system');
+        await channels.sendMessage(chatId, decision.fallbackText || copy.chat.gotIt);
+        return { handled: 'reaction_failed_text', why: decision.why };
       }
     }
 
-    // الشات مش بيتقفل وهو شغال. سؤال عن الحالة بيتجاوب على طول من حالة الشغل،
-    // وأي رسالة تانية بتاخد رد حقيقي على طول — مش "وصلتني" ومش سطر حالة.
-    // قبل كده كان كل شات ليه طابور واحد: كل رسالة بتستنى المهمة اللي قبلها،
-    // فالرد الوحيد اللي كان بيوصل هو تأكيد استلام. ده اللي اتشال.
+    // «استمر» وفيه مهمة ملغية: بنقول الحقيقة (هو لغاها) ونعرض نرجّعها.
+    // مفيش استكمال تلقائي ومفيش مهمة جديدة — القرار قراره.
+    if (decision.kind === 'continue_cancelled') {
+      saveOffer(chatId, latestTask.id);
+      await channels.sendMessage(chatId, copy.chat.continueCancelled);
+      return { handled: 'continue_cancelled', taskId: latestTask.id };
+    }
+
+    // «أيوه» على عرض الرجوع: بنرجّع الشغل اللي اتلغى، والعرض بيتقفل.
+    if (decision.kind === 'continue_restore') {
+      const id = readOffer(chatId);
+      clearOffer(chatId);
+      let out = null;
+      if (id) {
+        try {
+          // المهمة الملغية لازم ترجع لطابور الشغل الأول (/resume بيبص على
+          // المهام القابلة للاستكمال بس)، وبعدين /resume بيكمّلها.
+          const row = db.get('SELECT id, status FROM tasks WHERE id = ?', [id]);
+          if (row && String(row.status) === 'cancelled') tasks.setStatus(id, 'paused');
+          out = await commands.handle('/resume', { chatId, db, userId: user.id });
+        } catch (err) { logger.error('restore failed', err.message); }
+      }
+      await channels.sendMessage(chatId, out || copy.chat.resumeNone);
+      return { handled: 'continue_restore', taskId: id };
+    }
+
+    // «استمر» وفيه مهمة واقفة فعلاً: بنكمّل من نفس المكان اللي وقفنا فيه،
+    // بنفس مسار /resume — مش بنرد بكلمة ونبني مهمة جديدة.
+    if (decision.kind === 'continue_resume') {
+      let out = null;
+      try { out = await commands.handle('/resume', { chatId, db, userId: user.id }); }
+      catch (err) { logger.error('resume failed', err.message); }
+      await channels.sendMessage(chatId, out || copy.chat.continueNothing);
+      return { handled: 'continue_resume', resumed: !!out };
+    }
+
+    // كلام جاهز من القرار نفسه: فشل القرار، أو «استمر» ومفيش حاجة واقفة.
+    if (decision.say) {
+      await channels.sendMessage(chatId, decision.say);
+      return { handled: 'say', kind: decision.kind, source: decision.source };
+    }
+
+    // الشات مش بيتقفل وهو شغال: سؤال عن الحالة بيتجاوب بحالة حقيقية، وأي رسالة
+    // تانية بتاخد رد حقيقي على طول — مش تأكيد استلام ومش مستنية الشغل يخلص.
+    // قبل كده كان كل شات ليه طابور واحد ورا المهمة الشغالة.
     if (chatTasks.has(chatId) && chatTasks.get(chatId).size) {
       const running = tasks.current(chatId);
       if (looksLikeStatusQuestion(text)) {
@@ -207,32 +472,32 @@ function createHandler({
       }
     }
 
-    // مهمة جديدة: بتشتغل على طول، جنب أي شغل شغال في الشات. مفيش طابور واحد
-    // بيقفل الشات ورا أطول مهمة.
+    // مهمة جديدة: بتشتغل على طول، جنب أي شغل شغال في الشات.
     const casual = isCasual(text);
     runTask({ chatId, text, userId: user.id, conversationId: conversation.id, casual })
       .catch((err) => logger.error('task failed (async)', err.stack || err.message));
     return { handled: 'task' };
   }
 
-  // سطر واحد من حالة المهمة: بتعمل إيه دلوقتي، وفين وصلت، وبقالها قد إيه.
-  // خلصت المهمة: العلم بيتشال، فأول رسالة في المهمة الجديدة ليها تأكيدها
   function statusLine(task) {
-    if (!task) return 'مفيش حاجة شغالة دلوقتي.';
+    if (!task) return copy.chat.statusNothing;
     let p = { steps: 0, toolCalls: 0 };
     try { p = tasks.progress(task.id); } catch (_) {}
     const started = Date.parse(task.created_at);
     const mins = Number.isFinite(started) ? Math.max(0, Math.round((Date.now() - started) / 60000)) : null;
-    const last = task.last_success ? `\nآخر حاجة خلصتها: ${String(task.last_success).slice(0, 140)}` : '';
-    return `شغال دلوقتي على: ${String(task.objective).slice(0, 120)}\n` +
-      `${p.steps} خطوة مسجلة، ${p.toolCalls} أداة اتنفذت${mins === null ? '' : `، بقالي ${mins} دقيقة`}${last}`;
+    return copy.chat.statusLine({
+      objective: task.objective,
+      steps: p.steps,
+      minutes: mins,
+      last: task.last_success || '',
+      waiting: busyState(task.chat_id || '', task) === 'approval'
+    });
   }
 
   async function runTask({ chatId, text, userId, conversationId, casual = false }) {
     await channels.sendChatAction(chatId, 'typing');
     // رسالة حالة واحدة للمهمة دي. كل خطوة بتعدّلها، والرد النهائي بيروح لوحده
-    // في الآخر، فالمخرج النهائي رسالة واحدة. رسالة الحالة بتاعت المهمة نفسها
-    // مش بتاعت الشات، عشان مهمتين شغالين في نفس الوقت ميدوسوش على بعض.
+    // في الآخر، فالمخرج النهائي رسالة واحدة.
     const reporter = progress.begin(chatId);
     // آخر ٢٠ رسالة قبل الحالية، عشان البوت يفتكر اللي قبله
     let history = [];
@@ -247,11 +512,11 @@ function createHandler({
       grantLevel: config.permissions.defaultGrant, maxMinutes: config.limits.maxMinutes
     });
     approvals.audit(task.id, 'task.created', text.slice(0, 300), 'owner');
-    logger.info(`مهمة #${task.id} بدأت: ${text.slice(0, 80)}`);
     activeReporters.set(task.id, { chatId, reporter, objective: text });
     if (!chatTasks.has(chatId)) chatTasks.set(chatId, new Set());
     chatTasks.get(chatId).add(task.id);
     lastTaskStarted.set(chatId, task.id);
+    logger.info(`مهمة #${task.id} بدأت: ${text.slice(0, 80)}`);
 
     try {
       const taskStartedAt = now();
@@ -298,13 +563,13 @@ function createHandler({
       logger.error('task failed', task.id, err.stack || err.message);
       tasks.recordError({ taskId: task.id, toolName: 'agent', method: 'run', error: err.message, errorClass: 'unknown' });
       tasks.setStatus(task.id, 'failed', { last_error: String(err.message).slice(0, 300) });
-      await reporter.finish(`حصل خطأ غير متوقع وأنا بنفذ: ${err.message}\nالمهمة محفوظة، ولو حبيت نكمل اكتب /resume.`);
+      await reporter.finish(copy.chat.taskFailed(err.message));
     } finally {
       activeReporters.delete(task.id);
-      const set = chatTasks.get(chatId);
-      if (set) {
-        set.delete(task.id);
-        if (!set.size) chatTasks.delete(chatId);
+      const live = chatTasks.get(chatId);
+      if (live) {
+        live.delete(task.id);
+        if (!live.size) chatTasks.delete(chatId);
       }
       control.clear(task.id);
     }

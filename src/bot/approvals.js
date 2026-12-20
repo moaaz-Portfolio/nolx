@@ -2,6 +2,7 @@
 // بوابة الموافقة. أي أداة فوق تصريح المهمة مبتنفذش قبل ما صاحبك يضغط موافق.
 // كل قرار بيتكتب في audit_log، والسكوت مش موافقة.
 const { RISK, label, describe, requiresApproval, sanitizeArgs } = require('../security/permissions');
+const copy = require('./copy');
 
 const now = () => new Date().toISOString();
 
@@ -25,38 +26,21 @@ function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
     );
     const approvalId = r.lastInsertRowid;
 
-    const preview = JSON.stringify(sanitizeArgs(args), null, 2).slice(0, 1200);
     // واتساب مفيهوش أزرار جوه الرسالة، فالطلب بيقول له يكتب الكلمة. تليجرام
     // بيفضل بالأزرار زي ما هو.
     const canButtons = typeof tg.supportsButtons === 'function' ? tg.supportsButtons(chatId) : true;
-    const lines = [
-      `⚠️ محتاج موافقتك على: تنفيذ ${tool.name}`,
-      ``,
-      `الأداة: ${tool.name}`,
-      `درجة الخطر: ${risk} — ${label(risk)}`,
-      `${describe(risk)}`,
-      ``,
-      `المهمة #${task.id}: ${String(task.objective).slice(0, 160)}`,
-      ``,
-      `البيانات:`,
-      '```',
-      preview,
-      '```',
-      ``,
-      `عندك ${seconds} ثانية. لو مردتش، الطلب بيقفل ومفيش تنفيذ.`
-    ];
-    lines.push('');
-    // خطر 3 (فلوس، إرسال، حذف): الكلمة لوحدها مش كفاية — لازم رقم الطلب
-    // معاها، عشان "موافق" متتحسبش على طلب تاني مفتوح في نفس الوقت.
-    if (canButtons) {
-      lines.push('دوس على زرار موافق أو رفض.');
-    } else if (risk >= 3) {
-      lines.push(`اكتب: موافق ${approvalId} — أو — رفض ${approvalId}.`);
-      lines.push('الرقم ده بيخص الطلب ده بالظبط، ومينفعش يتنفذ من غير ما تكتبه.');
-    } else {
-      lines.push('اكتب: موافق — أو — رفض. أي كلمة تانية بتتحسب إنك مردتش.');
-    }
-    const text = lines.join('\n');
+    // الطلب بكلام عادي: إيه اللي هيتعمل، وإيه اللي هيتغير، ومن غير اسم أداة
+    // ولا درجة خطر ولا JSON خام. التفاصيل سطور قصيرة تحت الفعل.
+    const action = copy.approvals.actionFor({ name: tool.name, args, description: tool.description });
+    const text = copy.approvals.request({
+      action,
+      details: copy.approvals.detailLines({ args: sanitizeArgs(args), action }),
+      riskWord: copy.approvals.riskWord(risk),
+      minutes: Math.max(1, Math.round(seconds / 60)),
+      canButtons,
+      risk,
+      id: approvalId
+    });
 
     let sent = null;
     try {
@@ -108,6 +92,18 @@ function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
     return { allowed, reason: allowed ? 'approved' : 'denied', approvalId, messageId: sent && sent.message_id };
   }
 
+  // تنضيف عند الإقلاع: صفوف منتهية أو معلقة لمهام مش شغالة بتتقفل
+  function sweep() {
+    const ts = now();
+    const expired = db.run("UPDATE approvals SET status = 'expired', decided_at = ? WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at < ?", [ts, ts]);
+    const orphan = db.run(
+      `UPDATE approvals SET status = 'cancelled', decided_at = ?
+       WHERE status = 'pending' AND task_id IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = approvals.task_id AND t.status = 'running')`, [ts]
+    );
+    return { expired: Number(expired.changes || 0), cancelled: Number(orphan.changes || 0) };
+  }
+
   async function gate({ task, tool, args, chatId, risk: riskOverride }) {
     const grant = Number(task.grant_level);
     const callRisk = Number.isInteger(riskOverride) ? riskOverride : Number(tool.risk || 0);
@@ -121,6 +117,21 @@ function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
   // القرار بيتكتب في الجدول على طول. ده اللي بيخلي العامل اللي في عملية
   // تانية يشوف الموافقة، واللي بيخلي الطلب ميتحسمش مرتين.
   function decide(approvalId, decision, by = 'owner') {
+    // صف منتهي أو تابع لمهمة مش شغالة مش بيتحسم: زر قديم أو "موافق" متأخرة
+    // مكانش المفروض تنفذ حاجة من تشغيل قديم.
+    const row = db.get('SELECT * FROM approvals WHERE id = ?', [Number(approvalId)]);
+    if (!row || row.status !== 'pending') return { ok: false, reason: 'not_pending' };
+    if (row.expires_at && Date.parse(row.expires_at) < Date.now()) {
+      db.run("UPDATE approvals SET status = 'expired', decided_at = ? WHERE id = ?", [now(), Number(approvalId)]);
+      return { ok: false, reason: 'expired' };
+    }
+    if (row.task_id) {
+      const task = db.get('SELECT status FROM tasks WHERE id = ?', [Number(row.task_id)]);
+      if (task && task.status !== 'running') {
+        db.run("UPDATE approvals SET status = 'cancelled', decided_at = ? WHERE id = ?", [now(), Number(approvalId)]);
+        return { ok: false, reason: 'task_not_running' };
+      }
+    }
     const allowed = decision === 'yes' || decision === 'approved';
     const r = db.run(
       `UPDATE approvals SET status = ?, decided_at = ?, decided_by = ?
@@ -141,19 +152,19 @@ function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
     if (!m) return { handled: false };
     const approvalId = Number(m[1]);
     const row = db.get('SELECT * FROM approvals WHERE id = ?', [approvalId]);
-    if (!row) return { handled: true, ok: false, text: 'الطلب مش موجود' };
+    if (!row) return { handled: true, ok: false, text: copy.approvals.callbackMissing };
     if (String(fromUserId) !== String(config.telegram.ownerId)) {
       audit(row.task_id, 'approval.rejected_foreign_user', { approvalId, fromUserId });
-      return { handled: true, ok: false, text: 'مش مسموح' };
+      return { handled: true, ok: false, text: copy.approvals.callbackForeign };
     }
-    if (row.status !== 'pending') return { handled: true, ok: false, text: `الطلب اتقرر خلاص: ${row.status}` };
+    if (row.status !== 'pending') return { handled: true, ok: false, text: copy.approvals.callbackDecided };
     const decision = m[2] === 'yes' ? 'yes' : 'no';
     decide(approvalId, decision, 'owner');
     human.resolve(`approval:${approvalId}`, decision);
-    return { handled: true, ok: true, text: decision === 'yes' ? 'اتنفذ' : 'اترفض', approvalId, decision };
+    return { handled: true, ok: true, text: decision === 'yes' ? copy.approvals.callbackYes : copy.approvals.callbackNo, approvalId, decision };
   }
 
-  return { gate, request, handleCallback, decide, audit };
+  return { gate, request, handleCallback, decide, audit, sweep };
 }
 
 module.exports = { createApprovals };

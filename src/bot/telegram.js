@@ -61,6 +61,15 @@ function createTelegram(config, logger) {
   return {
     call,
     sendMessage,
+    // رياكت على رسالة صاحبك. البوتات بتحط رياكت واحد لكل رسالة، والإيموجي
+    // لازم يكون من الليستة المسموحة في توثيق setMessageReaction.
+    supportsReactions: true,
+    setReaction: (chatId, messageId, emoji) =>
+      call('setMessageReaction', {
+        chat_id: chatId,
+        message_id: messageId,
+        reaction: emoji ? [{ type: 'emoji', emoji }] : []
+      }),
     editMessage: (chatId, messageId, text, extra = {}) =>
       call('editMessageText', { chat_id: chatId, message_id: messageId, text, ...extra }),
     // بتستخدمها رسالة الحالة: بنمسحها بعد ما الرد النهائي يوصل

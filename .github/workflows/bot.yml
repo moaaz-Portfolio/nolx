@@ -2,7 +2,16 @@ name: nolx-bot
 
 on:
   schedule:
-    - cron: '0 */6 * * *'
+    # :07 و:37 مش :00 — GitHub بيقول إن أول الدقيقة أسوأ وقت (زحمة، والتشغيل ممكن يتوه).
+    # التاني بيستنى في طابور الـconcurrency ويبدأ بعد الأول بكام دقيقة.
+    - cron: '7,37 */6 * * *'
+  # كل commit بيشغّل البوت — بس لما المتغير BOT_ENABLED يبقى 1. الافتراضي
+  # (المتغير مش موجود) = مطفّي، عشان commit عادي ميشغّلش البوت من غير طلب.
+  # push على main بس: قبل كده أي push على فرع كان بيفتح رن بوت، والرنات دي
+  # بتزاحم نفس الـconcurrency group وتقفل بعضها، فطلب يدوي كان يقعد مستني
+  # ساعة. الطلب اليدوي شغال من أي فرع زي ما هو.
+  push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -11,6 +20,8 @@ concurrency:
 
 jobs:
   run:
+    # push بيشتغل بس لو BOT_ENABLED=1؛ الجدولة والطلب اليدوي زي ما هما
+    if: github.event_name != 'push' || (github.ref == 'refs/heads/main' && vars.BOT_ENABLED == '1')
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:
@@ -25,7 +36,9 @@ jobs:
       - name: install deps
         run: npm install --omit=dev --no-audit --no-fund
       - name: install browser
-        run: npx --yes patchright install --with-deps chromium || npx --yes playwright install --with-deps chromium
+        # النسخة مثبتة على نفس نسخة playwright في package.json: لو patchright
+        # نزل كروم أحدث، كل أدوات المتصفح بتتكسر في نفس اليوم
+        run: npx --yes patchright@1.66.1 install --with-deps chromium || npx --yes playwright install --with-deps chromium
       - name: restore state
         id: restore
         uses: actions/cache/restore@v4
@@ -37,21 +50,8 @@ jobs:
       # GitHub بيحسب "نسخة" الكاش من قايمة المسارات: تغيير القايمة بيخلي كل
       # الكاشات القديمة مش بتتطابق. الكاشات اللي قبل التشفير اتكتبت بمسارات
       # data/profiles/wa-auth، فبنحاول نرجعها بمحاولة تانية بنفس القايمة دي.
-      # من غير السطر ده، أول تشغيل بعد التشفير بيبدأ من غير جلسة واتساب.
-      - name: restore state (legacy plaintext layout)
-        id: restore_legacy
-        if: steps.restore.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            data
-            profiles
-            wa-auth
-          key: nolx-state-${{ github.run_id }}
-          restore-keys: |
-            nolx-state-
       - name: unpack state
-        if: always() && (steps.restore.outputs.cache-matched-key != '' || steps.restore_legacy.outputs.cache-matched-key != '')
+        if: always()
         env:
           STATE_CACHE_KEY: ${{ secrets.STATE_CACHE_KEY }}
         run: bash scripts/state-cache.sh unpack
@@ -69,8 +69,24 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           OWNER_TELEGRAM_ID: ${{ secrets.OWNER_TELEGRAM_ID }}
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
-          MODEL_NAME: gemini-3.5-flash-lite
-          MODEL_FALLBACKS: gemini-3.1-flash-lite,gemini-3.8-flash
+          # helium: الـAPI أكد إن المفتاح الحالي بيغطيه (HTTP 200 على نفس
+          # الـendpoint)، وhe­lium-lite مش موجود (404). الاحتياطي flash-lite
+          # المُقاس، عشان لو helium رفض الطلب البوت يكمّل بدل ما يقف.
+          # المفتاح free tier (429 اسمه generate_content_free_tier_requests).
+          # helium و3.8-flash = 5/دقيقة و20/يوم، وflash-lite = 15/دقيقة و500/يوم.
+          # قرار الرد بياخد طلب لكل رسالة، فhelium كـprimary بيقف بعد 20 رسالة.
+          # قياس لحظي (رن 50675696867): 3.1-flash-lite 200، 3.8-flash 200،
+          # helium 200، 3.5-flash-lite 429 (حصته اليومية خلصت).
+          # اختيار صاحبه: 3.5-flash-lite الأول (500/يوم). حصته خلصت النهاردة
+          # (429 مقاس)، فالسلسلة بتحط 3.1-flash-lite بعديه على طول — نفس الفئة
+          # ونفس الحصة — لحد ما حصته ترجع بكرة، ومن غير ما نغيّر اختياره.
+          # كل موديل على الطبقة المجانية له حصة يومية لوحده، فالسلسلة بتلف على
+          # كل اللي المفتاح بيوصله. القياس (رن 50675696867، 22:26): 3.8-flash
+          # 200، 3.1-flash-lite 200، helium 200، 3.5-flash-lite 429 (حصته خلصت).
+          # صاحبه عايز يجرّب 3.8 الأول عشان يحكم على الجودة بنفسه، وبعده
+          # flash-lite للحجم.
+          MODEL_NAME: gemini-3.8-flash
+          MODEL_FALLBACKS: gemini-3.1-flash-lite,gemini-helium,gemini-3.5-flash-lite
           REASONING_EFFORT: low
           MODEL_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai
           LOGIN_USERNAME: ${{ secrets.LOGIN_USERNAME }}
@@ -82,8 +98,10 @@ jobs:
           DB_PATH: data/nolx.db
           BROWSER_SESSIONS_DIR: profiles
           LOG_LEVEL: info
+          # ساعة صاحب البوت، مش ساعة السيرفر: الجدولة والمنبهات بتتحسب بيها
+          TZ: Africa/Cairo
           DEPLOY_LOG: deploy-log.txt
-        run: timeout 18000 node bot.js || true
+        run: timeout 21000 node bot.js || true
       - name: stop browser
         if: always()
         run: pkill -f 'chrome|chromium|patchright|headless_shell' || true; sleep 4

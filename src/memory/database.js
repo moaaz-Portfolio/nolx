@@ -415,7 +415,11 @@ function open(file) {
   if (fs.existsSync(file)) {
     try {
       db = openDatabase(file);
-      if (!quickCheck(db)) throw new Error('SQLITE_CORRUPT: quick_check مش راجع ok');
+      if (!quickCheck(db)) {
+        // قاعدة مشغولة لحظة الفحص مش تالفة: بنستنى لحظة ونفحص تاني قبل أي حكم
+        sleepSync(400);
+        if (!quickCheck(db)) throw new Error('SQLITE_CORRUPT: quick_check مش راجع ok');
+      }
     } catch (err) {
       try { if (db) db.close(); } catch (_) {}
       db = null;
@@ -430,6 +434,9 @@ function open(file) {
   initSchemaWithRetry(db);
   // البوت بيقرا ده عشان يقول لصاحبه مرة واحدة إن القاعدة اتغيرت
   db.corruption = corruption;
+  // اللي اتخزن قبل ما حاجز الأسرار يتعمل بيتنضف مرة واحدة هنا: رسالة فيها
+  // توكن كانت بتفضل تتبعت للموديل كل دور. التقرير أرقام بس.
+  try { db.secretScrub = require('../security/secrets').scrubStoredSecrets(db); } catch (_) { db.secretScrub = null; }
   return db;
 }
 

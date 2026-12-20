@@ -24,6 +24,7 @@ const { createCostTracker } = require('../services/cost_tracker');
 const { isWhatsAppKey } = require('../bot/whatsapp');
 const registryLib = require('../tools');
 const stats = require('./stats');
+const copy = require('../bot/copy');
 
 const JOB_ID = Number(process.env.JOB_ID || 0);
 // توكن ملكية الشغل: العملية دي بس هي اللي تقدر تكتب على الصف. لو الصف اتسحب
@@ -41,10 +42,10 @@ function stepPrompt({ job, step, index, total, userReply }) {
     ``,
     `دي الخطوة ${index + 1} من ${total}: ${step}`,
     ``,
-    'نفّذ الخطوة دي بس. متبعتش رسالة لصاحبك في الآخر — الرسالة بتتبعت مرة واحدة لما الشغل كله يخلص.',
+    'نفّذ الخطوة دي بس. متبعتش رسالة في الآخر — الرسالة بتتبعت مرة واحدة لما الشغل كله يخلص.',
     'لو محتاج معلومة منه، استخدم ask_user، ولو مش عارف تكمل قول بصراحة إيه اللي وقفك.'
   ];
-  if (userReply) lines.push('', `صاحبك رد على اللي كان مستني: ${userReply}`);
+  if (userReply) lines.push('', `الرد على اللي كان مستني: ${userReply}`);
   return lines.join('\n');
 }
 
@@ -52,15 +53,15 @@ function stepPrompt({ job, step, index, total, userReply }) {
 // من الناتج — عشان يعرف إيه اللي وصله من غير ما يفتح حاجة.
 function resultMessage(job, text, files = []) {
   const clean = String(text || '').trim();
-  const lines = [`✅ خلصت: ${String(job.goal).slice(0, 160)}`];
-  if (files.length) lines.push(`الملف: ${files.slice(0, 3).join('، ')}`);
+  const lines = [copy.jobs.resultHeader({ goal: job.goal })];
+  if (files.length) lines.push(copy.jobs.resultFile({ names: files }));
   if (clean) {
     const first = clean.split(/\n+/).filter(Boolean).slice(0, 3).join('\n');
     lines.push('', first.slice(0, 600));
   } else if (!files.length) {
-    lines.push('', 'الشغل خلص من غير نص ومن غير ملف — مفيش ناتج ملموس أبعته.');
+    lines.push('', copy.jobs.resultNoOutput);
   } else {
-    lines.push('', 'الناتج في الملف اللي فوق.');
+    lines.push('', copy.jobs.resultFileOnly);
   }
   return lines.join('\n');
 }
@@ -83,7 +84,7 @@ function filesOf(db, taskId) {
 }
 
 function stoppedMessage(job, reason) {
-  return `⚠️ وقفت الشغل: ${String(job.goal).slice(0, 160)}\n${String(reason).slice(0, 500)}\n\nابعت أي رد لو تحب نكمل.`;
+  return copy.jobs.stopped({ goal: job.goal, reason });
 }
 
 async function main() {
@@ -113,6 +114,14 @@ async function main() {
   // ملكية الصف اتسحبت مننا (إلغاء من الشات، أو تشغيل تاني لقط الشغل بعد ما
   // العملية دي اتقطعت): بنخرج فورًا بدل ما نكتب على شغل حد تاني.
   const stillMine = () => jobs.owns(job.id, CLAIM_TOKEN);
+
+  // نبضة كل ٢٠ ثانية: الخطوة الواحدة في المتصفح ممكن تاخد دقايق، والمشغّل
+  // بيعتبر الشغل ميت لو آخر نبضة بقت أقدم من ٥ دقايق، فيفتحله عامل تاني
+  // وينفّذ نفس الخطوة مرتين. النبضة دي هي اللي بتخلي "شغال" تفضل شغال.
+  const heartbeatTimer = setInterval(() => {
+    try { jobs.heartbeat(job.id); } catch (_) {}
+  }, 20000);
+  if (heartbeatTimer.unref) heartbeatTimer.unref();
 
   const steps = jobs.planOf(job);
   if (!steps.length) {
@@ -193,7 +202,9 @@ async function main() {
     db.run('UPDATE jobs SET task_id = ? WHERE id = ?', [task.id, job.id]);
   }
 
-  const startedAt = Date.parse(job.started_at || job.created_at) || Date.now();
+  // ميزانية الوقت لكل تشغيل، مش من أول لحظة اتفتح فيها الشغل: الشغل اللي
+  // اتقطع بيرجع ولسه عنده وقت، بدل ما يلاقي ميزانيته خلصت من ساعات فيقفل نفسه.
+  const startedAt = Date.now();
   const maxMs = Math.max(1, Number(config.jobs.maxMinutes) || 180) * 60000;
   const stepCap = Math.max(1, Number(config.jobs.maxSteps) || 12);
 
@@ -286,7 +297,7 @@ async function main() {
       );
       if (dead) {
         jobs.fail(job.id, 'الموافقة انتهت من غير رد — الشغل اتقفل. ابعت الطلب تاني لو لسه محتاجه.', CLAIM_TOKEN);
-        await notify(`⚠️ شغل #${job.id} اتقفل: الموافقة انتهت من غير رد.\nابعت الطلب تاني لو لسه محتاجه.`);
+        await notify(copy.jobs.approvalDead);
         db.close();
         return;
       }
@@ -295,7 +306,7 @@ async function main() {
         chatId, kind: 'question', summary: `شغل #${job.id} مستني منك: ${why.slice(0, 200)}`,
         ask: why.slice(0, 200), dueInMinutes: 60, taskId: task.id
       });
-      await notify(`⚠️ وقفت في: ${String(job.goal).slice(0, 140)}\n${why.slice(0, 600)}\n\nرد على السؤال ده هنا عشان أكمل، أو /unstick لو عايز تقفل الشغل.`);
+      await notify(copy.jobs.waiting({ goal: job.goal, why }));
     } else {
       jobs.fail(job.id, why, CLAIM_TOKEN);
       await notify(stoppedMessage(job, why));

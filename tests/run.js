@@ -42,10 +42,42 @@ function baseEnv(extra = {}) {
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
+// التيست اللي مش قادر يقوم لأن مفيش متصفح على الجهاز ده بيبان SKIP بسبب واضح —
+// مش PASS كدبة، ومش FAIL يوهم إن الكود بايظ. الحكم على الخطأ نفسه (كود أو نص
+// المتصفح الناقص) مش على اسم التيست، فمفيش تيست بيتخطى إلا لو السبب متصفح.
+// مع BROWSER_TESTS=1 التخطي بيتقفل: غياب المتصفح فشل حقيقي.
+// التيست اللي محتاج متصفح بيقول كده في أوله، مش في قايمة برّه: لو مفيش درايفر
+// بيرمي BROWSER_MISSING والهارنس بيحوله SKIP بسببه. لو فيه درايفر بيكمّل عادي.
+function requireBrowser() {
+  for (const name of ['patchright', 'playwright']) {
+    try { require(name); return name; } catch (_) {}
+  }
+  const e = new Error('مفيش patchright ولا playwright مثبتين');
+  e.code = 'BROWSER_MISSING';
+  throw e;
+}
+
+function isBrowserMissing(err) {
+  const seen = new Set();
+  let e = err;
+  while (e && !seen.has(e)) {
+    seen.add(e);
+    if (e.code === 'BROWSER_MISSING' || e.code === 'NO_BROWSER') return true;
+    if (/المتصفح مش مثبت|مفيش patchright ولا playwright|Executable doesn't exist/.test(String(e.message || ''))) return true;
+    e = e.cause;
+  }
+  return false;
+}
+
 async function test(name, fn, opts = {}) {
   debugBag = [];
-  // للتنقيح: ONLY=١٣١ بيشغل اختبار واحد بس. مش بيأثر على أي تشغيل عادي.
+  // للتنقيح: ONLY=١٣١ بيشغل اختبار واحد بس، وFROM=١٢٠ بيبدأ من اختبار معيّن.
+  // مش بيأثروا على أي تشغيل عادي (من غير المتغيرات دي).
   if (process.env.ONLY && !String(name).includes(process.env.ONLY)) return;
+  if (process.env.FROM && !global.__fromReached) {
+    if (!String(name).includes(process.env.FROM)) return;
+    global.__fromReached = true;
+  }
   if (opts.skip) {
     results.push({ name, status: 'SKIP', note: opts.reason });
     console.log(`SKIP  ${name} — ${opts.reason}`);
@@ -58,6 +90,11 @@ async function test(name, fn, opts = {}) {
     console.log(`PASS  ${name} (${Date.now() - started}ms)`);
   } catch (err) {
     const note = err.message + (debugBag.length ? ' || ' + debugBag.join(' || ') : '');
+    if (process.env.BROWSER_TESTS !== '1' && isBrowserMissing(err)) {
+      results.push({ name, status: 'SKIP', note: 'مفيش متصفح: ' + err.message });
+      console.log(`SKIP  ${name} — مفيش متصفح: ${err.message}`);
+      return;
+    }
     results.push({ name, status: 'FAIL', note });
     console.log(`FAIL  ${name} — ${note}`);
   }
@@ -113,6 +150,63 @@ function openStore(dbFile) {
   return { db, tasks, conversations, facts, recovery };
 }
 
+// معالج حقيقي بقناة وهمية: بيسجل النصوص والرياكتات والتدقيق. مستخدم في
+// اختبارات قرار الرد بدل ما كل اختبار يبني الدنيا من الأول.
+function makeReplyHarness({ reactionsSupported = true, failReaction = false, provider = null, timeoutMs = 3500 } = {}) {
+  const { createHandler } = require('../src/bot/handler');
+  const { createApprovals } = require('../src/bot/approvals');
+  const human = require('../src/bot/human');
+  const logs = [];
+  const quiet = { info() {}, warn: (m) => logs.push(String(m)), error() {}, debug() {} };
+  const store = openStore(path.join(tmpdir('reply-'), 'r.db'));
+  const texts = [];
+  const reactions = [];
+  const channels = {
+    supportsReactions: () => reactionsSupported,
+    setReaction: async (chatId, messageId, emoji) => {
+      if (failReaction) {
+        const err = new Error('telegram setMessageReaction: MESSAGE_TOO_OLD');
+        err.status = 400;
+        throw err;
+      }
+      reactions.push({ chatId, messageId, emoji });
+      return true;
+    },
+    sendMessage: async (chatId, text) => { texts.push({ chatId, text }); return { message_id: texts.length }; },
+    sendChatAction: async () => null,
+    editMessage: async () => null,
+    deleteMessage: async () => null,
+    answerCallback: async () => null,
+    sendPhoto: async () => null,
+    sendDocument: async () => null
+  };
+  const config = {
+    permissions: { defaultGrant: 1, approvalTimeoutSec: 60, askTimeoutSec: 60 },
+    limits: { maxMinutes: 5 },
+    progress: { minEditMs: 0 },
+    notifyProgress: false,
+    replyMode: { timeoutMs },
+    telegram: { ownerId: '111' }
+  };
+  const approvals = createApprovals({ db: store.db, config, tg: channels, human, logger: quiet });
+  const progress = {
+    begin: () => ({ status: async () => {}, finish: async (text) => { if (text) texts.push({ chatId: '111', text }); } })
+  };
+  const agent = { run: async () => ({ text: 'رد كلام من الوكيل' }) };
+  const costRows = [];
+  const cost = { record: (row) => costRows.push(row) };
+  // /resume هو مسار الاستكمال الموجود؛ بنسجّل إنه اتنده بدل ما نعمل مسار تاني.
+  const resumeCalls = [];
+  const commandsStub = { handle: async (cmd) => { resumeCalls.push(cmd); return cmd === '/resume' ? 'تمام، كملت من حيث وقفت.' : null; } };
+  const handler = createHandler({
+    config, logger: quiet, db: store.db, tasks: store.tasks, conversations: store.conversations,
+    facts: store.facts, cost, registry: {}, recovery: store.recovery, approvals, agent,
+    channels, commands: commandsStub, progress, human, provider
+  });
+  const audits = () => store.db.all('SELECT action, detail FROM audit_log ORDER BY id');
+  return { handler, store, texts, reactions, audits, channels, costRows, logs, resumeCalls };
+}
+
 async function main() {
   console.log('=== اختبارات مشروع deepseek-agent ===\n');
 
@@ -125,7 +219,7 @@ async function main() {
     const expected = ['ask_user', 'browser_click', 'browser_close', 'browser_expect', 'browser_extract',
       'browser_fill_form', 'browser_open', 'browser_read', 'browser_screenshot', 'browser_scroll',
       'browser_select', 'browser_snapshot', 'browser_tabs', 'browser_type', 'browser_upload',
-      'browser_wait_for', 'list_files', 'view_image', 'plan', 'read_file', 'read_url', 'recall', 'remember',
+      'browser_wait_for', 'list_files', 'view_image', 'read_document', 'plan', 'read_file', 'read_url', 'recall', 'remember',
       'run_command', 'run_python', 'schedule_task', 'site_login', 'web_search', 'write_file',
       'note_loop', 'close_loop', 'note_resume', 'start_job', 'job_status', 'sysinfo'];
     for (const name of expected) assert.ok(tools.has(name), `ناقصة أداة: ${name}`);
@@ -323,7 +417,7 @@ async function main() {
     }
     // الرد بيتقسم على أكتر من رسالة لو طال، فبنجمعهم قبل الفحص
     const toolsReply = tg1.state.sent.map((m) => String(m.text || '')).join('\n');
-    assert.ok(toolsReply.includes('🧰 الأدوات'), 'قائمة الأدوات مش ظاهرة');
+    assert.ok(toolsReply.includes('الأدوات اللي معايا'), 'قائمة الأدوات مش ظاهرة');
     assert.ok(toolsReply.includes('web_search'), 'قائمة الأدوات ناقصة');
   });
 
@@ -560,13 +654,15 @@ module.exports = {
   await test('١٨. صفحة مش متاحة: رسالة فشل واضحة مع بديل', async () => {
     const config = require('../src/config').load();
     const tool = require('../src/tools/fetch');
-    const out = await tool.handler({ url: 'http://127.0.0.1:1/' }, { config, task: { id: 1 }, cost: { record() {} }, logger: console });
+    // عنوان خارجي مش موجود (مش localhost — العنوان المحلي بيترفض قبل أي محاولة)
+    const out = await tool.handler({ url: 'http://nolx-no-such-host.invalid/' }, { config, task: { id: 1 }, cost: { record() {} }, logger: console });
     assert.ok(/مقدرتش أقرا|فشل|محجوبة/.test(String(out)), String(out).slice(0, 200));
     assert.ok(String(out).includes('browser_open'), 'لازم يقترح المتصفح كبديل');
   });
 
   // ------------------------------------------------------- 18) المتصفح الحقيقي
   await test('١٩. متصفح: فتح، كتابة، ضغط، قراءة، صورة (patchright)', async () => {
+    requireBrowser();
     const site = await fakes.startTestSite();
     process.env.BROWSER_HEADLESS = '1';
     process.env.BROWSER_CHANNEL = '';
@@ -742,7 +838,7 @@ module.exports = {
       facts: [{ key: 'city', value: 'القاهرة' }],
       tools: [{ function: { name: 'browser_fill_form', description: 'تعبئة فورم كامل مرة واحدة' } }]
     });
-    assert.ok(/رد نهائي واحد/.test(prompt), 'الرد النهائي الواحد مش واضح');
+    assert.ok(/رد واحد في آخر المهمة/.test(prompt), 'الرد النهائي الواحد مش واضح');
     assert.ok(/الدليل/.test(prompt) && /دوست الزرار/.test(prompt), 'قاعدة الدليل ناقصة');
     assert.ok(/لو قال وقف/.test(prompt), 'قاعدة الإيقاف ناقصة');
     assert.ok(/من غير مقدمات/.test(prompt), 'قاعدة الاختصار ناقصة');
@@ -1052,6 +1148,7 @@ module.exports = {
 
   // --------------------------- 32) لقطة الصفحة الحقيقية للموديل (مصغّرة)
   await test('٣٢. browser_screenshot بيرجّع صورة مصغّرة للموديل + الملف لصاحبك', async () => {
+    requireBrowser();
     const site = await fakes.startTestSite();
     process.env.BROWSER_HEADLESS = '1';
     process.env.BROWSER_CHANNEL = '';
@@ -1100,6 +1197,7 @@ module.exports = {
 
   // ------------------- 33) الأدوات الجديدة على متصفح حقيقي (استنى/تحقق/استخرج/اختار/ارفع/سكرول/تابات)
   await test('٣٣. أدوات المتصفح الجديدة: wait_for, expect, extract, select, upload, scroll, tabs', async () => {
+    requireBrowser();
     const site = await fakes.startTestSite();
     process.env.BROWSER_HEADLESS = '1';
     process.env.BROWSER_CHANNEL = '';
@@ -1229,7 +1327,7 @@ module.exports = {
 
     // الخطة بتظهر في البرومبت
     const prompt = buildSystemPrompt({ config: {}, facts: [], tools: [], plan: readPlan(store.db, task.id) });
-    assert.ok(prompt.includes('خطة المهمة اللي انت ماشي عليها'), 'الخطة مش في البرومبت');
+    assert.ok(prompt.includes('الخطة اللي انت ماشي عليها'), 'الخطة مش في البرومبت');
     assert.ok(prompt.includes('افتح الموقع'), 'خطوات الخطة مش في البرومبت');
     store.db.close();
   });
@@ -1818,7 +1916,7 @@ module.exports = {
     assert.ok(first, 'مفيش رسالة اتبعتت');
     assert.strictEqual(second, null);
     assert.strictEqual(sent.length, 1, `رسالة واحدة بس، اتبعت ${sent.length}`);
-    assert.ok(sent[0].text.includes('كنا واقفين عند'), sent[0].text);
+    assert.ok(sent[0].text.includes('آخر حاجة كنا فيها'), sent[0].text);
     assert.ok(sent[0].text.includes('ملف القرض'), sent[0].text);
     store.db.run("UPDATE sessions SET v = '2020-01-01T00:00:00.000Z' WHERE k = 'nudge:last_at'");
     const again = await nudger.tick();
@@ -2005,9 +2103,9 @@ module.exports = {
     const store = openStore(path.join(tmpdir('ask-other-'), 'a.db'));
     const { tool, ctx, asked } = askCtx(store, [{ ok: true, value: 'هو المحاضرة ١٤ فين؟' }, { ok: true, value: '123456' }]);
     const first = await tool.handler({ question: 'ابعتلي باسورد الموقع' }, ctx);
-    assert.ok(String(first).includes('رد صاحبك'), 'رد صاحبك لازم يوصل للموديل: ' + first);
+    assert.ok(String(first).includes('ردّه'), 'رد صاحبه لازم يوصل للموديل: ' + first);
     const second = await tool.handler({ question: 'والباسورد؟' }, ctx);
-    assert.ok(String(second).includes('رد صاحبك'), second);
+    assert.ok(String(second).includes('ردّه'), second);
     assert.strictEqual(asked.length, 2);
     store.db.close();
   });
@@ -2283,7 +2381,9 @@ module.exports = {
     }
   });
 
-  await test('٧٤. شغل محتاج حاجة من صاحبك: waiting_on_user، ورسالة واحدة، وبيرجع من ردّه', async () => {
+  // (المسار الأصلي «رد صاحبك بيرجّع الشغل ويكمّله» اتنقل لتيست منفصل رقم ١٢١،
+  // والده بقى بيثبت الحاجة اللي بقى بيعملها فعلاً: موافقة انتهت = الشغل يتقفل)
+  await test('٧٤. موافقة انتهت من غير رد: الشغل بيتقفل برسالة واضحة مش يفضل واقف', async () => {
     const tg = await fakes.startFakeTelegram();
     const { router, seen } = jobRouter({ risky: true });
     const model = await fakes.startFakeModel([router]);
@@ -2294,7 +2394,7 @@ module.exports = {
     try {
       tg.pushMessage('اعمل تقرير عن السوق');
       // موافقة انتهت من غير رد = الشغل بيتقفل، مش يفضل واقف للأبد
-      const stopped = await tg.waitForSend((m) => String(m.text || '').includes('اتقفل'), 45000);
+      const stopped = await tg.waitForSend((m) => String(m.text || '').includes('قفلت الشغل'), 45000);
       assert.ok(String(stopped.text).includes('الموافقة انتهت'), stopped.text);
       const store = openStore(dbFile);
       const job = store.db.get('SELECT * FROM jobs');
@@ -2534,6 +2634,7 @@ module.exports = {
 
   // ------------------------------------------- الكتابة في المواقع الحقيقية
   await test('٨١. خانة بترفض القيمة المباشرة: الكتابة بأحداث كيبورد بتنجح وبتتحقق', async () => {
+    requireBrowser();
     const site = await fakes.startStrictFormSite();
     process.env.BROWSER_HEADLESS = '1';
     process.env.BROWSER_CHANNEL = '';
@@ -2571,6 +2672,7 @@ module.exports = {
   });
 
   await test('٨٢. خانة بترفض كل حاجة: رسالة طلب واضحة بدل الفشل الساكت', async () => {
+    requireBrowser();
     const site = await fakes.startStrictFormSite();
     process.env.BROWSER_HEADLESS = '1';
     process.env.BROWSER_CHANNEL = '';
@@ -2597,6 +2699,7 @@ module.exports = {
   });
 
   await test('٨٣. كود التحقق: رقم في كل خانة، والتحقق على الخانات كلها', async () => {
+    requireBrowser();
     const site = await fakes.startStrictFormSite();
     process.env.BROWSER_HEADLESS = '1';
     process.env.BROWSER_CHANNEL = '';
@@ -2666,31 +2769,20 @@ module.exports = {
     assert.ok(!fs.existsSync(path.join(back, 'state.enc')), 'الملف المشفر لازم يتشال بعد الفك');
   });
 
-  await test('٨٥. الوركفلو: مسارات الكاش متطابقة، وفيه رجوع للكاش القديم', async () => {
+  await test('٨٥. الوركفلو: مسارات الكاش متطابقة، ومفيش رجوع للكاش القديم غير المشفر', async () => {
     const wf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'bot.yml'), 'utf8');
     const script = fs.readFileSync(path.join(ROOT, 'scripts', 'state-cache.sh'), 'utf8');
 
-    // المسارات اللي بتتحزم
     const packList = /STATE_PATHS=\(([^)]*)\)/.exec(script);
     assert.ok(packList, 'مفيش قايمة مسارات في السكربت');
-    const packPaths = packList[1].trim().split(/\s+/);
-    assert.deepStrictEqual(packPaths, ['data', 'profiles', 'wa-auth'], 'قايمة المسارات اتغيرت: ' + packPaths.join(','));
+    assert.deepStrictEqual(packList[1].trim().split(/\s+/), ['data', 'profiles', 'wa-auth'], 'قايمة المسارات اتغيرت');
 
-    // الكاش المشفر بيعتمد على state.enc
     assert.ok(/name: restore state\b[\s\S]{0,200}?path: state\.enc/.test(wf), 'الكاش المشفر لازم يكون على state.enc');
     assert.ok(/run: bash scripts\/state-cache\.sh pack/.test(wf), 'الحزم لازم يمشي على السكربت');
     assert.ok(/run: bash scripts\/state-cache\.sh unpack/.test(wf), 'الفك لازم يمشي على السكربت');
 
-    // ومحاولة رجوع بالمسارات القديمة بنفس الترتيب (نفس نسخة الكاش)
-    const legacy = /restore state \(legacy plaintext layout\)([\s\S]*?)\n      - name:/.exec(wf);
-    assert.ok(legacy, 'مفيش خطوة رجوع للكاش القديم');
-    const legacyPaths = /path: \|\n((?:\s+\S+\n)+)/.exec(legacy[1]);
-    assert.ok(legacyPaths, 'مفيش قايمة مسارات في خطوة الرجوع');
-    const list = legacyPaths[1].trim().split(/\n/).map((l) => l.trim());
-    assert.deepStrictEqual(list, packPaths, 'مسارات الرجوع لازم تكون نفس مسارات الحزمة بنفس الترتيب: ' + list.join(','));
-    // بترجع بس لما الكاش المشفر ملقاش حاجة
-    assert.ok(/steps\.restore\.outputs\.cache-matched-key == ''/.test(legacy[1]), 'الرجوع لازم يكون شرطي');
-    assert.ok(/steps\.restore\.outputs\.cache-matched-key != '' \|\| steps\.restore_legacy\.outputs\.cache-matched-key != ''/.test(wf), 'الفك لازم يشتغل مع أي كاش اتطابق');
+    // قرار: الكاش القديم غير المشفر اتشال، والكاشات القديمة اتمسحت من الإعدادات.
+    assert.ok(!/legacy plaintext layout/.test(wf), 'خطوة الرجوع للكاش القديم لسه موجودة');
   });
 
   await test('٨٦. كود ربط بس: مفيش صورة QR غير لما WA_QR_FALLBACK=1', async () => {
@@ -2939,11 +3031,11 @@ module.exports = {
       await fakes.waitUntil(() => model.state.served >= 1, 20000);
       const t0 = Date.now();
       tg.pushMessage('وصلت لفين؟');
-      const answer = await tg.waitForSend((m) => String(m.text || '').includes('شغال دلوقتي على'), 10000);
+      const answer = await tg.waitForSend((m) => String(m.text || '').includes('شغال على'), 10000);
       const took = Date.now() - t0;
       assert.ok(took < 8000, `الرد اتأخر ${took}ms — لازم يجاوب على طول`);
       assert.ok(String(answer.text).includes('أسعار الشحن'), 'لازم يقول شغال على إيه: ' + answer.text);
-      assert.ok(/أداة|خطوة/.test(String(answer.text)), 'لازم يقول وصل فين: ' + answer.text);
+      assert.ok(/خطوة/.test(String(answer.text)), 'لازم يقول وصل فين: ' + answer.text);
       assert.strictEqual(model.state.served, 1, 'الرد مجاش من الموديل — من حالة المهمة على طول');
     } finally {
       debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 100))).slice(0, 900));
@@ -3138,7 +3230,7 @@ module.exports = {
     assert.ok(botSec < jobSec, `مهلة البوت ${botSec} لازم تكون أقل من مهلة الـjob ${jobSec}`);
     // لازم يفضل وقت كافي لـstop browser + encrypt + save + verify
     assert.ok(jobSec - botSec >= 300, `الفارق ${jobSec - botSec} ثانية مش كفاية لخطوات الحفظ`);
-    assert.strictEqual(botSec, 18000, 'المهلة لازم تكون 18000 زي ما اتحدد');
+    assert.strictEqual(botSec, 21000, 'المهلة 21000 عشان ساعة الموت في آخر كل تشغيل تبقى أصغر');
   });
 
   await test('١٠١. صورة QR: بتتمسح بعد الإرسال، ومبتطلعش غير لما الربط يفشل فعلاً', async () => {
@@ -3368,11 +3460,11 @@ module.exports = {
 
     const p = approvals.gate({ task, tool: { name: 'pay_invoice', risk: 3 }, args: { amount: 500 }, chatId: '111' });
     await fakes.waitUntil(() => sent.length === 1);
-    const tail = sent[0].text.split('اكتب:')[1] || '';
+    const tail = sent[0].text.split('اكتب:')[1] || sent[0].text;
     const id = Number((/(\d+)/.exec(tail) || [])[1]);
     assert.ok(id > 0, 'الطلب لازم يقول له يكتب رقم الطلب: ' + sent[0].text);
     assert.ok(sent[0].text.includes('موافق ' + id), 'صيغة الموافقة لازم تبقى موافق + الرقم');
-    assert.ok(sent[0].text.includes('pay_invoice'), 'اسم الأداة لازم يبان');
+    assert.ok(!sent[0].text.includes('pay_invoice'), 'الكارت بيتكلم بكلام عادي، مش باسم الأداة: ' + sent[0].text);
     assert.ok(sent[0].text.includes('محتاج موافقتك'), 'لازم يقول له محتاج موافقتك: ' + sent[0].text.slice(0, 120));
     assert.ok(!sent[0].text.includes('صاحبك'), 'الطلب مبيتكلمش عنه بصيغة الغائب: ' + sent[0].text.slice(0, 120));
     assert.ok(sent[0].text.includes('500'), 'المبلغ لازم يبان');
@@ -3402,14 +3494,14 @@ module.exports = {
       tg.pushMessage('كمل ولا لأ؟');
       await tg.waitForSend((m) => String(m.text || '').includes('رد واحد'), 12000);
       tg.pushMessage('وصلت لفين؟');
-      await tg.waitForSend((m) => String(m.text || '').includes('شغال دلوقتي على'), 12000);
+      await tg.waitForSend((m) => String(m.text || '').includes('شغال على'), 12000);
       tg.pushMessage('أي هيا؟');
       await tg.waitForSend((m) => String(m.text || '').includes('رد اتنين'), 12000);
 
       const replies = tg.state.sent.slice(before).map((m) => String(m.text || ''));
       assert.ok(!replies.some((t) => t.includes('هبدأ فيها أول ما أخلص')), 'رد استلام بدل إجابة: ' + JSON.stringify(replies));
       assert.ok(replies.some((t) => t.includes('رد واحد')) && replies.some((t) => t.includes('رد اتنين')), 'كل رسالة ليها ردها: ' + JSON.stringify(replies));
-      const statuses = replies.filter((t) => t.includes('شغال دلوقتي على'));
+      const statuses = replies.filter((t) => t.includes('شغال على'));
       assert.ok(statuses.length >= 1, 'سؤال الحالة لازم يتجاوب بحالة حقيقية: ' + JSON.stringify(replies));
       assert.strictEqual(new Set(replies).size, replies.length, 'مفيش جملة متطابقة مرتين: ' + JSON.stringify(replies));
 
@@ -3419,7 +3511,7 @@ module.exports = {
       tg.pushMessage('/resume');
       await sleep(1500);
       const resumed = tg.state.sent.slice(-1)[0];
-      assert.ok(!String(resumed.text).includes('هبدأ فيها أول ما أخلص'), '/resume اتحط في الطابور: ' + String(resumed.text));
+      assert.ok(!String(resumed.text).includes('وصلني «'), '/resume اتحط في الطابور: ' + String(resumed.text));
       const tasksAfter = store.db.get("SELECT count(*) AS n FROM tasks").n;
       assert.strictEqual(Number(tasksAfter), Number(tasksBefore), '/resume عمل مهمة جديدة');
       store.db.close();
@@ -3594,55 +3686,66 @@ module.exports = {
     ]);
     assert.ok(pdfToText(flatePdf).includes('42 identical layers'), 'المضغوط بـFlateDecode لازم يتفك');
 
-    const site = await startFakePdfSite({ pdf: flatePdf });
+    // الشبكة بتتستبدل برد وهمي: بوابة العناوين الداخلية بترفض 127.0.0.1
+    // (وده صح)، والاختبار هنا عن مسار PDF مش عن الشبكة.
+    const realFetch = global.fetch;
+    global.fetch = async () => new Response(flatePdf, { status: 200, headers: { 'content-type': 'application/pdf' } });
     try {
       const fetchTool = require('../src/tools/fetch');
       const config = require('../src/config').load();
       const ctx = { config, logger: { info() {}, warn() {}, error() {}, debug() {} }, task: { id: 1 }, cost: { record() {} }, files: {} };
-      const out = String(await fetchTool.handler({ url: site.url }, ctx));
+      const out = String(await fetchTool.handler({ url: 'https://example.com/doc.pdf' }, ctx));
       assert.ok(out.includes('42 identical layers'), `النص مش مستخرج: ${out.slice(0, 300)}`);
       assert.ok(!out.includes('%PDF-'), 'بايتات الـPDF ممنوع توصل للموديل');
       assert.ok(out.includes('PDF'), 'لازم يقول إن ده ملف PDF');
     } finally {
-      await site.close();
+      global.fetch = realFetch;
     }
   });
 
   await test('١١٨. PDF من غير نص (صور ممسوحة): رسالة صريحة بدل بايتات', async () => {
     const imageOnly = Buffer.from('%PDF-1.4\n1 0 obj << /Subtype /Image /Width 10 /Height 10 /Filter /DCTDecode >>\nstream\n\xFF\xD8\xFF\xE0binary\nendstream\nendobj\n%%EOF');
-    const site = await require('./fakes').startFakePdfSite({ pdf: imageOnly });
+    const realFetch = global.fetch;
+    global.fetch = async () => new Response(imageOnly, { status: 200, headers: { 'content-type': 'application/pdf' } });
     try {
       const fetchTool = require('../src/tools/fetch');
       const config = require('../src/config').load();
       const ctx = { config, logger: { info() {}, warn() {}, error() {}, debug() {} }, task: { id: 1 }, cost: { record() {} }, files: {} };
-      const out = String(await fetchTool.handler({ url: site.url }, ctx));
+      const out = String(await fetchTool.handler({ url: 'https://example.com/scan.pdf' }, ctx));
       assert.ok(!out.includes('%PDF-'), 'بايتات الملف ممنوع توصل للموديل');
       assert.ok(/مفيش نص|صور ممسوحة/.test(out), `لازم يقول إن مفيش نص: ${out.slice(0, 300)}`);
     } finally {
-      await site.close();
+      global.fetch = realFetch;
     }
   });
 
   await test('١١٩. الأداة رجعت «مفيش مصادر»: الرد بعدها مينفعش يبقى معلومة من دماغه', async () => {
     // الأداة بترجع نفس السطر اللي البحث بيرجعه لما مفيش نتايج. الرد اللي بعدها
     // بيدّعي معلومة — الحاجز لازم يوقفه، لأن "البحث فاضي" مش إذن يخترع.
-    const http = require('http');
-    const server = http.createServer((req, res) => {
-      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('مفيش مصادر: البحث رجع فاضي من كل الطرق اللي جربتها، فمفيش نتايج أقدر أبني عليها رد.');
-    });
-    await new Promise((r) => server.listen(0, '127.0.0.1', r));
-    const url = `http://127.0.0.1:${server.address().port}/search`;
+    // أداة اختبار محلية بترجع نفس سطر «مفيش مصادر» اللي البحث بيرجعه.
+    const dir = tmpdir('research-empty-');
+    const toolsDir = path.join(dir, 'tools');
+    fs.mkdirSync(toolsDir, { recursive: true });
+    fs.writeFileSync(path.join(toolsDir, 'empty.js'), `
+'use strict';
+module.exports = {
+  name: 'empty_search',
+  description: 'أداة اختبار: بحث رجع فاضي.',
+  risk: 0,
+  parameters: { type: 'object', properties: {}, required: [] },
+  async handler() { return 'مفيش مصادر: البحث رجع فاضي من كل الطرق اللي جربتها، فمفيش نتايج أقدر أبني عليها رد.'; }
+};
+`);
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب معهد Gartner.';
     const model = await fakes.startFakeModel([({ messages }) => {
       const used = messages.some((m) => m.role === 'tool');
-      if (!used) return fakes.toolCall('s1', 'read_url', { url });
+      if (!used) return fakes.toolCall('s1', 'empty_search', {});
       return { role: 'assistant', content: invented };
     }]);
-    const dbFile = path.join(tmpdir('research-empty-'), 'r.db');
+    const dbFile = path.join(dir, 'r.db');
     const bot = spawnBot(baseEnv({
-      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, TOOLS_DIR: toolsDir, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
     }), tg);
     await bot.ready;
     try {
@@ -3658,33 +3761,40 @@ module.exports = {
       await bot.stop();
       await tg.close();
       await model.close();
-      server.close();
     }
   });
 
   await test('١٢٠. نتيجة أداة طويلة: الموديل يعرف حجمها الكامل وإزاي يشوف الباقي', async () => {
     // السقف اللي الأداة بتوعد بيه لازم يبقى هو نفسه اللي الموديل بيشوفه،
     // والقص لازم يقول الحجم الكامل — مش يسيب الموديل فاكر إن ده كل المحتوى.
-    const http = require('http');
+    // أداة اختبار محلية بترجع نص طويل: بوابة العناوين الداخلية بترفض سيرفر
+    // محلي (وده صح)، والاختبار هنا عن قص نتيجة الأداة مش عن الشبكة.
+    const dir = tmpdir('long-');
+    const toolsDir = path.join(dir, 'tools');
+    fs.mkdirSync(toolsDir, { recursive: true });
     const long = 'سطر طويل في صفحة اختبار. '.repeat(600); // ~15000 حرف
-    const server = http.createServer((req, res) => {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(`<!doctype html><html><body><h1>صفحة طويلة</h1><p>${long}</p></body></html>`);
-    });
-    await new Promise((r) => server.listen(0, '127.0.0.1', r));
-    const url = `http://127.0.0.1:${server.address().port}/long`;
+    fs.writeFileSync(path.join(toolsDir, 'long.js'), `
+'use strict';
+module.exports = {
+  name: 'long_page',
+  description: 'أداة اختبار: بترجع نص طويل.',
+  risk: 0,
+  parameters: { type: 'object', properties: {}, required: [] },
+  async handler() { return ${JSON.stringify(long)}; }
+};
+`);
     const tg = await fakes.startFakeTelegram();
     const model = await fakes.startFakeModel([({ messages }) => {
-      if (!messages.some((m) => m.role === 'tool')) return fakes.toolCall('l1', 'read_url', { url, max_chars: 20000 });
+      if (!messages.some((m) => m.role === 'tool')) return fakes.toolCall('l1', 'long_page', {});
       return { role: 'assistant', content: 'الصفحة طويلة.' };
     }]);
-    const dbFile = path.join(tmpdir('long-'), 'a.db');
+    const dbFile = path.join(dir, 'a.db');
     const bot = spawnBot(baseEnv({
-      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, TOOLS_DIR: toolsDir, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
     }), tg);
     await bot.ready;
     try {
-      tg.pushMessage('افتح الصفحة دي ولخصلي أهم حاجة فيها: ' + url);
+      tg.pushMessage('افتح الصفحة دي ولخصلي أهم حاجة فيها');
       await tg.waitForSend((m) => String(m.text || '').includes('طويلة'), 30000);
       const config = require('../src/config').load();
       const cap = config.limits.toolResultChars;
@@ -3702,7 +3812,6 @@ module.exports = {
       await bot.stop();
       await tg.close();
       await model.close();
-      server.close();
     }
   });
 
@@ -4082,6 +4191,917 @@ module.exports = {
     assert.strictEqual(pickPendingAsk(human, '111', 'رسالة'), null, 'شات تاني مش بياخد سؤال شات غيره');
     human.resolve('ask:222:3', 'متجاهل');
     await other;
+  });
+
+  await test('١١٧. read_url بيقفل العناوين الداخلية والقايمة المسموحة، زي browser_open', async () => {
+    const hosts = require('../src/security/hosts');
+    assert.strictEqual(hosts.isPrivateHost('localhost'), true);
+    assert.strictEqual(hosts.isPrivateHost('127.0.0.1'), true);
+    assert.strictEqual(hosts.isPrivateHost('169.254.169.254'), true, 'metadata بتاعة السحابة');
+    assert.strictEqual(hosts.isPrivateHost('10.1.2.3'), true);
+    assert.strictEqual(hosts.isPrivateHost('192.168.1.1'), true);
+    assert.strictEqual(hosts.isPrivateHost('172.20.0.5'), true);
+    assert.strictEqual(hosts.isPrivateHost('[::1]'), true);
+    assert.strictEqual(hosts.isPrivateHost('example.com'), false);
+
+    const tools = require('../src/tools/fetch');
+    const readUrl = Array.isArray(tools) ? tools[0] : tools;
+    const ctx = { config: { security: { allowedHosts: [] }, search: {}, model: {} }, task: { id: 1 }, cost: null };
+    const local = await readUrl.handler({ url: 'http://127.0.0.1:8080/admin' }, ctx);
+    assert.ok(/داخلي|محلي/.test(String(local)), 'العنوان المحلي لازم يترفض: ' + String(local).slice(0, 120));
+    const meta = await readUrl.handler({ url: 'http://169.254.169.254/latest/meta-data/' }, ctx);
+    assert.ok(/داخلي|محلي/.test(String(meta)), 'metadata لازم تترفض: ' + String(meta).slice(0, 120));
+
+    const ctxList = { config: { security: { allowedHosts: ['example.com'] }, search: {}, model: {} }, task: { id: 1 }, cost: null };
+    const other = await readUrl.handler({ url: 'https://not-example.org/x' }, ctxList);
+    assert.ok(/مش في القايمة المسموحة/.test(String(other)), 'بره القايمة لازم يترفض: ' + String(other).slice(0, 120));
+  });
+
+  const pdfjsMissing = (() => { try { require.resolve('pdfjs-dist'); return false; } catch (_) { return true; } })();
+  await test('١١٨. قراءة مستندات: PDF وWord ونص، واللي مش مدعوم بيقول كده', async () => {
+    const tool = require('../src/tools/documents')[0];
+    const dir = tmpdir('docs-');
+    const ctx = { config: { storage: { output: dir } } };
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'مرحبا، ده نص عادي');
+    const txt = await tool.handler({ filename: 'a.txt' }, ctx);
+    assert.ok(String(txt).includes('مرحبا'), String(txt).slice(0, 100));
+
+    const content = 'BT /F1 18 Tf 30 150 Td (Invoice 1250 EGP total) Tj ET';
+    const objs = [
+      '<</Type/Catalog/Pages 2 0 R>>',
+      '<</Type/Pages/Kids[3 0 R]/Count 1>>',
+      '<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 300]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>',
+      '<</Length ' + Buffer.byteLength(content) + '>>stream\n' + content + '\nendstream',
+      '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>'
+    ];
+    let pdf = '%PDF-1.4\n';
+    const offs = [];
+    objs.forEach((o, i) => { offs.push(pdf.length); pdf += (i + 1) + ' 0 obj\n' + o + '\nendobj\n'; });
+    const xref = pdf.length;
+    pdf += 'xref\n0 ' + (objs.length + 1) + '\n0000000000 65535 f \n' + offs.map((o) => String(o).padStart(10, '0') + ' 00000 n \n').join('');
+    pdf += 'trailer\n<</Size ' + (objs.length + 1) + '/Root 1 0 R>>\nstartxref\n' + xref + '\n%%EOF\n';
+    fs.writeFileSync(path.join(dir, 'b.pdf'), pdf);
+    const pdfOut = await tool.handler({ filename: 'b.pdf' }, ctx);
+    assert.ok(/Invoice 1250 EGP/.test(String(pdfOut)), 'نص الـPDF لازم يطلع: ' + String(pdfOut).slice(0, 160));
+
+    assert.ok(/مش موجود/.test(String(await tool.handler({ filename: 'nope.pdf' }, ctx))));
+    fs.writeFileSync(path.join(dir, 'x.zip'), 'PK');
+    assert.ok(/مش عارف أقرا/.test(String(await tool.handler({ filename: 'x.zip' }, ctx))));
+    assert.ok(/خارج المجلد/.test(String(await tool.handler({ filename: '../etc/passwd' }, ctx))));
+  }, pdfjsMissing ? { skip: true, reason: 'pdfjs-dist مش مثبت في البيئة دي، فمسار PDF في أداة المستندات مش قابل للاختبار هنا' } : {});
+
+  await test('١١٩. الكلام العادي مبيبلعش فلوس ولا لينكات ولا أسئلة', async () => {
+    const g = require('../src/ai/guards');
+    assert.strictEqual(g.isCasual('شوف الفلوس اللي في حسابي'), false, 'سؤال فلوس مش كلام عادي');
+    assert.strictEqual(g.isCasual('https://example.com/x'), false, 'لينك لوحده مش كلام عادي');
+    assert.strictEqual(g.isCasual('شوف اللينك ده'), false);
+    assert.strictEqual(g.isCasual('بكام؟'), false);
+    assert.strictEqual(g.isCasual('zxcvbn'), true);
+    assert.strictEqual(g.isCasual('تمام'), true);
+  });
+
+  await test('١٢٠. البرومبت بيقول للموديل ساعة القاهرة الحقيقية، مش UTC', async () => {
+    const { buildSystemPrompt } = require('../src/ai/prompts');
+    const prompt = buildSystemPrompt({ config: {}, facts: [], tools: [] });
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).format(new Date()).split('/');
+    const dd = parts[0];
+    const mm = parts[1];
+    const yyyy = parts[2];
+    assert.ok(prompt.includes(yyyy + '-' + mm + '-' + dd) || prompt.includes(dd + '/' + mm + '/' + yyyy),
+      'تاريخ القاهرة مش في البرومبت: ' + (prompt.match(/وقت دلوقتي:[^\n]*/) || [''])[0]);
+    const cairoHour = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', hour12: false }).format(new Date());
+    const utcHour = String(new Date().getUTCHours()).padStart(2, '0');
+    if (cairoHour !== utcHour) {
+      assert.ok(!prompt.includes(new Date().toISOString().slice(0, 13) + ':'),
+        'البرومبت لسه بيقول UTC: ' + (prompt.match(/وقت دلوقتي:[^\n]*/) || [''])[0]);
+    }
+    assert.ok(/توقيت القاهرة/.test(prompt), 'لازم يقول إن ده توقيت القاهرة');
+  });
+
+  await test('١٢١. شغل بيرجع من رد صاحبك ويكمّل لآخره برسالة نتيجة واحدة', async () => {
+    const store = openStore(path.join(tmpdir('resume-'), 'r.db'));
+    const { createJobs } = require('../src/memory/jobs');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const jobs = createJobs({ db: store.db, config: {}, logger: quiet });
+    const chatId = '111';
+    const ts = new Date().toISOString();
+    store.db.run("INSERT INTO jobs (chat_id, channel, goal, plan_json, status, step_index, last_heartbeat, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+      [chatId, 'telegram', 'تقرير عن السوق', '[]', 'waiting_on_user', 1, ts, ts, ts]);
+    const jobId = store.db.get('SELECT id FROM jobs ORDER BY id DESC LIMIT 1').id;
+
+    assert.strictEqual(jobs.onOwnerMessage(chatId, 'كمّل'), 1, 'الرد لازم يروح للشغل');
+    const row = store.db.get('SELECT * FROM jobs WHERE id = ?', [jobId]);
+    assert.strictEqual(row.status, 'queued', 'الشغل لازم يرجع الطابور');
+    assert.strictEqual(row.user_reply, 'كمّل');
+
+    jobs.claim(jobId);
+    jobs.completeStep(jobId, 1);
+    jobs.finish(jobId, 'التقرير جاهز');
+    const done = store.db.get('SELECT * FROM jobs WHERE id = ?', [jobId]);
+    assert.strictEqual(done.status, 'done');
+    assert.strictEqual(done.result, 'التقرير جاهز');
+    store.db.close();
+  });
+
+  await test('١٢٢. كلمة الموافقة جوّه جملة بتشتغل بالرقم الصح، والرقم الغلط مبيوافقش', async () => {
+    const { createApprovals } = require('../src/bot/approvals');
+    const { createHandler } = require('../src/bot/handler');
+    const human = require('../src/bot/human');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const store = openStore(path.join(tmpdir('ap-sentence-'), 's.db'));
+    const chatId = '111';
+    const sent = [];
+    const channels = {
+      supportsButtons: () => false,
+      sendMessage: async (chat, text) => { sent.push({ chat, text }); return { message_id: sent.length }; },
+      sendChatAction: async () => {}
+    };
+    const config = { permissions: { defaultGrant: 1, approvalTimeoutSec: 30, askTimeoutSec: 30 }, limits: { maxMinutes: 5 }, telegram: { ownerId: '111' } };
+    const approvals = createApprovals({ db: store.db, config, tg: channels, human, logger: quiet });
+    const handler = createHandler({
+      config, logger: quiet, db: store.db, tasks: store.tasks, conversations: store.conversations,
+      facts: store.facts, cost: null, registry: null, recovery: store.recovery, approvals,
+      agent: { run: async () => ({ text: '' }) }, channels, commands: { handle: async () => null },
+      progress: { begin: () => ({ status: async () => {}, finish: async () => {} }) }, human
+    });
+    const user = store.conversations.ensureUser({ externalId: '111', username: 'owner', firstName: 'Owner', channel: 'telegram' });
+    const conv = store.conversations.openConversation({ chatId, userId: user.id, title: 'شغل' });
+    const task = store.tasks.create({ chatId, userId: user.id, conversationId: conv.id, objective: 'خطوة خطرها 2', grantLevel: 1, maxMinutes: 5 });
+    const gate = approvals.gate({ task, tool: { name: 'send_email', risk: 2 }, args: { to: 'x@y.z' }, chatId });
+    await sleep(200);
+    const pendingRow = store.db.get("SELECT id FROM approvals WHERE status = 'pending' ORDER BY id DESC LIMIT 1");
+    assert.ok(pendingRow && pendingRow.id, 'لازم يكون فيه طلب موافق عليه');
+
+    const before = Number(store.db.get('SELECT count(*) AS n FROM tasks').n);
+    const wrong = await handler.handleInbound({ chatKey: chatId, fromId: '111', text: 'تمام يا نولكس، موافق 999', isOwner: true, channel: 'telegram' });
+    assert.strictEqual(wrong.handled, 'approval_unknown_id', 'رقم غلط مش موافقة');
+    assert.ok(/999/.test(String(sent[sent.length - 1].text)), String(sent[sent.length - 1].text));
+    assert.strictEqual(Number(store.db.get('SELECT count(*) AS n FROM tasks').n), before, 'جملة الموافقة عملت مهمة جديدة');
+
+    const right = await handler.handleInbound({ chatKey: chatId, fromId: '111', text: `تمام يا نولكس، موافق ${pendingRow.id}`, isOwner: true, channel: 'telegram' });
+    assert.strictEqual(right.handled, 'approval', 'الموافقة جوّه جملة لازم تتحسب: ' + JSON.stringify(right));
+    const g = await gate;
+    assert.strictEqual(g.allowed, true);
+    store.db.close();
+  });
+
+  await test('١٢٣. كل نص بيوصل لصاحبه: مخاطبة على طول، من غير لغة داخلية، والسطور اللي اشتكى منها', async () => {
+    const copy = require('../src/bot/copy');
+    const all = copy.__all();
+    assert.ok(all.length >= 60, `النصوص اللي اتقرت قليلة: ${all.length}`);
+
+    const THIRD = /(صاحبك|صاحبه|صاحب البوت|المستخدم|المالك|الوكيل)/;
+    const INTERNAL = [
+      [/\b[a-z][a-z0-9]*_[a-z0-9_]+\b/, 'اسم أداة'],
+      [/#\d+/, 'رقم مهمة'],
+      [/\b(running|queued|paused|blocked|failed|done|cancelled)\b/, 'حالة إنجليزي'],
+      [/\d{4}-\d{2}-\d{2}T/, 'تاريخ ISO'],
+      [/خطر\s*\d/, 'درجة خطر'],
+      [/```/, 'بلوك كود'],
+      [/(البرومبت|تعليمات النظام|system prompt)/i, 'تعليمات داخلية']
+    ];
+    for (const row of all) {
+      assert.ok(!THIRD.test(row.text), `${row.key}: بيتكلم عنه بصيغة الغائب — ${row.text.slice(0, 100)}`);
+      if (row.meta) continue;
+      for (const [re, why] of INTERNAL) {
+        assert.ok(!re.test(row.text), `${row.key}: ${why} — ${row.text.slice(0, 100)}`);
+      }
+    }
+
+    // البرومبت نفسه: مفيش الكلمة اللي كانت بتتسرب، وفيه قاعدة المخاطبة
+    const { buildSystemPrompt } = require('../src/ai/prompts');
+    const prompt = buildSystemPrompt({ config: {}, facts: [{ key: 'k', value: 'v' }], tools: [] });
+    assert.ok(!THIRD.test(prompt), 'البرومبت لسه بيعلّمه صيغة الغائب');
+    assert.ok(/بصيغة المخاطب/.test(prompt), 'البرومبت لازم يقول يتكلم معه على طول');
+    assert.ok(!/قواعد شغلي|system prompt/i.test(prompt), 'البرومبت مفيهوش علامات تسريب');
+
+    // السطور اللي اشتكى منها بالتحديد
+    const queuedWhileApproval = copy.chat.queuedAck({ request: 'هاتلي ملخص', state: 'approval' });
+    assert.ok(queuedWhileApproval.includes('موافقتك'), 'وهو مستني موافقة، التأكيد لازم يقول كده: ' + queuedWhileApproval);
+    assert.ok(!queuedWhileApproval.includes('أول ما أخلص اللي في إيدي'), 'الجملة الجاهزة القديمة لسه موجودة');
+    for (const state of ['running', 'idle', 'paused']) {
+      assert.ok(copy.chat.queuedAck({ request: 'هاتلي ملخص', state }).includes('هاتلي ملخص'), `تأكيد ${state} لازم يذكر الطلب`);
+    }
+
+    // الشات الحقيقي: موافقة مستنية + رسالة جديدة، وكلام عادي وسط الشغل
+    const tg = await fakes.startFakeTelegram();
+    // القاعدة اتغيرت: مفيش «وصلني» وهو مستني موافقة — الرسالة بتاخد رد حقيقي.
+    // فالسكربت بيرد بكلام على الرسالتين اللي بعد كارت الموافقة.
+    const model = await fakes.startFakeModel([
+      fakes.toolCall('d1', 'run_command', { command: 'rm -rf /tmp/nolx-persona-test' }),
+      { role: 'assistant', content: 'لسه مستني موافقتك على المسح، وبعدها هجيبلك الملخص.' },
+      { role: 'assistant', content: 'أهلاً، أنا هنا.' }
+    ]);
+    const dbFile = path.join(tmpdir('persona-'), 'p.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile,
+      NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0', APPROVAL_TIMEOUT_SEC: '60'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('امسح الفولدر المؤقت');
+      const card = await tg.waitForSend((m) => m.reply_markup && JSON.stringify(m.reply_markup).includes('ap:'), 20000);
+      assert.ok(card.text.includes('محتاج موافقتك'), card.text);
+      assert.ok(!/run_command|خطر \d|```/.test(card.text), 'الكارت فيه لغة داخلية: ' + card.text);
+
+      tg.pushMessage('وبعدين هاتلي ملخص');
+      // رد حقيقي، مش تأكيد استلام — وبيقول الحقيقة إن فيه موافقة مستنية
+      const ack = await tg.waitForSend((m) => String(m.text || '').includes('مستني موافقتك'), 20000);
+      assert.ok(!String(ack.text).includes('أول ما أخلص اللي في إيدي'), String(ack.text));
+      assert.ok(!/run_command|خطر \d|```/.test(String(ack.text)), 'الرد فيه لغة داخلية: ' + ack.text);
+
+      tg.pushMessage('ازيك');
+      const casual = await tg.waitForSend((m) => String(m.text || '').includes('أهلاً'), 20000);
+      assert.ok(!/خطوة|شغال على:/.test(String(casual.text)), 'الكلام العادي مبيتجاوبش بحالة شغل: ' + String(casual.text));
+
+      const texts = tg.state.sent.map((m) => String(m.text || ''));
+      for (let i = 1; i < texts.length; i++) {
+        assert.notStrictEqual(texts[i], texts[i - 1], 'نفس الرسالة اتبعتت مرتين ورا بعض: ' + texts[i].slice(0, 80));
+      }
+      for (const t of texts) assert.ok(!THIRD.test(t), 'سطر بصيغة الغائب وصل له: ' + t.slice(0, 120));
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 90))).slice(0, 1200));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('١٢٤. فعل خطير بدأ ومخلصش مبيتنفذش تاني لوحده بعد استكمال', async () => {
+    const { createAgent } = require('../src/ai/agent');
+    const store = openStore(path.join(tmpdir('intent-'), 'i.db'));
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    let ran = 0;
+    const tool = { name: 'pay_invoice', risk: 3, parameters: { type: 'object', properties: {} }, handler: async () => { ran++; return 'دفعت'; } };
+    const registry = { get: (n) => (n === 'pay_invoice' ? tool : undefined), schemas: () => [], list: () => [tool] };
+    const task = store.tasks.create({ chatId: '111', objective: 'ادفع', grantLevel: 1 });
+    store.db.run(
+      "INSERT INTO tool_calls (task_id, tool_name, args_json, risk, ok, error, error_class, created_at) VALUES (?,?,?,?,?,?,?,?)",
+      [task.id, 'pay_invoice', '{}', 3, 0, 'intent', 'pending', new Date().toISOString()]
+    );
+
+    const outDir = tmpdir('intent-out-');
+    const agent = createAgent({
+      config: {
+        limits: { maxSteps: 1, maxMinutes: 5, maxSameCallRepeats: 3 },
+        permissions: { defaultGrant: 3 }, budget: {},
+        storage: { output: outDir, sandbox: path.join(outDir, 'sandbox') }
+      },
+      logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+      provider: null, registry, approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+      tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} },
+      ask: async () => ({ ok: false })
+    });
+    const res = await agent.executeTool({ task, tool, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(ran, 0, 'الأداة اتنفذت رغم إن فيه نيّة مفتوحة');
+    assert.ok(/ما اتأكدش إنه خلص/.test(String(res.text)), String(res.text).slice(0, 160));
+    assert.strictEqual(res.blocked, true);
+    // الرسالة اللي بتوصل له لازم تقول الحقيقة، مش «مردتش على طلب موافقة» عمره ما اتبعت
+    assert.strictEqual(res.blockedReason, 'unknown_outcome', 'السبب لازم يبان عشان الرسالة متبقاش كدبة');
+    const copy = require('../src/bot/copy');
+    assert.ok(!/مردتش على طلب الموافقة/.test(copy.agent.blockedApproval({ reason: res.blockedReason })), 'مفيش طلب موافقة اتبعت أصلاً');
+
+    // «اعتبره خلص» معناها ميتنفذش. الصف بيتقفل، والاستدعاء اللي بعده بيترفض —
+    // قبل كده كان بيعدي وينفذ، فكلمة «خلص» كانت بتدفع تاني.
+    store.db.run("UPDATE tool_calls SET error = 'intent_resolved_done' WHERE task_id = ? AND error = 'intent'", [task.id]);
+    const settled = await agent.executeTool({ task, tool, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(ran, 0, '«اعتبره خلص» نفّذت الفعل — ده بالظبط اللي كان بيحصل غلط');
+    assert.strictEqual(settled.blocked, true, 'لازم يترفض مش يتنفذ');
+    assert.strictEqual(settled.blockedReason, 'settled_done', String(settled.text).slice(0, 160));
+    assert.ok(!String(settled.text).includes('دفعت'), 'مفيش تنفيذ: ' + String(settled.text).slice(0, 160));
+
+    // «أعيده» هو الفرع الوحيد اللي بينفذ — مرة واحدة بس
+    store.db.run("UPDATE tool_calls SET error = 'intent_resolved_retry' WHERE task_id = ? AND error = 'intent_resolved_done'", [task.id]);
+    const after = await agent.executeTool({ task, tool, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(ran, 1, 'بعد «أعيده» لازم الفعل يتنفذ مرة واحدة');
+    assert.ok(String(after.text).includes('دفعت'), String(after.text).slice(0, 120));
+
+    // والنجاح بيقفل صف النيّة: مفيش نيّة مفتوحة تفضل وراه
+    const open = store.db.get("SELECT count(*) AS n FROM tool_calls WHERE task_id = ? AND error = 'intent'", [task.id]);
+    assert.strictEqual(Number(open.n), 0, 'النيّة فضلت مفتوحة بعد نجاح الفعل');
+    const done = store.db.get("SELECT count(*) AS n FROM tool_calls WHERE task_id = ? AND tool_name = 'pay_invoice' AND ok = 1", [task.id]);
+    assert.strictEqual(Number(done.n), 1, 'سجل واحد ناجح لكل استدعاء');
+
+    // ٢) مهلة البوت نفسه (withTimeout) = نتيجة مش معروفة، مش فشل. ده المسار
+    // اللي كان بيسمح بمحاولة تانية تدفع تاني، لأن الرسالة عربية والتصنيف كان
+    // بيدور على كلمة إنجليزية.
+    const slowRan = [];
+    const slowStarts = [];
+    const slowTool = {
+      name: 'slow_pay', risk: 3, description: 'دفع بطيء',
+      schema: { type: 'object', properties: {}, additionalProperties: false },
+      // بنعد الدخول مش الخروج: «مابدأش» هي اللي مطلوبة، مش «ماكملش»
+      handler: () => { slowStarts.push(1); return new Promise((resolve) => setTimeout(() => { slowRan.push(1); resolve({ text: 'دفعت' }); }, 4000)); }
+    };
+    const agent2 = createAgent({
+      config: {
+        limits: { toolTimeoutMs: 80, maxSameCallRepeats: 5, maxRetriesPerMethod: 2, maxSteps: 5 },
+        storage: { output: outDir, sandbox: path.join(outDir, 'sandbox') }
+      },
+      logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+      provider: null, registry: { get: () => slowTool }, approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+      tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} },
+      ask: async () => ({ ok: false })
+    });
+    const task2 = store.tasks.create({ chatId: '111', objective: 'ادفع الفاتورة ببطء' });
+    const first = await agent2.executeTool({ task: task2, tool: slowTool, args: { n: 1 }, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(first.ok, false, 'المهلة مش نجاح');
+    const intentRow = store.db.get("SELECT id, error, error_class FROM tool_calls WHERE task_id = ? AND error = 'intent' ORDER BY id DESC LIMIT 1", [task2.id]);
+    assert.ok(intentRow, 'المهلة قفلت صف النيّة كفشل — ده اللي بيسمح بدفعة تانية');
+    const second = await agent2.executeTool({ task: task2, tool: slowTool, args: { n: 1 }, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(second.blocked, true, 'محاولة تانية بعد مهلة لازم تترفض: ' + String(second.text).slice(0, 160));
+    assert.strictEqual(second.blockedReason, 'unknown_outcome', String(second.blockedReason));
+    assert.strictEqual(slowStarts.length, 1, 'الأداة اتدخلت أكتر من مرة رغم إننا مش عارفين نتيجتها: ' + slowStarts.length);
+
+    // ٣) أداة بترمي مهلة بكلامها هي، مش من withTimeout. مش قايمة كلمات: أي
+    // استثناء من فعل خطير = مفيش نتيجة = مش معروف، إلا لو قال noEffect.
+    const ownStarts = [];
+    const ownTimeout = {
+      name: 'own_timeout', risk: 3, description: 'مهلة من الأداة نفسها',
+      schema: { type: 'object', properties: {}, additionalProperties: false },
+      handler: () => {
+        ownStarts.push(1);
+        if (ownStarts.length === 1) throw new Error('المتصفح استنى على الصفحة كتير ومردش');
+        return { text: 'دفعت' };
+      }
+    };
+    const agent3 = createAgent({
+      config: {
+        limits: { toolTimeoutMs: 5000, maxSameCallRepeats: 5, maxRetriesPerMethod: 2, maxSteps: 5 },
+        storage: { output: outDir, sandbox: path.join(outDir, 'sandbox') }
+      },
+      logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+      provider: null, registry: { get: () => ownTimeout }, approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+      tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} },
+      ask: async () => ({ ok: false })
+    });
+    const task3 = store.tasks.create({ chatId: '111', objective: 'مهلة الأداة' });
+    const of = await agent3.executeTool({ task: task3, tool: ownTimeout, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(of.ok, false, 'الأداة رمت، مش نجاح');
+    const row3 = store.db.get("SELECT error FROM tool_calls WHERE task_id = ? AND error = 'intent' ORDER BY id DESC LIMIT 1", [task3.id]);
+    assert.ok(row3, 'خطأ الأداة قفل صف النيّة كفشل — المهلة بكلام الأداة لازم تبقى مجهولة');
+    const os2 = await agent3.executeTool({ task: task3, tool: ownTimeout, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(os2.blocked, true, 'محاولة تانية بعد خطأ مش معروف لازم تترفض: ' + String(os2.text).slice(0, 160));
+    assert.strictEqual(ownStarts.length, 1, 'الأداة اتنفذت تاني بعد خطأ مش معروف: ' + ownStarts.length);
+
+    // R12: خطأ شكله «validation» من مزوّد دفع لسه مش معروف. المزوّد ممكن يقول
+    // «invalid session after payment submitted» والدفعة تكون حصلت.
+    const provStarts = [];
+    const provider = {
+      name: 'pay_provider', risk: 3, description: 'مزوّد دفع',
+      schema: { type: 'object', properties: {}, additionalProperties: false },
+      handler: () => { provStarts.push(1); throw new Error('invalid session after payment submitted'); }
+    };
+    const agent5 = createAgent({
+      config: {
+        limits: { toolTimeoutMs: 5000, maxSameCallRepeats: 5, maxRetriesPerMethod: 1, maxSteps: 5 },
+        storage: { output: outDir, sandbox: path.join(outDir, 'sandbox') }
+      },
+      logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+      provider: null, registry: { get: () => provider }, approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+      tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} },
+      ask: async () => ({ ok: false })
+    });
+    const task5 = store.tasks.create({ chatId: '111', objective: 'مزوّد دفع' });
+    const pr1 = await agent5.executeTool({ task: task5, tool: provider, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(pr1.blocked, true, 'خطأ «validation» من مزوّد دفع لازم يبقى مش معروف: ' + String(pr1.text).slice(0, 160));
+    assert.ok(/مش معروف/.test(String(pr1.text)), 'الرسالة للموديل لازم تقول مش معروف: ' + String(pr1.text).slice(0, 200));
+    assert.ok(!/جرّب طريقة تانية|جرّب أداة تانية/.test(String(pr1.text)), 'ممنوع يدعوه يجرب طريقة تانية على فعل مش معروف');
+    const pr2 = await agent5.executeTool({ task: task5, tool: provider, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(pr2.blocked, true, 'المحاولة التانية لازم تترفض');
+    assert.strictEqual(provStarts.length, 1, 'الأداة اتنفذت تاني: ' + provStarts.length);
+
+    // وأداة بتقول إنها ما عملتش حاجة (noEffect) مسموح تتعاد — التصنيف بالفئة مش بالكلام
+    const safeStarts = [];
+    const noEffectTool = {
+      name: 'no_effect', risk: 3, description: 'اتأكدت إنها ما عملتش حاجة',
+      schema: { type: 'object', properties: {}, additionalProperties: false },
+      handler: () => {
+        safeStarts.push(1);
+        if (safeStarts.length === 1) { const e = new Error('الوسائط ناقصة'); e.noEffect = true; throw e; }
+        return { text: 'دفعت' };
+      }
+    };
+    const agent4 = createAgent({
+      config: {
+        limits: { toolTimeoutMs: 5000, maxSameCallRepeats: 5, maxRetriesPerMethod: 1, maxSteps: 5 },
+        storage: { output: outDir, sandbox: path.join(outDir, 'sandbox') }
+      },
+      logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+      provider: null, registry: { get: () => noEffectTool }, approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+      tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} },
+      ask: async () => ({ ok: false })
+    });
+    const task4 = store.tasks.create({ chatId: '111', objective: 'noEffect' });
+    await agent4.executeTool({ task: task4, tool: noEffectTool, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    const openRow = store.db.get("SELECT count(*) AS n FROM tool_calls WHERE task_id = ? AND error = 'intent'", [task4.id]);
+    assert.strictEqual(Number(openRow.n), 0, 'noEffect كان المفروض يتسجل فشل معروف مش نيّة مفتوحة');
+    const again4 = await agent4.executeTool({ task: task4, tool: noEffectTool, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.ok(!again4.blocked, 'noEffect المفروض يسمح بمحاولة تانية: ' + String(again4.text).slice(0, 120));
+    store.db.close();
+  });
+
+  await test('١٢٥. سر اتكتب في الشات مبيتخزنش ومبيتبعتش للموديل، وصاحبه بيتبلغ كل مرة', async () => {
+    const { redact } = require('../src/security/secrets');
+    const copy = require('../src/bot/copy');
+
+    // ١) الحاجز نفسه: كل شكل سر معروف بيتشال، والنص العادي مبيتلمسش
+    const TOKEN = '7123456789:AAHfakeTokenValueForTestOnly_1234567890';
+    const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';
+    const cases = [
+      [`التوكن بتاعي ${TOKEN} خليه`, 'telegram-token'],
+      [`المفتاح sk-proj-abcdefghijklmnopqrstuvwxyz123456`, 'api-key'],
+      [`ده توكن جيت هاب ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789`, 'github-token'],
+      [`التوكن ${JWT}`, 'jwt'],
+      [`كلمة السر بتاع الراوتر: hunter2secret`, 'labeled-secret'],
+      [`الباسورد = Pa55w0rd!x`, 'labeled-secret'],
+      [`الكارت 4111 1111 1111 1111 خلاص`, 'card-number'],
+      ['-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----', 'private-key']
+    ];
+    for (const [input, kind] of cases) {
+      const out = redact(input);
+      assert.ok(out.changed, `مش اتشال: ${kind}`);
+      assert.ok(out.kinds.includes(kind), `النوع غلط لـ ${kind}: ${out.kinds.join(',')}`);
+      assert.ok(!out.text.includes(TOKEN) && !out.text.includes('sk-proj-') && !out.text.includes('ghp_')
+        && !out.text.includes('hunter2secret') && !out.text.includes('Pa55w0rd') && !out.text.includes('4111')
+        && !out.text.includes('MIIEowIBAAKCAQEA'), `القيمة فضلت في النص: ${out.text.slice(0, 120)}`);
+    }
+    // الاسم بيفضل، القيمة بتتشال — الرسالة تفضل مفهومة
+    assert.ok(redact('كلمة السر بتاع الراوتر: hunter2secret').text.includes('كلمة السر'), 'الاسم لازم يفضل');
+    // النص العادي مبيتلمسش: رقم موبايل، تاريخ، رقم طلب
+    for (const safe of ['موبايلي 01012345678', 'ميعادنا 2026-12-20 الساعة 9', 'الأوردر رقم 1234567890123',
+      'الحساب 1002003004005', 'كلمني على 011156323742']) {
+      const out = redact(safe);
+      assert.strictEqual(out.changed, false, `اتشال بالغلط: ${safe} -> ${out.text}`);
+    }
+
+    // ٢) من أول الباب: رسالة فيها توكن
+    const { createHandler } = require('../src/bot/handler');
+    const store = openStore(path.join(tmpdir('secret-'), 'nolx.db'));
+    const sent = [];
+    const quiet2 = { info() {}, warn() {}, error() {}, debug() {} };
+    const channels = {
+      sendMessage: async (chat, text) => { sent.push(text); return { message_id: 1 }; },
+      sendChatAction: async () => {},
+      supportsButtons: () => true
+    };
+    let modelSaw = null;
+    const handler = createHandler({
+      config: { permissions: { defaultGrant: 2, approvalTimeoutSec: 60, askTimeoutSec: 60 }, limits: { maxMinutes: 5 }, progress: { minEditMs: 0 }, notifyProgress: false, telegram: { ownerId: '111' } },
+      logger: quiet2, db: store.db, tasks: store.tasks, conversations: store.conversations,
+      facts: store.facts, cost: {}, registry: {}, recovery: store.recovery, approvals: { audit() {}, gate: async () => ({ allowed: true }) },
+      agent: {
+        run: async ({ chatId }) => {
+          // ده اللي الموديل بيشوفه فعلاً في الدور اللي بعده
+          modelSaw = store.conversations.messages(chatId, 20).map((m) => m.content).join('\n');
+          return { text: 'تمام' };
+        }
+      },
+      channels, commands: { handle: async () => null, HELP: '' },
+      progress: { begin: () => ({ status: async () => {}, finish: async () => {}, fail: async () => {} }) },
+      human: { has: () => false, resolve() {} }
+    });
+
+    const chatId = '111';
+    await handler.handleInbound({ chatKey: chatId, fromId: '111', text: `ابحث عن التوكن ${TOKEN} وقولي ده بتاع إيه`, isOwner: true });
+    await sleep(80);
+    const stored = store.conversations.messages(chatId, 20);
+    const storedText = stored.map((m) => m.content).join('\n');
+    assert.ok(!storedText.includes(TOKEN), 'التوكن اتخزن في المحادثة: ' + storedText.slice(0, 120));
+    assert.ok(storedText.includes('[قيمة سرية اتشالت]'), 'لازم يبان إن فيه حاجة اتشالت');
+    const task = store.tasks.current(chatId);
+    assert.ok(task, 'الطلب المفروض يعمل مهمة');
+    assert.ok(!String(task.objective).includes(TOKEN), 'التوكن دخل هدف المهمة: ' + String(task.objective).slice(0, 120));
+    if (modelSaw !== null) assert.ok(!modelSaw.includes(TOKEN), 'التوكن وصل للموديل');
+    const notices = sent.filter((t) => t.includes('شيلت من رسالتك'));
+    assert.strictEqual(notices.length, 1, 'إشعار واحد بس: ' + JSON.stringify(sent));
+    assert.ok(!notices[0].includes(TOKEN), 'الإشعار نفسه فيه التوكن');
+
+    // ٣) رسالة تانية فيها سر تاني: إشعار تاني برضه — السكوت عن التانية معناه إنه
+    // بيسرب من غير ما يعرف
+    await handler.handleInbound({ chatKey: chatId, fromId: '111', text: 'ابحث عن الجيت هاب ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 برضه', isOwner: true });
+    await sleep(80);
+    assert.strictEqual(sent.filter((t) => t.includes('شيلت من رسالتك')).length, 2, 'التانية عدت في سكوت: ' + JSON.stringify(sent.filter((t) => t.includes('شيلت'))));
+    const audits = store.db.all("SELECT detail FROM audit_log WHERE action = 'secret.redacted'");
+    assert.strictEqual(audits.length, 2, 'كل مرة لازم تتسجل: ' + audits.length);
+    for (const a of audits) assert.ok(!String(a.detail).includes(TOKEN) && !String(a.detail).includes('ghp_'), 'السجل فيه قيمة: ' + a.detail);
+
+    // ٤) اللي اتخزن قبل الحاجز بيتنضف وقت فتح القاعدة
+    store.db.run("INSERT INTO messages (conversation_id, chat_id, role, content, created_at) VALUES (?,?,?,?,?)",
+      [1, chatId, 'user', `سر قديم ${TOKEN}`, new Date().toISOString()]);
+    store.db.close();
+    const dbFile = path.join(tmpdir('secret-scrub-'), 'nolx.db');
+    const first = openStore(dbFile);
+    first.db.run("INSERT INTO messages (conversation_id, chat_id, role, content, created_at) VALUES (?,?,?,?,?)",
+      [1, '111', 'user', `سر قديم ${TOKEN}`, new Date().toISOString()]);
+    first.db.run("INSERT INTO tasks (chat_id, objective, status, created_at, updated_at) VALUES (?,?,?,?,?)",
+      ['111', `اعمل حاجة بـ ${TOKEN}`, 'done', new Date().toISOString(), new Date().toISOString()]);
+    first.db.close();
+    const reopened = openStore(dbFile);
+    assert.ok(reopened.db.secretScrub && reopened.db.secretScrub.total >= 2, 'التنضيف ماجاش: ' + JSON.stringify(reopened.db.secretScrub));
+    const after = reopened.db.all('SELECT content FROM messages');
+    for (const r of after) assert.ok(!String(r.content).includes(TOKEN), 'سر قديم فضل في المحادثة: ' + r.content);
+    const obj = reopened.db.all('SELECT objective FROM tasks');
+    for (const r of obj) assert.ok(!String(r.objective).includes(TOKEN), 'سر قديم فضل في هدف مهمة: ' + r.objective);
+    assert.ok(copy.services.secretsScrubbed.includes('غيّره'), 'رسالة التنضيف لازم تقول له يغيّره');
+    reopened.db.close();
+  });
+
+  await test('١٢٦. الأرضية الحتمية: تلات مخارج لما الموديل مش موجود (الأرضية مش المنتج)', async () => {
+    const { floor, ALLOWED_REACTIONS, SHORTLIST } = require('../src/bot/reply-mode');
+    const pick = (text, state = {}) => floor({ text, state });
+
+    // ٧٣ إيموجي مسموحة للبوتات حسب توثيق تليجرام؛ الأرضية مش بتنطق غيرهم.
+    assert.strictEqual(ALLOWED_REACTIONS.length, 73, 'ليستة الإيموجي المسموح اتغيرت');
+    for (const e of SHORTLIST) assert.ok(ALLOWED_REACTIONS.includes(e), `إيموجي مش مسموح: ${e}`);
+
+    for (const t of ['اعمل تقرير عن السوق', 'فين الملف؟', 'عايز اعرف أسعار اللابتوب', 'ازيك', 'zxcvbn', 'كمل ولا لأ؟', '/cost']) {
+      assert.strictEqual(pick(t).mode, 'text', `«${t}» لازم تتكلم: ${JSON.stringify(pick(t))}`);
+    }
+
+    const reactions = [['شكرا', '🙏'], ['تمام', '🫡'], ['تمام يا نولكس', '🫡'], ['لا سيبه', '🫡'], ['اه', '🫡'], ['عجبني', '❤']];
+    for (const [t, emoji] of reactions) {
+      const d = pick(t);
+      assert.strictEqual(d.mode, 'react', `«${t}» المفروض رياكت: ${JSON.stringify(d)}`);
+      assert.strictEqual(d.emoji, emoji, `«${t}» إيموجي غلط: ${d.emoji}`);
+    }
+
+    assert.strictEqual(pick('الموقع وقع ومش عارف أفتحه').mode, 'text');
+    assert.strictEqual(pick('الموقع وقع ومش عارف أفتحه').emoji, null, 'خبر وحش خد إيموجي');
+    assert.strictEqual(pick('تمام', { waiting: 'approval' }).mode, 'text');
+    assert.strictEqual(pick('تمام؟').mode, 'text');
+    assert.strictEqual(pick('👍').mode, 'silence');
+    assert.strictEqual(pick('❤️').mode, 'silence');
+    assert.strictEqual(pick('تمام', { lastReaction: { kind: 'ack', at: Date.now() - 1000 } }).mode, 'silence');
+    assert.strictEqual(pick('اوكي استمر', { running: true }).mode, 'react');
+    assert.strictEqual(pick('اوكي استمر', { running: false }).kind, 'continue_nothing');
+  });
+
+  await test('١٢٧. الموديل هو اللي بيقرر: رياكت، كلام، ولا سكوت — على تليجرام الحقيقي', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'شفت اللي حصل، هبص عليه.' }]);
+    // القرار من الموديل: بنحكم على نص رسالة صاحبك زي ما الموديل الحقيقي بيعمل.
+    model.state.decisionReply = async (messages) => {
+      const user = String((messages[messages.length - 1] && messages[messages.length - 1].content) || '');
+      if (user.includes('شكرا')) return { role: 'assistant', content: '{"mode":"react","emoji":"🙏","why":"شكر"}' };
+      if (user.includes('👍')) return { role: 'assistant', content: '{"mode":"silence","why":"إيموجي لوحده"}' };
+      return { role: 'assistant', content: '{"mode":"text","why":"محتاج كلام"}' };
+    };
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl,
+      DB_PATH: path.join(tmpdir('react-e2e-'), 'r.db'), NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      // ١) الموديل قال react: رياكت على نفس رقم رسالته، ومفيش كلام.
+      const id1 = tg.pushMessage('شكرا');
+      const r1 = await fakes.waitUntil(() => tg.state.reactions[0], 20000);
+      assert.strictEqual(r1.emoji, '🙏', 'إيموجي الشكر: ' + JSON.stringify(r1));
+      assert.strictEqual(Number(r1.messageId), Number(id1), 'الرياكت لازم يكون على رسالته هو: ' + JSON.stringify(r1));
+      await sleep(700);
+      assert.strictEqual(tg.state.sent.length, 0, 'مفيش كلام مع الرياكت: ' + JSON.stringify(tg.state.sent));
+      // الدليل إن النداء بيحصل فعلاً على مسار bot.js الحقيقي: طلب قرار وصل
+      // للسيرفر، وجواه نص رسالته هو.
+      assert.ok((model.state.decisionRequests || 0) >= 1, 'مفيش طلب قرار وصل للموديل: ' + JSON.stringify(model.state.decisionRequests));
+      assert.ok((model.state.decisions || []).some((m) => JSON.stringify(m).includes('شكرا')), 'طلب القرار مفيهوش نص الرسالة');
+
+      // ٢) الموديل قال text: كلام، ومفيش رياكت.
+      tg.pushMessage('الموقع وقع ومش عارف أفتحه');
+      await tg.waitForSend((m) => String(m.text || '').includes('هبص عليه'), 20000);
+      assert.strictEqual(tg.state.reactions.length, 1, 'رسالة اتقرر لها كلام وخدت رياكت: ' + JSON.stringify(tg.state.reactions));
+
+      // ٣) الموديل قال silence: مفيش أي حاجة.
+      const before = tg.state.sent.length;
+      tg.pushMessage('👍');
+      await sleep(2500);
+      assert.strictEqual(tg.state.sent.length, before, 'السكوت طلع معاه كلام: ' + JSON.stringify(tg.state.sent.slice(before)));
+      assert.strictEqual(tg.state.reactions.length, 1, 'السكوت طلع معاه رياكت: ' + JSON.stringify(tg.state.reactions));
+    } finally {
+      debugBag.push('reactions=' + JSON.stringify(tg.state.reactions) + ' sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 60))));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('١٢٨. الموديل قال رياكت على خبر وحش: البوت مبيرياكتش (قاعدة أمان مش تفضيل)', async () => {
+    const provider = {
+      modelName: 'stub',
+      chat: async () => ({ message: { role: 'assistant', content: '{"mode":"react","emoji":"👍","why":"تأكيد"}' }, usage: { prompt_tokens: 90, completion_tokens: 10, total_tokens: 100 } })
+    };
+    const h = makeReplyHarness({ provider });
+    try {
+      const res = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'الموقع وقع ومش عارف أفتحه خالص', isOwner: true, messageId: 31 });
+      assert.strictEqual(res.handled, 'task', 'خبر وحش لازم يتكلم: ' + JSON.stringify(res));
+      assert.strictEqual(h.reactions.length, 0, 'رياكت على خبر وحش: ' + JSON.stringify(h.reactions));
+      await fakes.waitUntil(() => h.texts.length >= 1, 8000);
+      const audit = h.audits().find((a) => a.action === 'reply.text');
+      assert.ok(audit && audit.detail.includes('model_guarded'), 'القرار مكانش محمي: ' + JSON.stringify(audit));
+
+      // ونفس القاعدة على السكوت: خبر وحش مبيتسكتش عليه.
+      const h2 = makeReplyHarness({
+        provider: { modelName: 'stub', chat: async () => ({ message: { role: 'assistant', content: '{"mode":"silence","why":"سكوت"}' } }) }
+      });
+      const res2 = await h2.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'مش شغال خالص ومحتاج حل', isOwner: true, messageId: 32 });
+      assert.strictEqual(res2.handled, 'task', 'خبر وحش اتسكت عليه: ' + JSON.stringify(res2));
+      h2.store.db.close();
+    } finally { h.store.db.close(); }
+  });
+
+  await test('١٢٩. الموديل رجّع كلام غلط أو اتأخر: الأرضية بتقرر وصاحبك بيوصله كلام', async () => {
+    // كلام مش JSON
+    const garbage = makeReplyHarness({ provider: { modelName: 'stub', chat: async () => ({ message: { role: 'assistant', content: 'مش عارف أقرر' } }) } });
+    try {
+      const res = await garbage.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'شكرا', isOwner: true, messageId: 41 });
+      assert.strictEqual(res.handled, 'say', 'قرار غلط لازم ينزل للأرضية: ' + JSON.stringify(res));
+      assert.deepStrictEqual(garbage.texts.map((t) => t.text), ['العفو.'], JSON.stringify(garbage.texts));
+      const audit = garbage.audits().find((a) => a.action === 'reply.text');
+      assert.ok(audit && audit.detail.includes('invalid'), 'سبب الفشل مش مسجل: ' + JSON.stringify(audit));
+      assert.ok(garbage.logs.some((l) => l.includes('invalid')), 'الرد الغلط مش مسجل في اللوج: ' + JSON.stringify(garbage.logs));
+    } finally { garbage.store.db.close(); }
+
+    // إيموجي برّه الليستة = قرار غلط
+    const badEmoji = makeReplyHarness({ provider: { modelName: 'stub', chat: async () => ({ message: { role: 'assistant', content: '{"mode":"react","emoji":"🚀","why":"x"}' } }) } });
+    try {
+      const res = await badEmoji.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'شكرا', isOwner: true, messageId: 42 });
+      assert.strictEqual(res.handled, 'say', JSON.stringify(res));
+      assert.strictEqual(badEmoji.reactions.length, 0, 'إيموجي مش مسموح اتبعت: ' + JSON.stringify(badEmoji.reactions));
+    } finally { badEmoji.store.db.close(); }
+
+    // موديل بطيء: السقف بيشتغل والأرضية بتمسك في الوقت
+    const slow = makeReplyHarness({
+      timeoutMs: 120,
+      provider: { modelName: 'stub', chat: () => new Promise((r) => setTimeout(() => r({ message: { role: 'assistant', content: '{"mode":"silence"}' } }), 1500)) }
+    });
+    try {
+      const t0 = Date.now();
+      const res = await slow.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'شكرا', isOwner: true, messageId: 43 });
+      const took = Date.now() - t0;
+      assert.strictEqual(res.handled, 'say', 'الموديل البطيء لازم ينزل للأرضية: ' + JSON.stringify(res));
+      assert.ok(took < 1000, `الرد استنى الموديل البطيء ${took}ms بدل ما يستخدم السقف`);
+      assert.ok(slow.texts.some((t) => t.text === 'العفو.'), JSON.stringify(slow.texts));
+      // الفشل مش صامت: السبب في اللوج.
+      assert.ok(slow.logs.some((l) => l.includes('timeout')), 'التأخير مش مسجل في اللوج: ' + JSON.stringify(slow.logs));
+    } finally { slow.store.db.close(); }
+  });
+
+  await test('١٣٠. مفيش موديل خالص: الأرضية بتقرر، صاحبك بيوصله كلام، ومفيش كراش', async () => {
+    const h = makeReplyHarness({ provider: null });
+    try {
+      const res = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'تمام', isOwner: true, messageId: 51 });
+      assert.strictEqual(res.handled, 'say', 'من غير موديل لازم كلام: ' + JSON.stringify(res));
+      assert.deepStrictEqual(h.texts.map((t) => t.text), ['تمام، وصلني.'], JSON.stringify(h.texts));
+      assert.strictEqual(h.reactions.length, 0, 'من غير موديل طلع رياكت: ' + JSON.stringify(h.reactions));
+      const audit = h.audits().find((a) => a.action === 'reply.text');
+      assert.ok(audit && audit.detail.includes('no_model'), 'سبب الفشل مش مسجل: ' + JSON.stringify(audit));
+      // ومش صامت في اللوج كمان.
+      assert.ok(h.logs.some((l) => l.includes('no_model')), 'الفشل صامت في اللوج: ' + JSON.stringify(h.logs));
+
+      // ورسالة شغل عادية بتكمل مسارها الطبيعي.
+      const res2 = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'اعمل تقرير عن السوق', isOwner: true, messageId: 52 });
+      assert.strictEqual(res2.handled, 'task', JSON.stringify(res2));
+      await fakes.waitUntil(() => h.texts.length >= 2, 8000);
+    } finally { h.store.db.close(); }
+  });
+
+  await test('١٣١. الرياكت لما يفشل بعد قرار الموديل: كلام، مش سكوت', async () => {
+    const h = makeReplyHarness({
+      failReaction: true,
+      provider: { modelName: 'stub', chat: async () => ({ message: { role: 'assistant', content: '{"mode":"react","emoji":"🫡","why":"تأكيد"}' } }) }
+    });
+    try {
+      const res = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'تمام', isOwner: true, messageId: 61 });
+      assert.strictEqual(res.handled, 'reaction_failed_text', JSON.stringify(res));
+      assert.deepStrictEqual(h.texts.map((t) => t.text), ['تمام، وصلني.'], JSON.stringify(h.texts));
+      assert.ok(h.audits().some((a) => a.action === 'reply.reaction_failed'), 'الفشل مش مسجل: ' + JSON.stringify(h.audits()));
+    } finally { h.store.db.close(); }
+  });
+
+  await test('١٣٢. كل رسالة ليها مخرج واحد: مفيش رياكت وكلام على نفس الرسالة', async () => {
+    const decisions = {
+      'شكرا': '{"mode":"react","emoji":"🙏","why":"شكر"}',
+      '👍': '{"mode":"silence","why":"إيموجي"}'
+    };
+    const provider = {
+      modelName: 'stub',
+      chat: async ({ messages }) => {
+        const user = String((messages[messages.length - 1] && messages[messages.length - 1].content) || '');
+        const key = Object.keys(decisions).find((k) => user.includes(k));
+        return { message: { role: 'assistant', content: key ? decisions[key] : '{"mode":"text","why":"طلب"}' } };
+      }
+    };
+    const h = makeReplyHarness({ provider });
+    const msgs = ['شكرا', 'اعمل تقرير عن السوق', '👍', 'الموقع وقع ومش عارف أفتحه', 'تمام يا نولكس'];
+    const seen = [];
+    try {
+      for (let i = 0; i < msgs.length; i++) {
+        const t0 = h.texts.length;
+        const r0 = h.reactions.length;
+        const res = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: msgs[i], isOwner: true, messageId: 200 + i });
+        if (res.handled === 'task') await fakes.waitUntil(() => h.texts.length > t0, 8000);
+        const texts = h.texts.length - t0;
+        const reactions = h.reactions.length - r0;
+        seen.push(`${msgs[i]} → ${res.handled} (كلام ${texts}، رياكت ${reactions})`);
+        assert.ok(texts + reactions <= 1, `أكتر من مخرج لرسالة واحدة: ${msgs[i]} → ${JSON.stringify(res)}`);
+        assert.ok(!(texts && reactions), `رياكت وكلام مع بعض: ${msgs[i]}`);
+      }
+      assert.strictEqual(seen.length, msgs.length);
+    } finally {
+      debugBag.push(seen.join(' | '));
+      h.store.db.close();
+    }
+  });
+
+  await test('١٣٣. النوايا التلاتة اللي كانت ناقصة: confused من الموديل، وwithdraw وstatus من الأرضية', async () => {
+    const { floor, parseDecision, SYSTEM, INTENTS } = require('../src/bot/reply-mode');
+
+    // ١) «مش فاهم»: الموديل بيرجّعها confused، والبرومبت بيقول له يعيد الشرح
+    //    بكلام أبسط — مش يسأله «تقصد إيه».
+    assert.ok(INTENTS.includes('confused'), 'confused مش في الليستة: ' + INTENTS.join(','));
+    assert.strictEqual(parseDecision('{"intent":"confused","answer":"text","why":"مش فاهم"}').intent, 'confused');
+    assert.ok(/confused/.test(SYSTEM), 'البرومبت مفيهوش confused');
+    assert.ok(/(أبسط|ابسط)/.test(SYSTEM), 'البرومبت مش بيقول يعيد الشرح بكلام أبسط');
+
+    // ٢) سحب الطلب من الأرضية (الموديل وقع): الطلب اللي اتسحب مش طلب جديد.
+    for (const t of ['بص كنسل', 'انسي كله', 'الغي الطلب']) {
+      const d = floor({ text: t });
+      assert.strictEqual(d.intent, 'withdraw', `«${t}» اتقرأت ${d.intent} مش withdraw`);
+      assert.strictEqual(d.mode, 'text', `«${t}» المفروض كلام: ${JSON.stringify(d)}`);
+    }
+
+    // ٣) سؤال الحالة من الأرضية من غير موديل: يتجاوب عليه، مش يبقى مهمة.
+    const st = floor({ text: 'شغال على ايه' });
+    assert.strictEqual(st.intent, 'status', 'سؤال الحالة اتقرأ ' + st.intent);
+    assert.strictEqual(st.mode, 'text');
+
+    // والطلب العادي لسه طلب.
+    assert.strictEqual(floor({ text: 'اعمل تقرير عن السوق' }).intent, 'request');
+  });
+
+  await test('١٣٤. «استمر»: مع مهمة واقفة بيكمّل من مكانها، ومن غير حاجة واقفة مبيخترعش مهمة', async () => {
+    const h = makeReplyHarness();
+    try {
+      // ١) مفيش مهمة واقفة: كلام بيقول الحقيقة، ومفيش مهمة جديدة.
+      const before = h.store.db.get('SELECT count(*) AS n FROM tasks').n;
+      const a = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'اوكي استمر', isOwner: true, messageId: 300 });
+      assert.strictEqual(a.handled, 'say', JSON.stringify(a));
+      assert.ok(String(h.texts[0] && h.texts[0].text).includes('مفيش حاجة واقفة'), JSON.stringify(h.texts));
+      assert.strictEqual(h.resumeCalls.length, 0, 'استكمال من غير مهمة واقفة: ' + JSON.stringify(h.resumeCalls));
+      assert.strictEqual(h.store.db.get('SELECT count(*) AS n FROM tasks').n, before, 'اتعملت مهمة جديدة من «استمر»');
+
+      // ٢) فيه مهمة واقفة فعلاً: بيكمّل من نفس المكان (نفس مسار /resume).
+      const task = h.store.tasks.create({ chatId: '111', objective: 'تقرير عن السوق', grantLevel: 1 });
+      h.store.tasks.setStatus(task.id, 'paused');
+      const b = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'كمّل', isOwner: true, messageId: 301 });
+      assert.ok(['resumed', 'continue_resume'].includes(b.handled), 'المهمة الواقفة متكملتش: ' + JSON.stringify(b));
+      assert.deepStrictEqual(h.resumeCalls, ['/resume'], JSON.stringify(h.resumeCalls));
+      assert.ok(h.texts.some((t) => t.text.includes('كملت')), JSON.stringify(h.texts));
+      assert.strictEqual(h.store.db.get('SELECT count(*) AS n FROM tasks').n, before + 1, 'اتعملت مهمة زيادة بدل الاستكمال');
+    } finally { h.store.db.close(); }
+
+    // ٣) ونفس الحكم على مسار الموديل: لو قال سكوت والمهمة واقفة، لازم يتكلم ويكمّل.
+    const m = makeReplyHarness({
+      provider: { modelName: 'stub', chat: async () => ({ message: { role: 'assistant', content: '{"intent":"continue","answer":"silent"}' } }) }
+    });
+    try {
+      const t2 = m.store.tasks.create({ chatId: '111', objective: 'تقرير تاني', grantLevel: 1 });
+      m.store.tasks.setStatus(t2.id, 'blocked');
+      const c = await m.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'كمّل', isOwner: true, messageId: 302 });
+      assert.ok(['resumed', 'continue_resume'].includes(c.handled), 'الموديل قال سكوت والمهمة واقفة: ' + JSON.stringify(c));
+      assert.deepStrictEqual(m.resumeCalls, ['/resume'], JSON.stringify(m.resumeCalls));
+    } finally { m.store.db.close(); }
+  });
+  await test('١٣٥. إعادة تعيين الذاكرة: data بيتمسح، وwa-auth وprofiles بيفضلوا في الحزمة', async () => {
+    // الوركفلو ده بيمسح النسخة الوحيدة من ذاكرته. لو مسح معاها الجلسة، صاحبه
+    // لازم يربط واتساب من الأول؛ ولو مسح البروفايلات، كل تسجيل دخول بيروح.
+    // الاختبار بيمشي نفس خطوات الوركفلو على شجرة تجريبية وبيتأكد إن اللي
+    // المفروض يفضل فضل فعلاً.
+    const script = path.join(ROOT, 'scripts', 'state-cache.sh');
+    const wf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'reset-memory.yml'), 'utf8');
+
+    // 1) الوركفلو نفسه: المسح على data بس، ومفيش trigger غير يدوي.
+    const rmLines = wf.split('\n').filter((l) => /\brm\s+-rf\b/.test(l));
+    assert.ok(rmLines.length > 0, 'الوركفلو المفروض يمسح data');
+    for (const line of rmLines) {
+      assert.ok(/(^|\s)data(\s|$)/.test(line), 'المسح المفروض يكون على data: ' + line.trim());
+      assert.ok(!/wa-auth|profiles/.test(line), 'الوركفلو بيمسح الجلسة أو البروفايلات: ' + line.trim());
+    }
+    assert.ok(/workflow_dispatch:/.test(wf), 'الإعادة لازم تكون تشغيل يدوي');
+    assert.ok(!/^\s{2}(push|schedule|pull_request):/m.test(wf), 'الإعادة ملهاش trigger غير يدوي');
+
+    // 2) نفس خطوات الوركفلو على شجرة تجريبية: حزم ← فك ← امسح data ← احزم تاني.
+    const dir = tmpdir('state-reset-');
+    fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'profiles', 'p1'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'wa-auth'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'data', 'nolx.db'), 'db');
+    fs.writeFileSync(path.join(dir, 'profiles', 'p1', 'x'), 'prof');
+    fs.writeFileSync(path.join(dir, 'wa-auth', 'wa-auth.db'), 'session');
+
+    const packed = await runBash(`bash ${script} pack`, dir, { STATE_CACHE_KEY: 'k1' });
+    assert.strictEqual(packed.code, 0, packed.out.slice(-400));
+
+    const live = tmpdir('state-reset-live-');
+    fs.copyFileSync(path.join(dir, 'state.enc'), path.join(live, 'state.enc'));
+    const unpacked = await runBash(`bash ${script} unpack`, live, { STATE_CACHE_KEY: 'k1' });
+    assert.strictEqual(unpacked.code, 0, unpacked.out.slice(-400));
+    assert.ok(fs.existsSync(path.join(live, 'wa-auth', 'wa-auth.db')), 'الشجرة التجريبية مش سليمة قبل المسح');
+
+    const wiped = await runBash('rm -rf data && mkdir -p data', live);
+    assert.strictEqual(wiped.code, 0, wiped.out.slice(-200));
+
+    const repacked = await runBash(`bash ${script} pack`, live, { STATE_CACHE_KEY: 'k2' });
+    assert.strictEqual(repacked.code, 0, repacked.out.slice(-400));
+
+    // 3) الحزمة الجديدة: الذاكرة راحت، والجلسة والبروفايل لسه.
+    const after = tmpdir('state-reset-after-');
+    fs.copyFileSync(path.join(live, 'state.enc'), path.join(after, 'state.enc'));
+    const restored = await runBash(`bash ${script} unpack`, after, { STATE_CACHE_KEY: 'k2' });
+    assert.strictEqual(restored.code, 0, restored.out.slice(-400));
+
+    assert.ok(!fs.existsSync(path.join(after, 'data', 'nolx.db')), 'قاعدة البيانات لسه في الحزمة — الذاكرة متمسحتش');
+    assert.strictEqual(fs.readFileSync(path.join(after, 'wa-auth', 'wa-auth.db'), 'utf8'), 'session', 'جلسة واتساب ضاعت مع المسح');
+    assert.strictEqual(fs.readFileSync(path.join(after, 'profiles', 'p1', 'x'), 'utf8'), 'prof', 'بروفايل المتصفح ضاع مع المسح');
+  });
+
+  await test('١٣٥. «استمر» على شغل ملغي: بيقول إنه ملغي ويعرض يرجّعه، والرجوع بقراره هو', async () => {
+    const h = makeReplyHarness();
+    try {
+      const task = h.store.tasks.create({ chatId: '111', objective: 'تقرير عن السوق', grantLevel: 1 });
+      h.store.tasks.setStatus(task.id, 'cancelled');
+      const before = h.store.db.get('SELECT count(*) AS n FROM tasks').n;
+
+      // ١) استمر على شغل ملغي: مفيش استكمال، مفيش مهمة جديدة، وسطر بيقول الحقيقة.
+      const a = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'اوكي استمر', isOwner: true, messageId: 400 });
+      assert.strictEqual(a.handled, 'continue_cancelled', JSON.stringify(a));
+      assert.strictEqual(h.resumeCalls.length, 0, 'شغل ملغي اترجع لوحده: ' + JSON.stringify(h.resumeCalls));
+      assert.strictEqual(h.store.db.get('SELECT count(*) AS n FROM tasks').n, before, 'اتعملت مهمة جديدة');
+      const said = String(h.texts[0] && h.texts[0].text);
+      assert.ok(said.includes('لغيه') && said.includes('أرجّعه'), 'السطر مش بيقول إنه ملغي ويعرض الرجوع: ' + said);
+      assert.strictEqual(h.store.db.get('SELECT status FROM tasks WHERE id = ?', [task.id]).status, 'cancelled', 'المهمة اتغيرت من غير قراره');
+
+      // ٢) «أيوه» منه بترجّع الشغل — بمساره (/resume)، مش بمهمة جديدة.
+      const b = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'أيوه', isOwner: true, messageId: 401 });
+      assert.strictEqual(b.handled, 'continue_restore', 'الموافقة مرجعتش الشغل: ' + JSON.stringify(b));
+      assert.deepStrictEqual(h.resumeCalls, ['/resume'], JSON.stringify(h.resumeCalls));
+      assert.strictEqual(h.store.db.get('SELECT count(*) AS n FROM tasks').n, before, 'الرجوع عمل مهمة زيادة');
+      assert.notStrictEqual(String(h.store.db.get('SELECT status FROM tasks WHERE id = ?', [task.id]).status), 'cancelled', 'المهمة لسه ملغية بعد الرجوع');
+
+      // ٣) العرض بيتقفل بعد أول موافقة: «أيوه» تانية مش بترجّع حاجة تاني.
+      await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'أيوه', isOwner: true, messageId: 402 });
+      assert.strictEqual(h.resumeCalls.length, 1, 'العرض فضل مفتوح: ' + JSON.stringify(h.resumeCalls));
+    } finally { h.store.db.close(); }
+  });
+
+  await test('١٣٦. رد فاضي من موديل بيفكر: سبب واضح (empty_reply) وميزانية واسعة كفاية للقرار', async () => {
+    const seen = [];
+    const provider = {
+      modelName: 'stub',
+      chat: async (args) => {
+        seen.push(args);
+        // نفس اللي بيحصل مع موديل بيصرف الميزانية على التفكير: نص فاضي.
+        return { message: { role: 'assistant', content: '' }, finishReason: 'length', usage: { prompt_tokens: 200, completion_tokens: 0, total_tokens: 200 } };
+      }
+    };
+    const h = makeReplyHarness({ provider });
+    try {
+      const res = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'شكرا', isOwner: true, messageId: 500 });
+      assert.strictEqual(res.handled, 'say', 'الرد الفاضي لازم ينزل للأرضية بكلام: ' + JSON.stringify(res));
+      assert.deepStrictEqual(h.texts.map((t) => t.text), ['العفو.'], JSON.stringify(h.texts));
+      assert.ok(h.logs.some((l) => l.includes('empty_reply')), 'الرد الفاضي مش مسجل بسبب واضح: ' + JSON.stringify(h.logs));
+      const audit = h.audits().find((a) => a.action === 'reply.text');
+      assert.ok(audit && audit.detail.includes('empty_reply'), 'التدقيق مش بيقول empty_reply: ' + JSON.stringify(audit));
+      // الميزانية لازم تسيب مساحة للتفكير قبل الـJSON.
+      assert.ok(seen[0] && Number(seen[0].maxTokens) >= 512, 'ميزانية القرار ضيقة: ' + (seen[0] && seen[0].maxTokens));
+    } finally { h.store.db.close(); }
+  });
+
+  await test('١٣٧. intent ناقص مش معناه chat: الأرضية بتحط النوع، والفشل بيوصّله', async () => {
+    const { parseDecision, floor, decideReply } = require('../src/bot/reply-mode');
+
+    // رد صح من غير intent، أو بـintent مش معروف: النوع null، مش chat.
+    assert.strictEqual(parseDecision('{"answer":"text","why":"x"}').intent, null);
+    assert.strictEqual(parseDecision('{"intent":"كلام","answer":"text"}').intent, null);
+
+    // مسار الموديل: الرد من غير نوع بياخد نوع الأرضية (طلب = request).
+    const d = await decideReply({
+      text: 'اعمل تقرير عن السوق', state: {},
+      provider: { chat: async () => ({ message: { role: 'assistant', content: '{"answer":"text"}' } }) }
+    });
+    assert.strictEqual(d.intent, 'request', 'النوع رجع ' + d.intent);
+
+    // مسار الفشل: من غير موديل، النوع بيوصل برضه (كان بيضيع ويبقى chat).
+    const f = await decideReply({ text: 'اعمل تقرير عن السوق', state: {}, provider: null });
+    assert.strictEqual(f.intent, 'request', 'الفشل ضيّع النوع: ' + f.intent);
+    assert.strictEqual((await decideReply({ text: 'شكرا', state: {}, provider: null })).intent, 'chat');
+
+    // الأرضية نفسها: كل فرع بيرجّع نوع، مفيش قرار من غير نوع.
+    for (const t of ['اعمل تقرير', 'فين الملف؟', 'شغال على ايه', 'كمّل', 'بص كنسل', 'شكرا', '👍', 'تمام', 'ازيك', '']) {
+      const intent = floor({ text: t }).intent;
+      assert.ok(typeof intent === 'string' && intent.length > 0, `«${t}» رجع من غير نوع`);
+    }
   });
 
   // ------------------------------------------------------------ التقرير

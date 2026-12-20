@@ -1,0 +1,44 @@
+name: reset-memory
+
+# مسح ذاكرة البوت من غير ما نمسح جلسة واتساب.
+#
+# الحالة كلها بتتحفظ في أرشيف واحد مشفّر (state.enc) فيه data/ (قاعدة البيانات:
+# المحادثات والمهام والذاكرة) وwa-auth/ (جلسة واتساب) وprofiles/ (جلسات
+# المتصفح). لو مسحنا الكاش كله، الجلسة بتروح كمان وصاحبه لازم يربط واتساب من
+# جديد. فبنفك الأرشيف، بنمسح data/ بس، وبنعيد نحزمه ونحفظه بكاش جديد بنفس
+# البادئة nolx-state- — والبوت بيرجع أحدث واحد.
+#
+# تشغيل يدوي بس. مفيش trigger تاني بالقصد.
+on:
+  workflow_dispatch:
+
+jobs:
+  reset:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: state.enc
+          key: nolx-state-${{ github.run_id }}
+          restore-keys: |
+            nolx-state-
+      - name: unpack, drop the database, repack
+        env:
+          STATE_CACHE_KEY: ${{ secrets.STATE_CACHE_KEY }}
+        run: |
+          set -euo pipefail
+          bash scripts/state-cache.sh unpack
+          echo "قبل المسح:"; ls -la data 2>/dev/null | head -5 || true
+          rm -rf data
+          mkdir -p data
+          bash scripts/state-cache.sh pack
+          echo "بعد المسح: data اتمسحت، wa-auth زي ما هو"
+          ls -d wa-auth profiles 2>/dev/null || true
+      - name: save the fresh state
+        uses: actions/cache/save@v4
+        with:
+          path: state.enc
+          key: nolx-state-reset-${{ github.run_id }}

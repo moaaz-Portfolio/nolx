@@ -4,6 +4,8 @@
 //   ١) أول التشغيل: لو فيه حلقة مستحقة، رسالة واحدة قصيرة.
 //   ٢) طول التشغيل: مؤقّت بيسأل نفس السؤال كل شوية، وبيسكت لو مفيش حاجة.
 // القاعدة اللي أهم من الميزة: مفيش رسالة من غير سبب، وواحدة كل فترة طويلة بالكتير.
+const copy = require('../bot/copy');
+
 const now = () => new Date().toISOString();
 
 function createNudger({ db, loops, resume, channels, config, logger }) {
@@ -37,15 +39,17 @@ function createNudger({ db, loops, resume, channels, config, logger }) {
     return ms >= 0 && ms < cooldownMin * 60000;
   }
 
-  // رسالة قصيرة بلهجته: إيه اللي مستني، وإيه اللي محتاجه منه.
+  // رسالة قصيرة بلهجته: إيه اللي مستني، وإيه اللي محتاجه منه. الصيغة بتتغير
+  // مع كل متابعة، عشان نفس الجملة مرتين تبقى إزعاج مش متابعة.
   function compose(loop) {
-    const head = loop.kind === 'question'
-      ? `سألتك سؤال ولسه مستني: ${loop.summary}`
+    const attempt = Number(loop.nudges || 0) + 1;
+    const body = loop.kind === 'question'
+      ? copy.nudge.question({ summary: loop.summary, attempt })
       : loop.kind === 'promise'
-        ? `قلتلك إني هعمل حاجة ولسه ما خلصتهاش: ${loop.summary}`
-        : `فاضل من اللي كنا فيه: ${loop.summary}`;
-    const tail = loop.ask ? `\n${loop.ask}` : '\nتحب نكمل فيه؟';
-    return `${head}${tail}`;
+        ? copy.nudge.promise({ summary: loop.summary })
+        : copy.nudge.unfinished({ summary: loop.summary });
+    const tail = loop.ask ? `\n${loop.ask}` : '';
+    return `${body}${tail}`;
   }
 
   function resumeDue() {
@@ -61,7 +65,7 @@ function createNudger({ db, loops, resume, channels, config, logger }) {
 
   // كنا واقفين عند… — سطر واحد بس، وبعد كده السطر ده ميتفتحش تاني لوحده.
   async function sendResume(point) {
-    const text = `كنا واقفين عند: ${String(point.line).slice(0, 240)}\nتحب نكمل فيه؟`;
+    const text = copy.nudge.resume({ line: point.line, attempt: 1 });
     try {
       await channels.sendMessage(point.chat_id, text);
     } catch (err) {

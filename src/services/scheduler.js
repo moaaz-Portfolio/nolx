@@ -2,6 +2,8 @@
 // مهام مؤقتة: صاحبك بيقول "كل يوم الصبح لخّصلي الأخبار" أو "بعد ساعة افتكرني".
 // المجدول بيفحص كل ٣٠ ثانية المهام اللي وقتها جه، بينفذها كأنها مهمة عادية،
 // وبيسجل النتيجة ويبعت الرد على تليجرام.
+const copy = require('../bot/copy');
+
 const now = () => new Date().toISOString();
 
 function createScheduler({ db, config, agent, tasks, tg, logger }) {
@@ -22,11 +24,12 @@ function createScheduler({ db, config, agent, tasks, tg, logger }) {
       const res = await agent.run({ task, chatId: row.chat_id, userText: row.prompt });
       text = res.text;
     } catch (err) {
-      text = `فشلت المهمة المجدولة: ${err.message}`;
+      text = copy.services.scheduledFailed;
       logger.error('scheduler: مهمة فشلت', row.id, err.message);
     }
     try {
-      await tg.sendMessage(row.chat_id, `⏰ ${row.prompt}\n\n${text}`);
+      // مفيش إعادة لطلب صاحبه في الرسالة: هو عارفه، والتكرار بيسخّف الرد.
+      await tg.sendMessage(row.chat_id, copy.services.scheduledDone({ text }));
     } catch (err) {
       logger.error('scheduler: مقدرتش أبعت النتيجة', err.message);
     }

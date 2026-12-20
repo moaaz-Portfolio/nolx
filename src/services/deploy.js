@@ -3,6 +3,7 @@
 // يجربها، ويسأله اشتغلت ولا لأ. رسالة واحدة، ومش بتتراكم.
 const now = () => new Date().toISOString();
 const fs = require('fs');
+const copy = require('../bot/copy');
 
 // بنحوّل عناوين الكوميتات لكلام عادي. مفيش أرقام نسخ ولا هاشات في الرسالة.
 const PHRASES = [
@@ -91,9 +92,7 @@ function createDeploy({ db, config, channels, nudger, loops, logger }) {
   }
 
   function compose(subjects) {
-    const what = summarise(subjects);
-    const hint = tryHint(subjects);
-    return `بقى فيه: ${what}.\nجرّب: ${hint}.\nاشتغل ولا لأ؟`;
+    return copy.services.deployCheckin({ what: summarise(subjects), hint: tryHint(subjects) });
   }
 
   async function runStart() {

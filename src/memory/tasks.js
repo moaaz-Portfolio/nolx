@@ -78,6 +78,13 @@ function createTasks(db) {
       return r.lastInsertRowid;
     },
 
+    // نيّة: بنكتب صف قبل ما الأداة تشتغل، ونقفله بعد ما ترجع. لو العملية ماتت
+    // في النص، الصف بيفضل مفتوح — وده اللي بيمنع فعل خطير يتنفذ مرتين.
+    markToolCall(id, { ok, error = null, errorClass = null, ms = null }) {
+      db.run('UPDATE tool_calls SET ok = ?, error = ?, error_class = ?, ms = ? WHERE id = ?',
+        [ok ? 1 : 0, error, errorClass, ms, Number(id)]);
+    },
+
     recordToolResult({ toolCallId, taskId, content, truncated = false }) {
       db.run('INSERT INTO tool_results (tool_call_id, task_id, content, truncated, created_at) VALUES (?,?,?,?,?)',
         [toolCallId, taskId, String(content == null ? '' : content), truncated ? 1 : 0, now()]);

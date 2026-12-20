@@ -86,7 +86,10 @@ async function openUrl(args, ctx) {
 
 // خطر الفعل بيتحدد من اللي بيعمله، مش من اسم الأداة. ضغطة على "اشتري" أو
 // "ادفع" مش زي ضغطة على "التالي" — والتانية محتاجة موافقته.
-const PAY_INTENT = /(pay|order|buy|checkout|purchase|confirm|delete|remove|transfer|subscribe|ادفع|اشتري|اشترى|أكد|تأكيد|احذف|امسح|تحويل|اشترك)/i;
+// كلمات الفعل والاسم الاتنين: "احذف" و"حذف" و"حذف الحساب" كلهم نفس الفعل.
+// القايمة دي مش الحكم الوحيد — العنصر نفسه بيتقرا وقت الضغط (اسمه ودوره)،
+// عشان أي صياغة مش في القايمة تفضل خطر 3 برضه.
+const PAY_INTENT = /(pay|order|buy|checkout|purchase|confirm|delete|remove|transfer|subscribe|payment|ادفع|دفع|اشتري|اشترى|شراء|أكد|تأكيد|احذف|حذف|امسح|مسح|إلغاء|الغاء|تحويل|اشترك|اشتراك|حظر)/i;
 const RISKY_INTENTS = ['pay', 'order', 'buy', 'checkout', 'purchase', 'confirm', 'delete', 'remove', 'transfer', 'subscribe'];
 
 function clickRisk(args = {}) {
@@ -97,10 +100,15 @@ function clickRisk(args = {}) {
   return 1;
 }
 
+const SECRET_FIELD = /(pass|pwd|otp|pin|code|secret|token|one-?time|باسورد|باسوورد|كلمة\s*السر|كلمة\s*المرور|الرمز|رمز|كود)/i;
+
 function typeRisk(args = {}) {
   if (args.submit === true) return 3;
   const intent = String(args.intent || '').toLowerCase();
   if (RISKY_INTENTS.includes(intent)) return 3;
+  // كتابة في خانة سرية = إدخال بيانات دخول، ودي خطر 2 مش 1
+  const hint = [args.placeholder, args.name, args.selector, args.role].filter(Boolean).join(' ');
+  if (SECRET_FIELD.test(hint)) return 2;
   return 1;
 }
 
@@ -123,6 +131,12 @@ async function click(args, ctx) {
     const covered = await nav.coveredBy(page, found.locator);
     if (covered) {
       return `العنصر مغطى بـ«${covered}» (طبقة كوكيز/مودال). دوّر على زرار «أوافق/قبول/إغلاق» واضغطه الأول، وبعدها جرّب تاني.`;
+    }
+    // الخطر من العنصر نفسه، مش من كلام الموديل: اسمه ودوره، وفورم لو فيه.
+    const target = await nav.describeTarget(found.locator);
+    const elementRisk = (PAY_INTENT.test(target.name) || /(pay|order|delete|remove|checkout)/i.test(target.formAction || '')) ? 3 : 0;
+    if (elementRisk >= 3 && Number(ctx.approvedRisk || 0) < 3) {
+      return `العنصر اللي هضغطه اسمه «${target.name}» (${target.role}) — ده فعل حساس (دفع/حذف/تأكيد) ومحتاج موافقة. مش هضغطه من غير موافقة.`;
     }
     await found.locator.click({ timeout: Math.min(8000, ctx.config.browser.timeoutMs) });
     if (args.wait_ms) await page.waitForTimeout(Math.min(15000, args.wait_ms));
@@ -155,7 +169,11 @@ async function type(args, ctx) {
 
     if (!res.ok) {
       const field = await typing.describeField(found.locator, args.field_index);
-      return typing.askMessage({ field, value, tries: res.attempts || [] });
+      const secret = await typing.isSensitiveField(found.locator);
+      return typing.askMessage({
+        field, value: secret ? '' : value, tries: res.attempts || [],
+        reason: secret ? 'الخانة سرية فمش هطلب منك تكتب القيمة في الشات.' : ''
+      });
     }
 
     if (args.submit) {
@@ -167,9 +185,13 @@ async function type(args, ctx) {
     const summary = await nav.pageSummary(page);
     const code = res.boxes ? String((res.values || []).join('')) : null;
     const how = res.boxes ? ` — ${res.boxes} خانات كود، اتكتب رقم في كل خانة (${res.via})` : '';
-    const checked = code !== null
-      ? `واتأكدت إن الخانات فيها الكود: "${code}"`
-      : `واتأكدت إن القيمة موجودة: "${typing.valueForAsk(res.value, 'text')}"`;
+    // خانة سرية (باسورد/PIN/كود): بنأكد إن الكتابة حصلت من غير ما نطبع القيمة
+    const sensitive = await typing.isSensitiveField(found.locator);
+    const checked = sensitive
+      ? 'واتأكدت إن القيمة اتكتبت (مخفية — خانة سرية، مش هطبعها)'
+      : code !== null
+        ? `واتأكدت إن الخانات فيها الكود: "${code}"`
+        : `واتأكدت إن القيمة موجودة: "${typing.valueForAsk(res.value, 'text')}"`;
     return `كتبت في الخانة (${found.via}${how}) ${checked}${args.submit ? ' ودست Enter' : ''}.\nالرابط الحالي: ${summary.url}\n\n${nav.fieldsBlock(summary.fields)}\n\n${truncate(summary.text.trim(), 1200)}`;
   } catch (err) {
     return `فشل الكتابة: ${browserMissingMessage(err)}`;

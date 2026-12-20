@@ -57,6 +57,11 @@ function createRunner({ db, config, logger, jobs, channels }) {
   }
 
   function spawnJob(job) {
+    // عامل واحد لكل شغل: لو فيه عامل مسجل بالفعل، مفيش عامل تاني لنفس الشغل.
+    if (children.has(job.id)) {
+      logger.warn(`jobs: شغل #${job.id} ليه عامل شغال بالفعل — مش هفتح عامل تاني`);
+      return false;
+    }
     spawns.set(job.id, (spawns.get(job.id) || 0) + 1);
     const out = fs.openSync(logFile(), 'a');
     let child;

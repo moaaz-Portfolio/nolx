@@ -38,6 +38,7 @@ const { qrToPng } = require('./src/bot/whatsapp-auth');
 const { deleteQuietly } = require('./src/utils/files');
 const fs = require('fs');
 const { RISK } = require('./src/security/permissions');
+const copy = require('./src/bot/copy');
 
 function fail(message) {
   logger.error(message);
@@ -56,7 +57,8 @@ async function receiveFile(tg, msg, caption) {
   const MAX_BYTES = 20 * 1024 * 1024;
   const label = (doc && (doc.file_name || doc.file_id)) || 'ملف';
   if (doc.file_size && doc.file_size > MAX_BYTES) {
-    return `${caption}\n[صاحبك بعت ملف أكبر من 20 ميجا (${label})، مش هينفع أستلمه من تليجرام.]`;
+    const note = copy.model.fileTooBig({ name: label, mb: 20 });
+    return caption ? `${caption}\n${note}` : note;
   }
   const rawName = doc.file_name || (isPhoto ? `photo-${msg.message_id}.jpg` : `file-${msg.message_id}`);
   // اسم الملف بييجي من برّه: بنشيل أي حاجة تصلح مسار، وبنقصّره
@@ -70,12 +72,13 @@ async function receiveFile(tg, msg, caption) {
     const got = await tg.downloadFile(doc.file_id, dest);
     logger.info(`ملف داخل اتحفظ: ${rel} (${got.bytes} بايت)`);
     const note = isPhoto
-      ? `[صاحبك بعت صورة اتحفظت عندك: ${rel} — ${got.bytes} بايت. استخدم view_image بالمسار ده عشان تشوفها.]`
-      : `[ملف من صاحبك اتحفظ عندك: ${rel} — ${got.bytes} بايت. استخدم read_file بالمسار ده عشان تقراه.]`;
-    return caption ? `${caption}\n${note}` : `${note} قولي إيه اللي فيه.`;
+      ? copy.model.fileSavedPhoto({ rel, bytes: got.bytes })
+      : copy.model.fileSavedDoc({ rel, bytes: got.bytes });
+    return caption ? `${caption}\n${note}` : note;
   } catch (err) {
     logger.warn('تنزيل الملف فشل —', err.message);
-    return `${caption}\n[صاحبك بعت ${isPhoto ? 'صورة' : 'ملف'} (${label}) بس التنزيل فشل: ${err.message}]`;
+    const note = copy.model.fileDownloadFailed({ kind: isPhoto ? 'الصورة' : 'الملف', reason: err.message });
+    return caption ? `${caption}\n${note}` : note;
   }
 }
 
@@ -111,6 +114,17 @@ async function main() {
   if (db.corruption) {
     logger.error(`قاعدة البيانات كانت تالفة (${db.corruption.reason}) — اتنقلت لـ ${db.corruption.movedTo}، وبدأنا قاعدة جديدة`);
   }
+  // أسرار اتخزنت قبل ما الحاجز يتعمل: اتنضفت وقت فتح القاعدة. بنسجل الأرقام
+  // بس — ولا قيمة ولا جزء منها بيدخل اللوج.
+  const scrub = db.secretScrub;
+  if (scrub && scrub.total) {
+    logger.warn(`شيلت أسرار من ${scrub.total} سطر قديم (رسايل ${scrub.messages}، مهام ${scrub.tasks}، شغل ${scrub.jobs})`);
+    try {
+      db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
+        [null, 'system', 'secret.scrubbed', `رسايل ${scrub.messages}، مهام ${scrub.tasks}، شغل ${scrub.jobs}`, new Date().toISOString()]);
+      conversations.setSession('secret_scrub_notice', String(scrub.total));
+    } catch (_) {}
+  }
 
   const tasks = createTasks(db);
   const conversations = createConversations(db);
@@ -132,7 +146,7 @@ async function main() {
       onQr: (qr, meta) => deliverQr(qr, meta),
       onPairingCode: (code, meta) => deliverPairingCode(code, meta),
       onQrBlocked: (info) => deliverQrBlocked(info),
-      onReady: (info) => notifyOwner(`✅ واتساب اتوصل${info && info.isNewLogin ? ' (جهاز جديد اتضاف)' : ''}. ابعت رسالتك عادي.`),
+      onReady: (info) => notifyOwner(info && info.isNewLogin ? copy.services.whatsappNewDevice : copy.services.whatsappConnected),
       onFatal: (reason) => onWhatsAppFatal(reason),
       // سجل القناة في نفس جدول التدقيق: كل وصل وقطع وسبب، عشان يبان بعدين
       // ليه الجلسة قفلت من غير ما حد يقرا لوج Actions.
@@ -164,7 +178,7 @@ async function main() {
   // ميدوسوش على بعض، ورد صاحبك بيروح للمهمة اللي سألت.
   const askKey = (chatId, taskId) => `ask:${chatId}:${taskId == null ? 'any' : taskId}`;
   const ask = async (chatId, question, timeoutMs, taskId) => {
-    await channels.sendMessage(chatId, `❓ ${question}`);
+    await channels.sendMessage(chatId, copy.chat.askPrefix(question));
     return human.waitFor(askKey(chatId, taskId), timeoutMs);
   };
 
@@ -194,7 +208,9 @@ async function main() {
   nudger.start();
 
   const handler = createHandler({
-    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human, loops, resume, deploy, jobs, jobsRunner
+    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human, loops, resume, deploy, jobs, jobsRunner,
+    // قرار الرد بياخد لفة موديل صغيرة، فالمزوّد لازم يوصل للمعالج.
+    provider
   });
   handlerRef = handler;
 
@@ -216,6 +232,30 @@ async function main() {
   const interrupted = recovery.markInterrupted();
   if (interrupted) logger.warn(`فيه ${interrupted} مهمة كانت شغالة وقت الإغلاق — اتحولت لـinterrupted. /resume بيكملها.`);
 
+  // موافقات من تشغيل قديم: بتتقفل عند الإقلاع بدل ما تفضل قابلة للضغط
+  try {
+    const swept = approvals.sweep();
+    if (swept.expired || swept.cancelled) logger.warn(`approvals: ${swept.expired} منتهية و${swept.cancelled} معلقة لمهمة مش شغالة — اتقفلوا`);
+  } catch (err) { logger.warn('approvals sweep failed: ' + err.message); }
+
+  // مهمة اتقطعت مع نهاية التشغيل: بيتبلغ عنها مرة واحدة، وبتتحول حلقة مفتوحة
+  if (interrupted) {
+    try {
+      const rows = db.all("SELECT id, chat_id, channel, objective FROM tasks WHERE status = 'interrupted' ORDER BY id DESC LIMIT 5");
+      for (const row of rows) {
+        try {
+          await notifyOwner(`كنت شغال على «${String(row.objective || '').slice(0, 80)}» واتقطعت مع نهاية التشغيل. اكتب /resume وأنا أكمل من نفس المكان.`);
+        } catch (_) {}
+        try {
+          if (loops) loops.create({
+            chatId: String(row.chat_id), kind: 'unfinished', summary: String(row.objective || '').slice(0, 200),
+            ask: 'أكمل؟ اكتب /resume.', dueInMinutes: 30, taskId: row.id
+          });
+        } catch (_) {}
+      }
+    } catch (err) { logger.warn('interrupted notice failed: ' + err.message); }
+  }
+
   // ---------------------------------------------------------------- واتساب
   const qrFile = path.join(config.storage.output, 'wa-qr.png');
   let qrIntroSent = false;
@@ -236,12 +276,14 @@ async function main() {
     conversations.setSession('db_corrupt_notice', db.corruption.movedTo || '1');
   }
   if (tg && conversations.getSession('db_corrupt_notice')) {
-    await notifyOwner([
-      '⚠️ قاعدة البيانات كانت تالفة في التشغيل ده، فبدأت واحدة جديدة نضيفة.',
-      'الشغل والملاحظات القديمة اللي كانت جواها مش موجودة دلوقتي.',
-      'لو حصل تاني هقولك.'
-    ].join('\n'));
+    await notifyOwner(copy.services.dbCorrupt);
     conversations.setSession('db_corrupt_notice', '');
+  }
+
+  // أسرار كانت متخزنة في رسايل قديمة: بنقوله مرة واحدة إنها اتشالت من السجل.
+  if (conversations.getSession('secret_scrub_notice')) {
+    await notifyOwner(copy.services.secretsScrubbed);
+    conversations.setSession('secret_scrub_notice', '');
   }
 
   // كود الربط بيتبعت نص على تليجرام. صاحب البوت بيكتبه على الموبايل، مش
@@ -249,14 +291,7 @@ async function main() {
   async function deliverPairingCode(code, meta) {
     const number = config.whatsapp.pairNumber;
     const pretty = String(code || '').trim();
-    await notifyOwner([
-      `📲 كود ربط واتساب: ${pretty}`,
-      '',
-      `على الموبايل اللي فيه الرقم ${number}:`,
-      'واتساب ← الإعدادات ← الأجهزة المرتبطة ← ربط جهاز ← ربط برقم الهاتف ← اكتب الكود.',
-      '',
-      'الكود بيبقى صالح دقايق قليلة. لو انتهى قبل ما تكتبه، هبعتلك واحد جديد لوحده.'
-    ].join('\n'));
+    await notifyOwner(copy.services.pairingCode({ code: pretty, number }));
     logger.info(`واتساب: كود الربط اتبعت على تليجرام (محاولة ${meta && meta.attempt})`);
   }
 
@@ -264,12 +299,7 @@ async function main() {
   // وإيه اللي محتاجينه — من غير صورة يمسحها.
   async function deliverQrBlocked(info) {
     const reason = info && info.reason ? ` (السبب: ${info.reason})` : '';
-    await notifyOwner([
-      '🔒 واتساب محتاج ربط جديد، وكود الربط مشتغلش' + reason + '.',
-      '',
-      'مش هبعتلك صورة QR — إنت طلبت كود. لو عايز تمسح الصورة، فعّل WA_QR_FALLBACK=1.',
-      'غير كده: استنى التشغيل الجاي وأنا هحاول أبعت كود ربط جديد.'
-    ].join('\n'));
+    await notifyOwner(copy.services.qrBlocked({ reason: (info && info.reason) || '' }));
   }
 
   async function deliverQr(qr, meta) {
@@ -310,14 +340,7 @@ async function main() {
   }
 
   async function onWhatsAppFatal(reason) {
-    const map = {
-      loggedOut: 'واتساب: الجلسة اتلغت من الموبايل (الجهاز اتشال من الأجهزة المرتبطة). مش هعيد المحاولة بجلسة ميتة — التشغيل الجاي بيطلع QR جديد تمسحه.',
-      forbidden: 'واتساب: الحساب مرفوض (403). غالبًا الرقم محظور. مش هعيد المحاولة.',
-      multideviceMismatch: 'واتساب: مشكلة توافق في الجهاز المرتبط (411). لازم مسح جديد.',
-      connectionReplaced: 'واتساب: نسخة تانية فتحت بنفس الجلسة (440). قفلت القناة عشان الاتنين ميتخانقوش.',
-      reconnectLimit: 'واتساب: الاتصال بيفصل ورا بعضه. وقفت المحاولات في التشغيل ده بدل ما أفضل أعيد وأخلي الرقم يتحظر. التشغيل الجاي هيحاول من الأول.',
-      pairTimeout: 'واتساب: الـQR ماتمسحش في الوقت المحدد. قفلت القناة بدل ما أفضل أطلب مسح. شغّل تاني لما تكون جاهز تمسح.'
-    };
+    const map = copy.services.whatsappFatal;
     await notifyOwner(map[reason] || `واتساب قفل: ${reason}`);
   }
 
@@ -440,6 +463,9 @@ async function main() {
           text,
           isOwner: isOwner(fromId),
           channel: 'telegram',
+          // رقم الرسالة هو اللي الرياكت بيترمى عليه. من غيره البوت بيسكت
+          // أو بيكتب بدل ما يريأكت.
+          messageId: msg.message_id,
           displayName: (msg.from && msg.from.first_name) || null,
           username: (msg.from && msg.from.username) || null
         }).catch((err) => logger.error('update failed', err.stack || err.message));
@@ -447,6 +473,17 @@ async function main() {
     }
   }
 }
+
+// Node 22 بيقفل العملية على أي promise مردودة من غير ما حد يمسكها. في تشغيل
+// ٥ ساعات ده معناه إن البوت بيموت ويسكت لآخر التشغيل، والتشغيل نفسه يبان ناجح.
+process.on('unhandledRejection', (err) => {
+  logger.error('promise مردودة من غير ما حد يمسكها — ' + ((err && err.stack) || err));
+});
+process.on('uncaughtException', (err) => {
+  logger.error('خطأ مش متمسوك — ' + ((err && err.stack) || err));
+  // بنقفل بنفس مسار الإغلاق العادي عشان الحالة تتكتب قبل الخروج
+  try { process.kill(process.pid, 'SIGTERM'); } catch (_) { process.exit(1); }
+});
 
 main().catch((err) => {
   logger.error('فشل التشغيل:', err.stack || err.message);

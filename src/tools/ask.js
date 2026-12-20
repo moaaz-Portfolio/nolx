@@ -19,7 +19,7 @@ module.exports = {
     const asks = ctx.asks || null;
 
     if (asks && asks.declined(ctx.chatId, question)) {
-      return 'صاحبك رفض السؤال ده قبل كده، ومينفعش يتكرر. متسألوش تاني: اعرض بديل، أو كمّل من غير الحاجة دي وقول إيه اللي هيتأجل.';
+      return 'السؤال ده اترفض قبل كده، ومينفعش يتكرر. متسألوش تاني: اعرض بديل، أو كمّل من غير الحاجة دي وقول إيه اللي هيتأجل.';
     }
     if (asks && asks.attempts(ctx.chatId) >= asks.MAX_ASKS) {
       return 'سألته مرتين ومردش. متسألوش تالت: السؤال متسجل في الحلقات المفتوحة، وكمّل بأي بديل متاح أو قول إنك مستني.';
@@ -46,10 +46,10 @@ module.exports = {
 
     if (asks && /^(لا|لأ|بلاش|مش عايز|مش عاوز|مش محتاج|سيبك|مش مهم|مش دلوقتي|خلاص)(\s|$|[.!،,؟?])/i.test(String(res.value).trim())) {
       asks.decline(ctx.chatId, question);
-      return `صاحبك رفض: "${String(res.value).slice(0, 120)}". متسألوش عن ده تاني في المهمة دي — اعرض بديل أو كمّل من غيره.`;
+      return `رد الرفض: "${String(res.value).slice(0, 120)}". متسألوش عن ده تاني في المهمة دي — اعرض بديل أو كمّل من غيره.`;
     }
 
     if (asks) asks.clear(ctx.chatId);
-    return `رد صاحبك: ${res.value}`;
+    return `ردّه: ${res.value}`;
   }
 };

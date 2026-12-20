@@ -1,0 +1,87 @@
+name: model-probe
+
+# كل سؤال عن الموديل بيتسأل الـAPI نفسه، مش الكارت ولا الإعدادات.
+#
+# jobs:
+#   probe                        — أي موديل المفتاح بيغطيه (كود HTTP لكل واحد)
+#   probe-through-bot-client     — البوت نفسه يقدر يكلمه؟ (نفس العميل ونفس البادي،
+#                                  وreasoning_effort زي ما main بيبعته)
+#   probe-decision-through-bot   — قرار الرد جاي من الموديل ولا من الأرضية؟
+#                                  (ده اللي بيمسك الحالة اللي البوت بيبان شغال
+#                                  فيها وهو بيرجع للأرضية كل رسالة)
+#
+# تشغيل يدوي بس، ومفيش أي سر بيتطبع في اللوج.
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: 'أسماء الموديلات مفصولة بفاصلة (للفحص الأول)'
+        type: string
+        default: 'gemini-helium,gemini-3.5-flash-lite,gemini-3.8-flash,gemini-3.1-flash-lite'
+      client_model:
+        description: 'الموديل اللي الفحص بيمشي على عميل البوت (يفضى = BENCH_MODEL_NAME)'
+        type: string
+        default: ''
+      decision_timeout_ms:
+        description: 'مهلة قرار الرد بالمللي ثانية'
+        type: string
+        default: '3500'
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: ask the api which models the key covers
+        env:
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          BASE: ${{ vars.BENCH_MODEL_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
+          MODELS: ${{ inputs.models }}
+        run: |
+          set -uo pipefail
+          echo "base: $BASE"
+          IFS=',' read -ra LIST <<< "$MODELS"
+          for m in "${LIST[@]}"; do
+            body=$(printf '{"model":"%s","messages":[{"role":"user","content":"قول كلمة واحدة: تمام"}],"max_tokens":16}' "$m")
+            code=$(curl -sS -o /tmp/out.json -w '%{http_code}' "$BASE/chat/completions" \
+              -H "Authorization: Bearer $MODEL_API_KEY" -H 'Content-Type: application/json' -d "$body")
+            echo "=== $m -> HTTP $code"
+            head -c 400 /tmp/out.json; echo
+          done
+
+  probe-through-bot-client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: install deps
+        run: npm install --no-audit --no-fund --omit=optional
+      - name: probe with the bot client
+        env:
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          MODEL_NAME: ${{ inputs.client_model || vars.BENCH_MODEL_NAME || 'gemini-helium' }}
+          MODEL_BASE_URL: ${{ vars.BENCH_MODEL_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
+          REASONING_EFFORT: low
+        run: node scripts/probe-model.js
+
+  probe-decision-through-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: install deps
+        run: npm install --no-audit --no-fund --omit=optional
+      - name: probe the reply decision
+        env:
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          MODEL_NAME: ${{ inputs.client_model || vars.BENCH_MODEL_NAME || 'gemini-helium' }}
+          MODEL_BASE_URL: ${{ vars.BENCH_MODEL_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
+          REASONING_EFFORT: low
+          DECISION_TIMEOUT_MS: ${{ inputs.decision_timeout_ms || '3500' }}
+        run: node scripts/probe-decision.js

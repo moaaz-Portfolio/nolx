@@ -17,7 +17,7 @@ function readBody(req) {
 
 async function startFakeTelegram() {
   const token = 'TEST:TOKEN';
-  const state = { updates: [], sent: [], edits: [], deleted: [], callbacks: [], files: {}, nextUpdateId: 1, getUpdatesCalls: 0 };
+  const state = { updates: [], sent: [], edits: [], deleted: [], callbacks: [], reactions: [], reactionFailure: null, files: {}, nextUpdateId: 1, getUpdatesCalls: 0 };
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
@@ -66,6 +66,18 @@ async function startFakeTelegram() {
     if (method === 'editMessageText') {
       state.edits.push({ chatId: json.chat_id, messageId: json.message_id, text: json.text });
       return ok({ message_id: json.message_id, text: json.text });
+    }
+    if (method === 'setMessageReaction') {
+      // نفس عقد تليجرام: ok:false مع وصف عند الرفض (رسالة قديمة، نوع شات مش
+      // مسموح، إيموجي برّه الليستة). الاختبار بيقلب reactionFailure عشان
+      // يتأكد إن القرار بيعرف ينزل لكلام أو سكوت من غير كراش.
+      if (state.reactionFailure) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: false, description: state.reactionFailure }));
+      }
+      const first = Array.isArray(json.reaction) ? json.reaction[0] : null;
+      state.reactions.push({ chatId: json.chat_id, messageId: json.message_id, emoji: first ? first.emoji : null });
+      return ok(true);
     }
     if (method === 'deleteMessage') {
       state.deleted.push({ chatId: json.chat_id, messageId: json.message_id });
@@ -202,7 +214,28 @@ async function startFakeModel(script = []) {
       }));
     }
 
+    // قرار الرد طلب تاني خالص: بياخد رد افتراضي (text) ومبيستهلكش سكربت
+    // المهمة، عشان سكربتات الاختبارات القديمة تفضل زي ما هي.
+    const firstMsg = String(((json.messages || [])[0] || {}).content || '');
+    if (firstMsg.includes('بتقرر شكل الرد')) {
+      state.decisions = state.decisions || [];
+      state.decisions.push(json.messages);
+      const decided = state.decisionReply
+        ? await state.decisionReply(json.messages)
+        : { role: 'assistant', content: '{"mode":"text","why":"fake"}' };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      state.decisionRequests = (state.decisionRequests || 0) + 1;
+      return res.end(JSON.stringify({
+        id: 'chatcmpl-fake-decision',
+        object: 'chat.completion',
+        model: json.model || 'fake-model',
+        choices: [{ index: 0, message: decided, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 140, completion_tokens: 8, total_tokens: 148 }
+      }));
+    }
+
     state.requests.push({ messages: json.messages, tools: json.tools, body: json });
+
 
     const item = state.script[Math.min(state.served, state.script.length - 1)];
     state.served++;

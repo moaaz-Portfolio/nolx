@@ -22,3 +22,72 @@ jobs:
             exit 1
           fi
           echo "مفيش حالة خاصة في جيت"
+
+  no-conflict-markers:
+    # commit فيه علامات تعارض = ملف Node مش هيتقرا أصلاً. ده حصل فعلاً على main
+    # واتقال إن السويت أخضر وهو مش شغال.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: no conflict markers
+        run: |
+          set -euo pipefail
+          bad=$(grep -rln -E '^(<<<<<<< |=======$|>>>>>>> )' --include='*.js' --include='*.json' --include='*.yml' --include='*.md' --include='*.sh' . | grep -v node_modules || true)
+          if [ -n "$bad" ]; then
+            echo "::error::علامات تعارض في الملفات دي:"
+            echo "$bad"
+            exit 1
+          fi
+          echo "مفيش علامات تعارض"
+
+  tests:
+    # السويت لازم يشتغل على main وعلى أي PR. قبل كده كان أي دمج مكسور يبان أخضر.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: install deps
+        run: npm install --no-audit --no-fund --omit=optional
+      - name: run suite
+        run: node tests/run.js
+
+  browser-tests:
+    # تيستات المتصفح بتتخطى من غير درايفر، فجوب الـtests فوق يقدر يبقى أخضر
+    # والمتصفح ما اشتغلش ولا مرة. الجوب ده بينزّل المتصفح بنفس نسخة playwright
+    # اللي في package.json، وبيشغّل السويت بـBROWSER_TESTS=1 — يعني غياب
+    # المتصفح فشل مش تخطي.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: install deps
+        run: npm install --no-audit --no-fund --omit=optional
+      - name: install browser (patchright pinned to package.json playwright, else playwright)
+        run: |
+          set -euo pipefail
+          ver=$(node -p "require('./package.json').optionalDependencies.playwright")
+          echo "نسخة playwright في package.json: $ver"
+          # من غير --with-deps: ده بينادي apt على مستودع مايكروسوفت، والرَنَر
+          # بيرجع 403 عليه (حصل فعلاً على ubuntu-26.04). مكتبات النظام موجودة
+          # على الرَنَر أصلاً، وبننزل المتصفح نفسه بس.
+          if npm install --no-audit --no-fund "patchright@${ver}" && npx patchright install chromium; then
+            echo "استخدمت patchright@${ver}"
+            echo "BROWSER_ENGINE=patchright" >> "$GITHUB_ENV"
+          else
+            echo "::warning::patchright@${ver} مشتغلش — بننزل playwright بنفس النسخة"
+            npm install --no-audit --no-fund "playwright@${ver}"
+            npx playwright install chromium
+            echo "BROWSER_ENGINE=playwright" >> "$GITHUB_ENV"
+          fi
+      - name: prove the driver is really there
+        run: |
+          set -euo pipefail
+          node -e "const n=process.env.BROWSER_ENGINE||'patchright';const m=require(n);const p=m.chromium.executablePath();if(!require('fs').existsSync(p)){console.error('المتصفح مش موجود: '+p);process.exit(1)}console.log('درايفر جاهز: '+n+' -> '+p)"
+      - name: run suite with browser tests required
+        env:
+          BROWSER_TESTS: '1'
+        run: node tests/run.js

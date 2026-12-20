@@ -213,6 +213,7 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
         if (onInbound) {
           await onInbound({
             chatKey, fromId: jidOf(chatKey), text, channel: 'whatsapp',
+            messageId: key && key.id ? key.id : null,
             isOwner: true, displayName: msg.pushName || null
           });
         }
@@ -514,6 +515,10 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
   return {
     name: 'whatsapp',
     supportsInlineButtons: false,
+    // واتساب (Baileys) عنده رياكت في الـAPI، بس إحنا مش جرّبناه على سوكيت
+    // حقيقي بالنسخة اللي شغالة عندنا. لحد ما يتجرّب، القرار بيرجع لكلام أو
+    // سكوت بدل ما يبعت حاجة ممكن تفشل بصمت.
+    supportsReactions: false,
     sendMessage,
     editMessage,
     deleteMessage,

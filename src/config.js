@@ -154,6 +154,11 @@ function load() {
       timeoutMs: num(env.MODEL_TIMEOUT_MS, 120000),
       extraBody: {}
     },
+    replyMode: {
+      // سقف وقت قرار الرد. القرار لفة موديل صغيرة قبل كل رسالة؛ لو اتأخر عن
+      // كده الأرضية بتقرر وبيوصل كلام — مفيش رسالة بتضيع عشان الموديل اتأخر.
+      timeoutMs: num(env.REPLY_DECISION_TIMEOUT_MS, 3500)
+    },
     search: {
       provider: env.SEARCH_PROVIDER || 'auto',
       count: num(env.SEARCH_COUNT, 5),

@@ -17,6 +17,7 @@ const CANCEL_PHRASE = /(لأ\s*خلاص|لا\s*خلاص|مش\s*عايز(ه)?(\s*
 // "كمّل" بعد توقف = استكمال، مش كلام عادي.
 const CONTINUE_WORD = /^(كمّل|كمل|كمّل\s*كده|كمل\s*كده|continue|resume)$/i;
 const { isCasual, isMistake } = require('../ai/guards');
+const { decideReply } = require('./reply-mode');
 
 // كلمات الموافقة ضيقة بالقصد: "تمام" و"ok" كلام حشو، ومينفعش يبقوا موافقة
 // على فلوس أو إرسال باسمه أو حذف. الموافقة كلمة واحدة صريحة + رقم الطلب.
@@ -31,7 +32,7 @@ const now = () => new Date().toISOString();
 function createHandler({
   config, logger, db, tasks, conversations, facts, cost, registry, recovery,
   approvals, agent, channels, commands, progress, human, loops = null, resume = null, deploy = null,
-  jobs = null, jobsRunner = null
+  jobs = null, jobsRunner = null, provider = null
 }) {
   // المهمة اللي شغالة دلوقتي في كل شات. بتستخدم عشان ردك على سؤال يظهر في
   // رسالة الحالة بدل ما يتبعت رد جديد.
@@ -63,6 +64,27 @@ function createHandler({
     return 'idle';
   }
 
+  // آخر رياكت اتعمل على نفس النوع في الشات ده — عشان نفس التأكيد مرتين ورا
+  // بعض ميتحولش لضجيج.
+  const reactionKey = (chatId) => `react:${chatId}`;
+  function lastReaction(chatId) {
+    try {
+      const raw = conversations.getSession(reactionKey(chatId));
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) { return null; }
+  }
+  function rememberReaction(chatId, kind, messageId) {
+    try {
+      conversations.setSession(reactionKey(chatId), JSON.stringify({ kind, at: Date.now(), messageId }));
+    } catch (_) {}
+  }
+  // الرياكت على الرسالة اللي هو بعتها. مفيش رقم رسالة = مفيش رياكت، مش كراش.
+  async function sendReaction(chatId, messageId, emoji) {
+    if (!messageId) throw new Error('مفيش رقم الرسالة اللي أرد عليها');
+    if (typeof channels.setReaction !== 'function') throw new Error('القناة مفيهاش رياكت');
+    return channels.setReaction(chatId, messageId, emoji);
+  }
+
   // وصف الفعل اللي مستني موافقة، بكلام عادي بدل اسم الأداة
   function actionOf(toolName, argsJson) {
     let args = {};
@@ -71,7 +93,7 @@ function createHandler({
     return copy.approvals.actionFor({ name: toolName, args, description: tool && tool.description });
   }
 
-  async function handleInbound({ chatKey, fromId, text: rawText, isOwner, channel = 'telegram', displayName = null, username = null }) {
+  async function handleInbound({ chatKey, fromId, text: rawText, isOwner, channel = 'telegram', displayName = null, username = null, messageId = null }) {
     const chatId = String(chatKey);
     // حاجز الأسرار: توكن أو مفتاح أو كلمة سر في الرسالة بيتشال قبل أي حاجة —
     // قبل التخزين، وقبل ما تتبعت للموديل في أي دور جاي، وقبل ما تبقى مهمة أو
@@ -289,6 +311,50 @@ function createHandler({
       // تتفسر على إنها رسالة عادية أو تتجاهل.
       await channels.sendMessage(chatId, copy.chat.noPendingApproval);
       return { handled: 'approval_none' };
+    }
+
+    // قرار الرد: كلام، رياكت، ولا سكوت — قبل أي مهمة وقبل أي جملة.
+    // الموديل هو اللي بيقرر، والأرضية الحتمية بتمسك لو الموديل وقع أو اتأخر.
+    // القرار بيشوف الشات مش الرسالة لوحدها، ووقته محدود.
+    const busy = busyState(chatId, tasks.current(chatId));
+    const decision = await decideReply({
+      text,
+      provider,
+      cost,
+      logger,
+      timeoutMs: (config.replyMode && config.replyMode.timeoutMs) || 3500,
+      state: {
+        waiting: busy === 'approval' ? 'approval' : null,
+        running: busy === 'running' || activeReporters.has(chatId),
+        reactions: typeof channels.supportsReactions === 'function' ? channels.supportsReactions(chatId) : false,
+        lastReaction: lastReaction(chatId)
+      }
+    });
+    approvals.audit(null, `reply.${decision.mode}`, `${decision.source} | ${decision.intent} | ${decision.why || ''} | ${decision.ms}ms | ${text.slice(0, 60)}`, 'system');
+
+    if (decision.mode === 'silence') {
+      logger.debug(`سكوت (${decision.source}/${decision.why}): ${text.slice(0, 60)}`);
+      return { handled: 'silent', why: decision.why, source: decision.source };
+    }
+
+    if (decision.mode === 'react') {
+      try {
+        await sendReaction(chatId, messageId, decision.emoji);
+        rememberReaction(chatId, decision.kind, messageId);
+        return { handled: 'reaction', emoji: decision.emoji, why: decision.why, source: decision.source };
+      } catch (err) {
+        // الرياكت وقع: صاحبك بيوصله كلام، مش سكوت.
+        logger.warn('الرياكت فشل — ' + err.message);
+        approvals.audit(null, 'reply.reaction_failed', `${decision.why}: ${String(err.message).slice(0, 140)}`, 'system');
+        await channels.sendMessage(chatId, decision.fallbackText || copy.chat.gotIt);
+        return { handled: 'reaction_failed_text', why: decision.why };
+      }
+    }
+
+    // كلام جاهز من القرار نفسه: فشل القرار، أو «استمر» ومفيش شغل واقف.
+    if (decision.say) {
+      await channels.sendMessage(chatId, decision.say);
+      return { handled: 'say', kind: decision.kind, source: decision.source };
     }
 
     // الشات مش بيتقفل وهو شغال: سؤال عن الحالة بيتجاوب على طول من حالة

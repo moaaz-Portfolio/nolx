@@ -143,6 +143,59 @@ function openStore(dbFile) {
   return { db, tasks, conversations, facts, recovery };
 }
 
+// معالج حقيقي بقناة وهمية: بيسجل النصوص والرياكتات والتدقيق. مستخدم في
+// اختبارات قرار الرد بدل ما كل اختبار يبني الدنيا من الأول.
+function makeReplyHarness({ reactionsSupported = true, failReaction = false, provider = null, timeoutMs = 3500 } = {}) {
+  const { createHandler } = require('../src/bot/handler');
+  const { createApprovals } = require('../src/bot/approvals');
+  const human = require('../src/bot/human');
+  const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+  const store = openStore(path.join(tmpdir('reply-'), 'r.db'));
+  const texts = [];
+  const reactions = [];
+  const channels = {
+    supportsReactions: () => reactionsSupported,
+    setReaction: async (chatId, messageId, emoji) => {
+      if (failReaction) {
+        const err = new Error('telegram setMessageReaction: MESSAGE_TOO_OLD');
+        err.status = 400;
+        throw err;
+      }
+      reactions.push({ chatId, messageId, emoji });
+      return true;
+    },
+    sendMessage: async (chatId, text) => { texts.push({ chatId, text }); return { message_id: texts.length }; },
+    sendChatAction: async () => null,
+    editMessage: async () => null,
+    deleteMessage: async () => null,
+    answerCallback: async () => null,
+    sendPhoto: async () => null,
+    sendDocument: async () => null
+  };
+  const config = {
+    permissions: { defaultGrant: 1, approvalTimeoutSec: 60, askTimeoutSec: 60 },
+    limits: { maxMinutes: 5 },
+    progress: { minEditMs: 0 },
+    notifyProgress: false,
+    replyMode: { timeoutMs },
+    telegram: { ownerId: '111' }
+  };
+  const approvals = createApprovals({ db: store.db, config, tg: channels, human, logger: quiet });
+  const progress = {
+    begin: () => ({ status: async () => {}, finish: async (text) => { if (text) texts.push({ chatId: '111', text }); } })
+  };
+  const agent = { run: async () => ({ text: 'رد كلام من الوكيل' }) };
+  const costRows = [];
+  const cost = { record: (row) => costRows.push(row) };
+  const handler = createHandler({
+    config, logger: quiet, db: store.db, tasks: store.tasks, conversations: store.conversations,
+    facts: store.facts, cost, registry: {}, recovery: store.recovery, approvals, agent,
+    channels, commands: { handle: async () => null }, progress, human, provider
+  });
+  const audits = () => store.db.all('SELECT action, detail FROM audit_log ORDER BY id');
+  return { handler, store, texts, reactions, audits, channels, costRows };
+}
+
 async function main() {
   console.log('=== اختبارات مشروع deepseek-agent ===\n');
 
@@ -4101,6 +4154,202 @@ module.exports = {
     for (const r of obj) assert.ok(!String(r.objective).includes(TOKEN), 'سر قديم فضل في هدف مهمة: ' + r.objective);
     assert.ok(copy.services.secretsScrubbed.includes('غيّره'), 'رسالة التنضيف لازم تقول له يغيّره');
     reopened.db.close();
+  });
+
+  await test('١٢٦. الأرضية الحتمية: تلات مخارج لما الموديل مش موجود (الأرضية مش المنتج)', async () => {
+    const { floor, ALLOWED_REACTIONS, SHORTLIST } = require('../src/bot/reply-mode');
+    const pick = (text, state = {}) => floor({ text, state });
+
+    // ٧٣ إيموجي مسموحة للبوتات حسب توثيق تليجرام؛ الأرضية مش بتنطق غيرهم.
+    assert.strictEqual(ALLOWED_REACTIONS.length, 73, 'ليستة الإيموجي المسموح اتغيرت');
+    for (const e of SHORTLIST) assert.ok(ALLOWED_REACTIONS.includes(e), `إيموجي مش مسموح: ${e}`);
+
+    for (const t of ['اعمل تقرير عن السوق', 'فين الملف؟', 'عايز اعرف أسعار اللابتوب', 'ازيك', 'zxcvbn', 'كمل ولا لأ؟', '/cost']) {
+      assert.strictEqual(pick(t).mode, 'text', `«${t}» لازم تتكلم: ${JSON.stringify(pick(t))}`);
+    }
+
+    const reactions = [['شكرا', '🙏'], ['تمام', '🫡'], ['تمام يا نولكس', '🫡'], ['لا سيبه', '🫡'], ['اه', '🫡'], ['عجبني', '❤']];
+    for (const [t, emoji] of reactions) {
+      const d = pick(t);
+      assert.strictEqual(d.mode, 'react', `«${t}» المفروض رياكت: ${JSON.stringify(d)}`);
+      assert.strictEqual(d.emoji, emoji, `«${t}» إيموجي غلط: ${d.emoji}`);
+    }
+
+    assert.strictEqual(pick('الموقع وقع ومش عارف أفتحه').mode, 'text');
+    assert.strictEqual(pick('الموقع وقع ومش عارف أفتحه').emoji, null, 'خبر وحش خد إيموجي');
+    assert.strictEqual(pick('تمام', { waiting: 'approval' }).mode, 'text');
+    assert.strictEqual(pick('تمام؟').mode, 'text');
+    assert.strictEqual(pick('👍').mode, 'silence');
+    assert.strictEqual(pick('❤️').mode, 'silence');
+    assert.strictEqual(pick('تمام', { lastReaction: { kind: 'ack', at: Date.now() - 1000 } }).mode, 'silence');
+    assert.strictEqual(pick('اوكي استمر', { running: true }).mode, 'react');
+    assert.strictEqual(pick('اوكي استمر', { running: false }).kind, 'continue_nothing');
+  });
+
+  await test('١٢٧. الموديل هو اللي بيقرر: رياكت، كلام، ولا سكوت — على تليجرام الحقيقي', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'شفت اللي حصل، هبص عليه.' }]);
+    // القرار من الموديل: بنحكم على نص رسالة صاحبك زي ما الموديل الحقيقي بيعمل.
+    model.state.decisionReply = async (messages) => {
+      const user = String((messages[messages.length - 1] && messages[messages.length - 1].content) || '');
+      if (user.includes('شكرا')) return { role: 'assistant', content: '{"mode":"react","emoji":"🙏","why":"شكر"}' };
+      if (user.includes('👍')) return { role: 'assistant', content: '{"mode":"silence","why":"إيموجي لوحده"}' };
+      return { role: 'assistant', content: '{"mode":"text","why":"محتاج كلام"}' };
+    };
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl,
+      DB_PATH: path.join(tmpdir('react-e2e-'), 'r.db'), NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      // ١) الموديل قال react: رياكت على نفس رقم رسالته، ومفيش كلام.
+      const id1 = tg.pushMessage('شكرا');
+      const r1 = await fakes.waitUntil(() => tg.state.reactions[0], 20000);
+      assert.strictEqual(r1.emoji, '🙏', 'إيموجي الشكر: ' + JSON.stringify(r1));
+      assert.strictEqual(Number(r1.messageId), Number(id1), 'الرياكت لازم يكون على رسالته هو: ' + JSON.stringify(r1));
+      await sleep(700);
+      assert.strictEqual(tg.state.sent.length, 0, 'مفيش كلام مع الرياكت: ' + JSON.stringify(tg.state.sent));
+
+      // ٢) الموديل قال text: كلام، ومفيش رياكت.
+      tg.pushMessage('الموقع وقع ومش عارف أفتحه');
+      await tg.waitForSend((m) => String(m.text || '').includes('هبص عليه'), 20000);
+      assert.strictEqual(tg.state.reactions.length, 1, 'رسالة اتقرر لها كلام وخدت رياكت: ' + JSON.stringify(tg.state.reactions));
+
+      // ٣) الموديل قال silence: مفيش أي حاجة.
+      const before = tg.state.sent.length;
+      tg.pushMessage('👍');
+      await sleep(2500);
+      assert.strictEqual(tg.state.sent.length, before, 'السكوت طلع معاه كلام: ' + JSON.stringify(tg.state.sent.slice(before)));
+      assert.strictEqual(tg.state.reactions.length, 1, 'السكوت طلع معاه رياكت: ' + JSON.stringify(tg.state.reactions));
+    } finally {
+      debugBag.push('reactions=' + JSON.stringify(tg.state.reactions) + ' sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 60))));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('١٢٨. الموديل قال رياكت على خبر وحش: البوت مبيرياكتش (قاعدة أمان مش تفضيل)', async () => {
+    const provider = {
+      modelName: 'stub',
+      chat: async () => ({ message: { role: 'assistant', content: '{"mode":"react","emoji":"👍","why":"تأكيد"}' }, usage: { prompt_tokens: 90, completion_tokens: 10, total_tokens: 100 } })
+    };
+    const h = makeReplyHarness({ provider });
+    try {
+      const res = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'الموقع وقع ومش عارف أفتحه خالص', isOwner: true, messageId: 31 });
+      assert.strictEqual(res.handled, 'task', 'خبر وحش لازم يتكلم: ' + JSON.stringify(res));
+      assert.strictEqual(h.reactions.length, 0, 'رياكت على خبر وحش: ' + JSON.stringify(h.reactions));
+      await fakes.waitUntil(() => h.texts.length >= 1, 8000);
+      const audit = h.audits().find((a) => a.action === 'reply.text');
+      assert.ok(audit && audit.detail.includes('model_guarded'), 'القرار مكانش محمي: ' + JSON.stringify(audit));
+
+      // ونفس القاعدة على السكوت: خبر وحش مبيتسكتش عليه.
+      const h2 = makeReplyHarness({
+        provider: { modelName: 'stub', chat: async () => ({ message: { role: 'assistant', content: '{"mode":"silence","why":"سكوت"}' } }) }
+      });
+      const res2 = await h2.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'مش شغال خالص ومحتاج حل', isOwner: true, messageId: 32 });
+      assert.strictEqual(res2.handled, 'task', 'خبر وحش اتسكت عليه: ' + JSON.stringify(res2));
+      h2.store.db.close();
+    } finally { h.store.db.close(); }
+  });
+
+  await test('١٢٩. الموديل رجّع كلام غلط أو اتأخر: الأرضية بتقرر وصاحبك بيوصله كلام', async () => {
+    // كلام مش JSON
+    const garbage = makeReplyHarness({ provider: { modelName: 'stub', chat: async () => ({ message: { role: 'assistant', content: 'مش عارف أقرر' } }) } });
+    try {
+      const res = await garbage.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'شكرا', isOwner: true, messageId: 41 });
+      assert.strictEqual(res.handled, 'say', 'قرار غلط لازم ينزل للأرضية: ' + JSON.stringify(res));
+      assert.deepStrictEqual(garbage.texts.map((t) => t.text), ['العفو.'], JSON.stringify(garbage.texts));
+      const audit = garbage.audits().find((a) => a.action === 'reply.text');
+      assert.ok(audit && audit.detail.includes('invalid'), 'سبب الفشل مش مسجل: ' + JSON.stringify(audit));
+    } finally { garbage.store.db.close(); }
+
+    // إيموجي برّه الليستة = قرار غلط
+    const badEmoji = makeReplyHarness({ provider: { modelName: 'stub', chat: async () => ({ message: { role: 'assistant', content: '{"mode":"react","emoji":"🚀","why":"x"}' } }) } });
+    try {
+      const res = await badEmoji.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'شكرا', isOwner: true, messageId: 42 });
+      assert.strictEqual(res.handled, 'say', JSON.stringify(res));
+      assert.strictEqual(badEmoji.reactions.length, 0, 'إيموجي مش مسموح اتبعت: ' + JSON.stringify(badEmoji.reactions));
+    } finally { badEmoji.store.db.close(); }
+
+    // موديل بطيء: السقف بيشتغل والأرضية بتمسك في الوقت
+    const slow = makeReplyHarness({
+      timeoutMs: 120,
+      provider: { modelName: 'stub', chat: () => new Promise((r) => setTimeout(() => r({ message: { role: 'assistant', content: '{"mode":"silence"}' } }), 1500)) }
+    });
+    try {
+      const t0 = Date.now();
+      const res = await slow.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'شكرا', isOwner: true, messageId: 43 });
+      const took = Date.now() - t0;
+      assert.strictEqual(res.handled, 'say', 'الموديل البطيء لازم ينزل للأرضية: ' + JSON.stringify(res));
+      assert.ok(took < 1000, `الرد استنى الموديل البطيء ${took}ms بدل ما يستخدم السقف`);
+      assert.ok(slow.texts.some((t) => t.text === 'العفو.'), JSON.stringify(slow.texts));
+    } finally { slow.store.db.close(); }
+  });
+
+  await test('١٣٠. مفيش موديل خالص: الأرضية بتقرر، صاحبك بيوصله كلام، ومفيش كراش', async () => {
+    const h = makeReplyHarness({ provider: null });
+    try {
+      const res = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'تمام', isOwner: true, messageId: 51 });
+      assert.strictEqual(res.handled, 'say', 'من غير موديل لازم كلام: ' + JSON.stringify(res));
+      assert.deepStrictEqual(h.texts.map((t) => t.text), ['تمام، وصلني.'], JSON.stringify(h.texts));
+      assert.strictEqual(h.reactions.length, 0, 'من غير موديل طلع رياكت: ' + JSON.stringify(h.reactions));
+      const audit = h.audits().find((a) => a.action === 'reply.text');
+      assert.ok(audit && audit.detail.includes('no_model'), 'سبب الفشل مش مسجل: ' + JSON.stringify(audit));
+
+      // ورسالة شغل عادية بتكمل مسارها الطبيعي.
+      const res2 = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'اعمل تقرير عن السوق', isOwner: true, messageId: 52 });
+      assert.strictEqual(res2.handled, 'task', JSON.stringify(res2));
+      await fakes.waitUntil(() => h.texts.length >= 2, 8000);
+    } finally { h.store.db.close(); }
+  });
+
+  await test('١٣١. الرياكت لما يفشل بعد قرار الموديل: كلام، مش سكوت', async () => {
+    const h = makeReplyHarness({
+      failReaction: true,
+      provider: { modelName: 'stub', chat: async () => ({ message: { role: 'assistant', content: '{"mode":"react","emoji":"🫡","why":"تأكيد"}' } }) }
+    });
+    try {
+      const res = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'تمام', isOwner: true, messageId: 61 });
+      assert.strictEqual(res.handled, 'reaction_failed_text', JSON.stringify(res));
+      assert.deepStrictEqual(h.texts.map((t) => t.text), ['تمام، وصلني.'], JSON.stringify(h.texts));
+      assert.ok(h.audits().some((a) => a.action === 'reply.reaction_failed'), 'الفشل مش مسجل: ' + JSON.stringify(h.audits()));
+    } finally { h.store.db.close(); }
+  });
+
+  await test('١٣٢. كل رسالة ليها مخرج واحد: مفيش رياكت وكلام على نفس الرسالة', async () => {
+    const decisions = {
+      'شكرا': '{"mode":"react","emoji":"🙏","why":"شكر"}',
+      '👍': '{"mode":"silence","why":"إيموجي"}'
+    };
+    const provider = {
+      modelName: 'stub',
+      chat: async ({ messages }) => {
+        const user = String((messages[messages.length - 1] && messages[messages.length - 1].content) || '');
+        const key = Object.keys(decisions).find((k) => user.includes(k));
+        return { message: { role: 'assistant', content: key ? decisions[key] : '{"mode":"text","why":"طلب"}' } };
+      }
+    };
+    const h = makeReplyHarness({ provider });
+    const msgs = ['شكرا', 'اعمل تقرير عن السوق', '👍', 'الموقع وقع ومش عارف أفتحه', 'تمام يا نولكس'];
+    const seen = [];
+    try {
+      for (let i = 0; i < msgs.length; i++) {
+        const t0 = h.texts.length;
+        const r0 = h.reactions.length;
+        const res = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: msgs[i], isOwner: true, messageId: 200 + i });
+        if (res.handled === 'task') await fakes.waitUntil(() => h.texts.length > t0, 8000);
+        const texts = h.texts.length - t0;
+        const reactions = h.reactions.length - r0;
+        seen.push(`${msgs[i]} → ${res.handled} (كلام ${texts}، رياكت ${reactions})`);
+        assert.ok(texts + reactions <= 1, `أكتر من مخرج لرسالة واحدة: ${msgs[i]} → ${JSON.stringify(res)}`);
+        assert.ok(!(texts && reactions), `رياكت وكلام مع بعض: ${msgs[i]}`);
+      }
+      assert.strictEqual(seen.length, msgs.length);
+    } finally {
+      debugBag.push(seen.join(' | '));
+      h.store.db.close();
+    }
   });
 
   // ------------------------------------------------------------ التقرير

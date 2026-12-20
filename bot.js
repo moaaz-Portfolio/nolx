@@ -205,7 +205,9 @@ async function main() {
   nudger.start();
 
   const handler = createHandler({
-    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human, loops, resume, deploy, jobs, jobsRunner
+    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human, loops, resume, deploy, jobs, jobsRunner,
+    // قرار الرد بياخد لفة موديل صغيرة، فالمزوّد لازم يوصل للمعالج.
+    provider
   });
   handlerRef = handler;
 
@@ -458,6 +460,9 @@ async function main() {
           text,
           isOwner: isOwner(fromId),
           channel: 'telegram',
+          // رقم الرسالة هو اللي الرياكت بيترمى عليه. من غيره البوت بيسكت
+          // أو بيكتب بدل ما يريأكت.
+          messageId: msg.message_id,
           displayName: (msg.from && msg.from.first_name) || null,
           username: (msg.from && msg.from.username) || null
         }).catch((err) => logger.error('update failed', err.stack || err.message));

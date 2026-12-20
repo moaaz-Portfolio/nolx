@@ -1,0 +1,300 @@
+'use strict';
+// قرار الرد: قبل ما البوت يكتب حرف، بيتقرر واحد من تلاتة:
+//   text     كلام
+//   react    رياكت إيموجي بس، من غير جملة
+//   silence  مفيش أي حاجة
+//
+// القرار للموديل: الرسالة وحالة الشات بيروحوا في طلب صغير، والموديل بيرجع
+// JSON فيه القرار والسبب. الكود مش بيحفظ قايمة كلمات تربط رسالة برد — الكود
+// بس بيحمي الحاجات اللي مينفعش تتقال بالطريقة الغلط.
+//
+// الأرضية (floor) حتمية وبتمسك في حالة واحدة بس: الموديل مش موجود، أو الطلب
+// فشل/اتأخر/رجّع كلام مش مفهوم. الأرضية مش القرار، هي الحد الأدنى. وعلى أي
+// فشل، صاحبك بيوصله كلام — السكوت والرياكت مش نتيجة فشل أبدًا.
+const copy = require('./copy');
+const { TASK_WORDS } = require('../ai/guards');
+
+// الإيموجي المسموح للبوتات على تليجرام، من توثيق Bot API الحالي:
+// setMessageReaction → ReactionTypeEmoji، ٧٣ إيموجي (اتقرأ من
+// core.telegram.org/bots/api النهاردة ٢٠ ديسمبر ٢٠٢٦). أي إيموجي برّه الليستة
+// بيترفض من تليجرام، فالقرار مش بينطق غير اللي موجود فيها.
+const ALLOWED_REACTIONS = [
+  '❤', '👍', '👎', '🔥', '🥰', '👏', '😁', '🤔', '🤯', '😱', '🤬', '😢', '🎉', '🤩', '🤮', '💩',
+  '🙏', '👌', '🕊', '🤡', '🥱', '🥴', '😍', '🐳', '❤‍🔥', '🌚', '🌭', '💯', '🤣', '⚡', '🍌', '🏆',
+  '💔', '🤨', '😐', '🍓', '🍾', '💋', '🖕', '😈', '😴', '😭', '🤓', '👻', '👨‍💻', '👀', '🎃', '🙈',
+  '😇', '😨', '🤝', '✍', '🤗', '🫡', '🎅', '🎄', '☃', '💅', '🤪', '🗿', '🆒', '💘', '🙉', '🦄',
+  '😘', '💊', '🙊', '😎', '👾', '🤷‍♂', '🤷', '🤷‍♀', '😡'
+];
+
+// اللي بنقوله للموديل يختار منه. قصير بالقصد (البرومبت بيتحاسب عليه كل رسالة)،
+// وأي إيموجي بيرجعه برّه الـ٧٣ بيترفض كقرار غلط.
+const SHORTLIST = ['👍', '🙏', '❤', '👌', '🫡', '🎉'];
+
+// نفس التأكيد مرتين ورا بعض = تكرار. الرياكت التاني مش بيضيف حاجة.
+const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
+
+// ---------------------------------------------------------------- إشارات الرسالة
+
+const QUESTION_MARK = /[؟?]/;
+const QUESTION_WORD = /(^|\s)(ايه|إيه|ليه|لي?ه|فين|امتى|إمتى|ازاي|إزاي|كام|هل|مين|يعني ايه|ايه ده|إيه ده)(\s|$)/i;
+
+const REQUEST = /(ابعت|بعت|هات|جيب|نزّل|نزل|حمّل|حمل|اعمل|أعمل|اعملي|سجّل|سجل|احجز|لخّص|لخص|ترجم|اشرح|اكتب|راجع|قارن|حلّل|حلل|افتح|شوف|شوفلي|وريني|قولّي|قوليلي|عايز اعرف|عايز أعرف|محتاج|معلومات عن|رابط|لينك|طريقة|خطوات|احسب|خطة|تقرير|ايميل|إيميل|رسالة ل|ابحث|بحث|دور على|جرّب|جرب|اختبر|ظبط|رتب|فكرني|نفّذ|نفذ|اصلح|صلح|غيّر|غير|بدّل|بدل|ضيف|شيل|امسح|ادفع|كلّم|كلم|اسأل|لاقي|يعمل|تعمل|يعملي|خليه|خليها|عايزك|محتاجك|ممكن|ينفع|لازم|search|find|book|order|download|summar|test|fix|check|help me)/i;
+
+// خبر وحش أو شكوى. ده بيتمنع على مسار الموديل كمان، مش في الأرضية بس.
+const BAD_PHRASES = /(مش شغال|مش شغالة|مش راضي|مش راضية|مش عارف|مش عارفة|مش قادر|مش قادرة|مش لاقي|مش لاقية|مش مبسوط|مش نافع|مفيش فايدة|مفيش فايده|مش عاجبني)/i;
+const AR = '[\\u0600-\\u06FF]';
+const BAD_WORDS = new RegExp(
+  `(?<!${AR})(وقع|وقّع|باظ|باظت|بوظت|فشل|فشلت|خرب|اتلغى|اتلغت|مضايق|زعلان|زعلت|تعبان|خسرت|خسارة|مشكلة|مشكله|غلط|مردتش|مبتعرفش|error|failed|crash|broken)(?!${AR})`,
+  'i'
+);
+
+const THANKS = /(شكرا|شكرًا|شكراً|متشكر|ميرسي|تسلم|ربنا يكرمك|جزاك الله|thanks|thank you|thx)/i;
+const PRAISE = /(حلو|حلوة|جميل|جميلة|عجبني|عجبتني|روش|تحفة|برافو|ممتاز|جامد|nice|great|love it|awesome)/i;
+const GREETING = /^(ازيك|إزيك|ازاي الحال|عامل ايه|عاملة ايه|صباح الخير|صباح النور|مساء الخير|مساء النور|هاي|hi|hello|hey|سلام|السلام عليكم)/i;
+const CONTINUE = /(^|\s)(استمر|إستمر|كمل|كمّل|كملها|continue|go on)(\s|$)/i;
+
+const FILLER_PHRASES = [
+  'زي ما انت عايز', 'زي ما انت عاوز', 'اللي تشوفه', 'يبقى كده', 'كده تمام', 'لا سيبه',
+  'مش مهم', 'خلاص كده', 'متفقين', 'اتفقنا', 'براحتك', 'زي ما تحب', 'على فكرة', 'لا يهم'
+];
+const FILLER_WORDS = [
+  'تمام', 'ماشي', 'خلاص', 'اوك', 'اوكي', 'أوكي', 'أوك', 'ok', 'okay', 'حاضر', 'ابشر',
+  'تم', 'done', 'سيبه', 'عادي', 'كده', 'يبقى', 'لا', 'لأ', 'اه', 'أه', 'ايوه', 'أيوه',
+  'اكيد', 'أكيد', 'no', 'yes', 'يا', 'نولكس', 'بوت', 'شكرا', 'شكرًا', 'شكراً'
+];
+
+const EMOJI_ANY = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}\u{2764}]/u;
+const HAS_LETTER = /[\u0600-\u06FFa-zA-Z0-9]/;
+
+function normalize(text) {
+  return String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+}
+
+// الرسالة ناقص الحشو: بنشيل عبارات التأكيد والعلامات والإيموجي، وبعدين نشوف
+// فاضل كلام حقيقي ولا لأ.
+function leftover(text) {
+  let t = ` ${String(text || '').toLowerCase()} `;
+  for (const p of FILLER_PHRASES) t = t.split(p).join(' ');
+  t = t.replace(/[.,!…،؛:"'“”()\-–—*_]/g, ' ').replace(/[؟?]/g, ' ');
+  t = t.replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}\u{2764}]/gu, ' ');
+  return t.split(/\s+/).filter(Boolean).filter((w) => !FILLER_WORDS.includes(w));
+}
+
+function emojiOnly(text) {
+  const t = normalize(text);
+  return !!t && !HAS_LETTER.test(t) && EMOJI_ANY.test(t);
+}
+
+function signals(text) {
+  const t = normalize(text);
+  const rest = leftover(t);
+  return {
+    text: t,
+    rest,
+    words: rest.length,
+    command: t.startsWith('/'),
+    question: QUESTION_MARK.test(t) || QUESTION_WORD.test(t),
+    request: REQUEST.test(t) || TASK_WORDS.test(t),
+    badNews: BAD_PHRASES.test(t) || BAD_WORDS.test(t),
+    thanks: THANKS.test(t),
+    praise: PRAISE.test(t),
+    greeting: GREETING.test(t),
+    continue: CONTINUE.test(t),
+    emojiOnly: emojiOnly(t),
+    fillerOnly: rest.length === 0
+  };
+}
+
+// «استمر» أو «كمل» لوحدهم: كلام عن الشغل الحالي، مش طلب جديد.
+function isContinueDirective(text) {
+  const s = signals(text);
+  return s.continue && !s.request && !s.question;
+}
+
+// ---------------------------------------------------------------- الأرضية (الموديل مش موجود)
+
+// القرار الحتمي. ده مش المنتج — ده اللي بيمسك لما الموديل يقع.
+function floor({ text, state = {} } = {}) {
+  const s = signals(text);
+  const waiting = state.waiting || null;
+  const running = !!state.running;
+  const last = state.lastReaction || null;
+
+  const make = (mode, kind, why, extra = {}) => ({
+    mode, kind, why, emoji: extra.emoji || null, fallbackText: extra.fallbackText || null
+  });
+
+  const reactOnce = (kind, emoji, fallbackText = null) => {
+    const same = last && last.kind === kind && Number.isFinite(Number(last.at))
+      && Date.now() - Number(last.at) < DUPLICATE_WINDOW_MS;
+    if (same) return make('silence', kind, `already_${kind}`);
+    return make('react', kind, kind, { emoji, fallbackText });
+  };
+
+  if (!s.text) return make('text', 'empty', 'empty');
+  if (s.command) return make('text', 'command', 'command');
+  if (waiting) return make('text', 'answer', `answer:${waiting}`);
+  if (s.badNews) return make('text', 'bad_news', 'bad_news');
+  if (s.question || s.request) return make('text', 'work', s.question ? 'question' : 'request');
+  if (s.continue) {
+    if (running) return reactOnce('continue_running', '👌');
+    return make('text', 'continue_nothing', 'continue_nothing');
+  }
+  if (s.emojiOnly) return make('silence', 'emoji_only', 'emoji_only');
+  if (s.thanks) return reactOnce('thanks', '🙏', copy.chat.thanksBack);
+  if (s.fillerOnly) return reactOnce('ack', '🫡');
+  if (s.praise && s.words <= 2) return reactOnce('praise', '❤');
+  if (s.greeting) return make('text', 'greeting', 'greeting');
+  return make('text', 'other', 'default');
+}
+
+// ---------------------------------------------------------------- الموديل
+
+const SYSTEM = [
+  'انت بتقرر شكل الرد على رسالة صاحب البوت قبل ما حد يرد عليه. اختار واحد بس:',
+  'text = فيه كلام يستحق يتقال (سؤال، طلب، خبر، توضيح، اعتذار).',
+  'react = الرسالة مجرد تأكيد أو شكر أو مدح، والرد المناسب إيموجي من غير كلام.',
+  'silence = مفيش أي حاجة تتقال (إيموجي لوحده، أو تكرار لكلام اتقال).',
+  'قواعد صارمة: خبر وحش أو شكوى أو غلط أو خسارة = text دايمًا، ومفيش رياكت على وجع.',
+  'لو فيه أي شك، اختار text. ولو الشات مستني قرار منه، اختار text.',
+  'وكمان صنّف الرسالة نفسها: intent واحد من chat | request | status | continue | correct | withdraw | data.',
+  `لو react: emoji من دول بس: ${SHORTLIST.join(' ')}`,
+  'رد بـJSON في سطر واحد بس، من غير أي كلام تاني: {"intent":"request","answer":"text","emoji":"","why":"سبب قصير"}'
+].join('\n');
+
+function buildMessages(text, state = {}) {
+  const lines = [`الرسالة: «${normalize(text).slice(0, 500)}»`];
+  if (state.waiting) lines.push(`الشات: فيه ${state.waiting === 'approval' ? 'موافقة' : 'سؤال'} مستني رد منه — دي مش تأكيد.`);
+  if (state.running) lines.push('الشات: فيه شغل شغال دلوقتي.');
+  if (state.lastReaction && state.lastReaction.kind) lines.push(`آخر رياكت: ${state.lastReaction.kind} (${Math.round((Date.now() - Number(state.lastReaction.at || 0)) / 60000)} دقيقة).`);
+  return [{ role: 'system', content: SYSTEM }, { role: 'user', content: lines.join('\n') }];
+}
+
+// تصنيف الرسالة: نفس النداء بيرجّع كمان إيه نوع الرسالة، عشان مايبقاش فيه
+// نداءين موديل على الرسالة الواحدة (واحد للنوع وواحد للرد).
+const INTENTS = ['chat', 'request', 'status', 'continue', 'correct', 'withdraw', 'data'];
+
+// JSON من رد الموديل، من غير ما نصدّق شكله. أي حاجة مش مفهومة = مفيش قرار.
+function parseDecision(content) {
+  const raw = String(content == null ? '' : content).trim();
+  if (!raw) return null;
+  const m = raw.match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  let obj = null;
+  try { obj = JSON.parse(m[0]); } catch (_) { return null; }
+  if (!obj || typeof obj !== 'object') return null;
+  const answerRaw = String(obj.mode || obj.answer || '').trim().toLowerCase();
+  // بنقبل الاسمين: react/silence (الداخلي) و reaction/silent (الاسم المشترك مع
+  // راوتر النوع)، عشان نداء واحد يخدم الاتنين.
+  const answer = { text: 'text', react: 'react', reaction: 'react', silence: 'silence', silent: 'silence' }[answerRaw];
+  if (!answer) return null;
+  const intent = INTENTS.includes(String(obj.intent || '').trim().toLowerCase())
+    ? String(obj.intent).trim().toLowerCase()
+    : 'chat';
+  const why = String(obj.why || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (answer !== 'react') return { intent, mode: answer, emoji: null, why };
+  const emoji = String(obj.emoji || '').trim();
+  if (!ALLOWED_REACTIONS.includes(emoji)) return null;
+  return { intent, mode: answer, emoji, why };
+}
+
+function withTimeout(promise, ms) {
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`قرار الرد اتأخر أكتر من ${ms}ms`)), ms);
+    if (timer.unref) timer.unref();
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+// قناة مش بتدعم الرياكت: القرار بينزل لكلام بدل رياكت بيضيع.
+function applyCapability(d, text, state = {}) {
+  if (!d || d.mode !== 'react' || state.reactions !== false) return d;
+  const line = signals(text).thanks ? copy.chat.thanksBack : copy.chat.gotIt;
+  return { ...d, mode: 'text', emoji: null, why: `${d.why}+no_reaction_support`, fallbackText: line, say: line };
+}
+
+// الفشل مبيتحولش لسكوت ولا لرياكت: بيتحول لكلام. الأرضية بتقول نوع الكلام،
+// والسطر اللي بيتقال بيتحدد من نوع الرسالة.
+function speakOnFailure(decision, text) {
+  const s = signals(text);
+  // الأرضية قالت كلام (طلب، سؤال، خبر): القرار كلام عادي، والمسار بيكمل زي ما
+  // هو — المهمة بتتنفذ والوكيل بيرد. الفشل مش بيقطع الشغل.
+  if (decision && decision.mode === 'text') {
+    return {
+      mode: 'text', kind: decision.kind, why: `${decision.why}+failure`,
+      emoji: null, fallbackText: null, say: null
+    };
+  }
+  // الأرضية قالت رياكت أو سكوت: الرسالة دي مش طلب، فالفشل بيتحول لكلمة واحدة.
+  const line = (decision && decision.fallbackText)
+    ? decision.fallbackText
+    : (s.thanks ? copy.chat.thanksBack : copy.chat.gotIt);
+  return {
+    mode: 'text', kind: decision ? decision.kind : 'other', why: `${decision ? decision.why : 'no_floor'}+failure`,
+    emoji: null, fallbackText: line, say: line
+  };
+}
+
+// القرار النهائي: الموديل بيقرر، والأرضية بتمسك لو وقع.
+// بيرجع { mode, kind, why, emoji, fallbackText, source, ms }.
+async function decideReply({ text, state = {}, provider = null, cost = null, logger = null, timeoutMs = 3500 } = {}) {
+  const started = Date.now();
+  const base = floor({ text, state });
+  // كل قرار بيعدي من هنا: القدرة، وسطر الكلام لو القرار كلام.
+  const finish = (d, source) => {
+    let out = { intent: d.intent || 'chat', ...applyCapability(d, text, state) };
+    // answer هو نفس mode — الاسم المشترك مع راوتر النوع (نداء واحد للاتنين).
+    out = { ...out, answer: out.mode };
+    if (out.mode === 'text' && !out.say) {
+      if (out.kind === 'continue_nothing') out = { ...out, say: copy.chat.continueNothing };
+      else if (out.fallbackText) out = { ...out, say: out.fallbackText };
+    }
+    return { ...out, source, ms: Date.now() - started };
+  };
+  const done = finish;
+  const failed = (why, err) => {
+    if (logger && err) logger.warn(`قرار الرد وقع (${why}) — الأرضية قررت: ${err.message}`);
+    return finish(speakOnFailure(base, text), why);
+  };
+
+  // حقائق بنيوية بتفرض الرد: فيه سؤال/موافقة مستنية. مفيش نداء موديل أصلاً،
+  // لأن مفيش قرار يتاخد.
+  if (state.waiting) {
+    return finish({ mode: 'text', kind: 'answer', why: `structural:${state.waiting}`, intent: 'request', emoji: null, fallbackText: null }, 'structural');
+  }
+  if (!provider || typeof provider.chat !== 'function') return failed('no_model', null);
+
+  let res = null;
+  try {
+    res = await withTimeout(provider.chat({ messages: buildMessages(text, state), maxTokens: 60, temperature: 0 }), timeoutMs);
+  } catch (err) {
+    return failed(err && /اتأخر/.test(String(err.message)) ? 'timeout' : 'error', err);
+  }
+  // تكلفة القرار بتتسجل زي أي طلب تاني — وإلا الفاتورة دي بتبقى غير مرئية.
+  try {
+    if (cost && res && res.usage) cost.record({ kind: 'reply_decision', model: provider.modelName || null, usage: res.usage });
+  } catch (_) {}
+
+  const parsed = parseDecision(res && res.message && res.message.content);
+  if (!parsed) return failed('invalid', null);
+
+  // قاعدة أمان مش تفضيل: خبر وحش مبياخدش رياكت ولا سكوت، حتى لو الموديل قال كده.
+  if (signals(text).badNews && parsed.mode !== 'text') {
+    if (logger) logger.warn(`قرار الرد: الموديل قال ${parsed.mode} على خبر وحش — اتحول لكلام`);
+    return done({ mode: 'text', kind: 'bad_news', why: `guarded:${parsed.mode}`, emoji: null, fallbackText: null }, 'model_guarded');
+  }
+
+  // «استمر» ومفيش شغل واقف: لازم كلام يقول الحقيقة، مش رياكت ولا سكوت.
+  if (isContinueDirective(text) && !state.running && parsed.mode !== 'text') {
+    if (logger) logger.warn(`قرار الرد: الموديل قال ${parsed.mode} على «استمر» ومفيش شغل — اتحول لكلام`);
+    return done({ mode: 'text', kind: 'continue_nothing', why: `guarded:${parsed.mode}`, emoji: null, fallbackText: null }, 'model_guarded');
+  }
+
+  return done({ ...parsed, kind: parsed.mode === 'react' ? 'model' : parsed.mode, fallbackText: null }, 'model');
+}
+
+module.exports = {
+  decideReply, floor, signals, isContinueDirective, parseDecision, buildMessages, SYSTEM, INTENTS,
+  ALLOWED_REACTIONS, SHORTLIST, DUPLICATE_WINDOW_MS
+};

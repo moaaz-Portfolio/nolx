@@ -29,6 +29,16 @@ function createChannels({ logger, telegram, whatsapp }) {
     editMessage: call('editMessage'),
     deleteMessage: call('deleteMessage'),
     sendChatAction: call('sendChatAction'),
+    // الرياكت: القناة اللي بتدعمه بتقول كده بنفسها. اللي مش بتدعمه بترجع
+    // false، والقرار بيحوّل الرياكت لكلام أو سكوت بدل ما يضيع.
+    supportsReactions: (chatKey) => {
+      try { return pick(chatKey).supportsReactions === true; } catch (_) { return false; }
+    },
+    setReaction: (chatKey, messageId, emoji) => {
+      const t = pick(chatKey);
+      if (typeof t.setReaction !== 'function') throw new Error('القناة دي مفيهاش رياكت');
+      return t.setReaction(chatKey, messageId, emoji);
+    },
     sendPhoto: call('sendPhoto'),
     sendDocument: call('sendDocument'),
     answerCallback: (chatKey, ...args) => {

@@ -3,6 +3,9 @@ name: nolx-bot
 on:
   schedule:
     - cron: '0 */6 * * *'
+  # كل commit بيشغّل البوت — بس لما المتغير BOT_ENABLED يبقى 1. الافتراضي
+  # (المتغير مش موجود) = مطفّي، عشان commit عادي ميشغّلش البوت من غير طلب.
+  push:
   workflow_dispatch:
 
 concurrency:
@@ -11,6 +14,8 @@ concurrency:
 
 jobs:
   run:
+    # push بيشتغل بس لو BOT_ENABLED=1؛ الجدولة والطلب اليدوي زي ما هما
+    if: github.event_name != 'push' || vars.BOT_ENABLED == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:

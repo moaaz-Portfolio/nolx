@@ -143,7 +143,11 @@ async function type(args, ctx) {
 
     if (!res.ok) {
       const field = await typing.describeField(found.locator, args.field_index);
-      return typing.askMessage({ field, value, tries: res.attempts || [] });
+      const secret = await typing.isSensitiveField(found.locator);
+      return typing.askMessage({
+        field, value: secret ? '' : value, tries: res.attempts || [],
+        reason: secret ? 'الخانة سرية فمش هطلب منك تكتب القيمة في الشات.' : ''
+      });
     }
 
     if (args.submit) {
@@ -155,9 +159,13 @@ async function type(args, ctx) {
     const summary = await nav.pageSummary(page);
     const code = res.boxes ? String((res.values || []).join('')) : null;
     const how = res.boxes ? ` — ${res.boxes} خانات كود، اتكتب رقم في كل خانة (${res.via})` : '';
-    const checked = code !== null
-      ? `واتأكدت إن الخانات فيها الكود: "${code}"`
-      : `واتأكدت إن القيمة موجودة: "${typing.valueForAsk(res.value, 'text')}"`;
+    // خانة سرية (باسورد/PIN/كود): بنأكد إن الكتابة حصلت من غير ما نطبع القيمة
+    const sensitive = await typing.isSensitiveField(found.locator);
+    const checked = sensitive
+      ? 'واتأكدت إن القيمة اتكتبت (مخفية — خانة سرية، مش هطبعها)'
+      : code !== null
+        ? `واتأكدت إن الخانات فيها الكود: "${code}"`
+        : `واتأكدت إن القيمة موجودة: "${typing.valueForAsk(res.value, 'text')}"`;
     return `كتبت في الخانة (${found.via}${how}) ${checked}${args.submit ? ' ودست Enter' : ''}.\nالرابط الحالي: ${summary.url}\n\n${nav.fieldsBlock(summary.fields)}\n\n${truncate(summary.text.trim(), 1200)}`;
   } catch (err) {
     return `فشل الكتابة: ${browserMissingMessage(err)}`;

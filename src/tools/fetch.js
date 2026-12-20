@@ -2,6 +2,7 @@
 // قراءة صفحة. الترتيب: DeepSeek Fetch API (Markdown نضيف) → fetch عادي + تحويل HTML لنص.
 // لو الصفحة محجوبة، بترجع للموديل إنها محجوبة وتقترح المتصفح أو ask_user.
 const { htmlToText, truncate } = require('../utils/text');
+const hosts = require('../security/hosts');
 
 const BLOCK_PATTERNS = [
   /just a moment/i, /attention required/i, /verify you are human/i, /unusual traffic/i,
@@ -44,7 +45,7 @@ async function fetchDeepSeek({ url, ctx }) {
   }
 }
 
-async function fetchPlain({ url }) {
+async function fetchPlain({ url, allowedHosts = [] }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 30000);
   try {
@@ -57,6 +58,16 @@ async function fetchPlain({ url }) {
         'Accept-Language': 'ar,en;q=0.8'
       }
     });
+    // أي تحويل بيتفحص بنفس القاعدة: مفيش redirect بيودينا على localhost
+    // أو على عنوان داخلي
+    if (res.url && res.url !== url) {
+      const hop = hosts.checkDestination(res.url, { allowedHosts });
+      if (!hop.ok) {
+        const err = new Error(`التحويل اترفض: ${hop.reason}`);
+        err.blocked = true;
+        throw err;
+      }
+    }
     const body = await res.text();
     const type = res.headers.get('content-type') || '';
     if (looksBlocked(res.status, body)) {
@@ -94,6 +105,11 @@ module.exports = {
       return `الرابط مش صالح: ${args.url}`;
     }
     if (!/^https?:$/.test(url.protocol)) return 'الروابط المدعومة http و https بس.';
+    // نفس بوابة browser_open: القايمة المسموحة + منع العناوين الداخلية
+    const gate = hosts.checkDestination(url.toString(), {
+      allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || []
+    });
+    if (!gate.ok) return `مش هفتح الرابط ده: ${gate.reason}`;
 
     const maxChars = args.max_chars || 6000;
     const attempts = [];
@@ -106,7 +122,10 @@ module.exports = {
     }
 
     try {
-      const r = await fetchPlain({ url: url.toString() });
+      const r = await fetchPlain({
+        url: url.toString(),
+        allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || []
+      });
       const clean = r.text.trim();
       if (clean.length < 60) {
         attempts.push(`fetch عادي: المحتوى قصير جداً (${clean.length} حرف) — الصفحة يمكن بتتحمل بجافاسكريبت`);

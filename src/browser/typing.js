@@ -138,6 +138,23 @@ async function describeField(locator, fallbackIndex = null) {
 }
 
 // القيمة اللي تتقال لصاحبك: الباسورد مبيتطبعش أبدًا.
+// خانة سرية: باسورد، PIN، كود تحقق، توكن. القيمة دي متطبعش في أي نتيجة
+// أداة — النتيجة بتروح للموديل ولسجل المهمة ولرسالة الحالة في الشات.
+async function isSensitiveField(locator) {
+  try {
+    return await locator.evaluate((el) => {
+      const type = String((el && el.getAttribute && el.getAttribute('type')) || '').toLowerCase();
+      if (type === 'password') return true;
+      const label = [el && el.getAttribute && el.getAttribute('name'), el && el.getAttribute && el.getAttribute('id'),
+        el && el.getAttribute && el.getAttribute('placeholder'), el && el.getAttribute && el.getAttribute('autocomplete')]
+        .filter(Boolean).join(' ').toLowerCase();
+      return /pass|pwd|otp|pin|code|secret|token|one-?time/.test(label);
+    });
+  } catch (_) {
+    return false;
+  }
+}
+
 function valueForAsk(value, fieldType) {
   if (String(fieldType || '').toLowerCase() === 'password') return 'الباسورد بتاعك';
   const v = String(value == null ? '' : value);
@@ -216,7 +233,7 @@ async function fillCode(page, locator, code) {
   return { ...res, boxes: 0 };
 }
 
-module.exports = {
+module.exports = { isSensitiveField,
   fillVerified, fillCode, codeBoxes, readValue, focusField, clearField, fireInputEvents,
   typeSlow, describeField, valueForAsk, askMessage, norm
 };

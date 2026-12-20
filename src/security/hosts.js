@@ -47,4 +47,36 @@ function checkUrl(url, { allowedHosts = [] } = {}) {
   return { ok: true, host };
 }
 
-module.exports = { checkUrl, parseAllowed, hostMatches };
+// عناوين داخلية أو محلية: localhost، الشبكة الخاصة، link-local (فيها خدمة
+// metadata بتاعة السحابة 169.254.169.254)، وأي اسم بيلفّ على البيت.
+const PRIVATE_RE = /^(localhost|.*\.localhost|.*\.internal|.*\.local)$/i;
+
+function isPrivateHost(host) {
+  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return true;
+  if (PRIVATE_RE.test(h)) return true;
+  if (h === '::1' || h === '0:0:0:0:0:0:0:1' || h === '::') return true;
+  if (/^f[cd][0-9a-f]{2}:/.test(h) || /^fe80:/.test(h)) return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!v4) return false;
+  const a = Number(v4[1]);
+  const b = Number(v4[2]);
+  if (a === 127 || a === 10 || a === 0) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
+// بوابة كاملة لوجهة: البروتوكول + القايمة المسموحة + منع الداخلي.
+function checkDestination(url, opts = {}) {
+  const base = checkUrl(url, opts);
+  if (!base.ok) return base;
+  if (isPrivateHost(base.host)) {
+    return { ok: false, host: base.host, private: true, reason: `العنوان ${base.host} داخلي/محلي — مش هفتحه من هنا.` };
+  }
+  return base;
+}
+
+module.exports = { checkUrl, parseAllowed, hostMatches, isPrivateHost, checkDestination };

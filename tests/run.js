@@ -558,7 +558,8 @@ module.exports = {
   await test('١٨. صفحة مش متاحة: رسالة فشل واضحة مع بديل', async () => {
     const config = require('../src/config').load();
     const tool = require('../src/tools/fetch');
-    const out = await tool.handler({ url: 'http://127.0.0.1:1/' }, { config, task: { id: 1 }, cost: { record() {} }, logger: console });
+    // عنوان خارجي مش موجود (مش localhost — العنوان المحلي بيترفض قبل أي محاولة)
+    const out = await tool.handler({ url: 'http://nolx-no-such-host.invalid/' }, { config, task: { id: 1 }, cost: { record() {} }, logger: console });
     assert.ok(/مقدرتش أقرا|فشل|محجوبة/.test(String(out)), String(out).slice(0, 200));
     assert.ok(String(out).includes('browser_open'), 'لازم يقترح المتصفح كبديل');
   });
@@ -3558,6 +3559,30 @@ module.exports = {
     assert.strictEqual(second.get("SELECT v FROM sessions WHERE k = 'a'").v, 'b', 'البيانات فضلت مكانها');
     second.close();
     assert.deepStrictEqual(fs.readdirSync(dir).filter((f) => /corrupt/.test(f)), [], 'قاعدة سليمة اتنقلت بالغلط');
+  });
+
+  await test('١١٧. read_url بيقفل العناوين الداخلية والقايمة المسموحة، زي browser_open', async () => {
+    const hosts = require('../src/security/hosts');
+    assert.strictEqual(hosts.isPrivateHost('localhost'), true);
+    assert.strictEqual(hosts.isPrivateHost('127.0.0.1'), true);
+    assert.strictEqual(hosts.isPrivateHost('169.254.169.254'), true, 'metadata بتاعة السحابة');
+    assert.strictEqual(hosts.isPrivateHost('10.1.2.3'), true);
+    assert.strictEqual(hosts.isPrivateHost('192.168.1.1'), true);
+    assert.strictEqual(hosts.isPrivateHost('172.20.0.5'), true);
+    assert.strictEqual(hosts.isPrivateHost('[::1]'), true);
+    assert.strictEqual(hosts.isPrivateHost('example.com'), false);
+
+    const tools = require('../src/tools/fetch');
+    const readUrl = Array.isArray(tools) ? tools[0] : tools;
+    const ctx = { config: { security: { allowedHosts: [] }, search: {}, model: {} }, task: { id: 1 }, cost: null };
+    const local = await readUrl.handler({ url: 'http://127.0.0.1:8080/admin' }, ctx);
+    assert.ok(/داخلي|محلي/.test(String(local)), 'العنوان المحلي لازم يترفض: ' + String(local).slice(0, 120));
+    const meta = await readUrl.handler({ url: 'http://169.254.169.254/latest/meta-data/' }, ctx);
+    assert.ok(/داخلي|محلي/.test(String(meta)), 'metadata لازم تترفض: ' + String(meta).slice(0, 120));
+
+    const ctxList = { config: { security: { allowedHosts: ['example.com'] }, search: {}, model: {} }, task: { id: 1 }, cost: null };
+    const other = await readUrl.handler({ url: 'https://not-example.org/x' }, ctxList);
+    assert.ok(/مش في القايمة المسموحة/.test(String(other)), 'بره القايمة لازم يترفض: ' + String(other).slice(0, 120));
   });
 
   // ------------------------------------------------------------ التقرير

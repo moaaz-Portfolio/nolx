@@ -10,6 +10,11 @@ const { looksLikeInstructionDump, looksLikeStatusQuestion, NEUTRAL } = require('
 // كلمات الإيقاف بالكلام العادي. مطابقة الكلمة كاملة بس، عشان "بس" في وسط جملة
 // متبقاش إيقاف.
 const STOP_WORDS = /^(وقف|وقفي|بس|كفاية|كفايه|بلاش|إلغاء|الغاء|stop|enough|cancel)$/i;
+// إلغاء بالطريقة اللي بيتكلم بيها: "لأ خلاص مش عايز"، "سيبه"، "مش محتاج".
+// بس لو الرسالة قصيرة — عشان مفيش طلب حقيقي بيتلغي بالغلط.
+const CANCEL_PHRASE = /(لأ\s*خلاص|لا\s*خلاص|مش\s*عايز(ه)?(\s*خلاص)?|سيبه|سيبها|بطّل|بطل|قفلها|مش\s*محتاج(ه)?|الغيه|الغيها)/i;
+// "كمّل" بعد توقف = استكمال، مش كلام عادي.
+const CONTINUE_WORD = /^(كمّل|كمل|كمّل\s*كده|كمل\s*كده|continue|resume)$/i;
 const { isCasual, isMistake } = require('../ai/guards');
 
 // كلمات الموافقة ضيقة بالقصد: "تمام" و"ok" كلام حشو، ومينفعش يبقوا موافقة
@@ -82,10 +87,24 @@ function createHandler({
     if (deploy) { try { deploy.answered(chatId, text); } catch (_) {} }
     // شغل مستني رد في الشات ده: رسالته بترجع الطابور، والمشغّل بيكمّل من
     // نفس الخطوة اللي وقف عندها (نفس مسار المتابعة الموجود).
+    // رد على سؤال «أعيد الفعل ولا نعتبره خلص؟» — من غير كده مفيش مخرج من الحلقة
+    if (/^(أعيده|عيده|اعيده|أعمله تاني|اعمله تاني|اعمله تانى|خلص|اتعمل|اعتبره خلص|متعملهوش|متعملهاش)$/i.test(text)) {
+      const cur = tasks.current(chatId);
+      const row = cur && db.get("SELECT id FROM tool_calls WHERE task_id = ? AND error = 'intent' ORDER BY id DESC LIMIT 1", [cur.id]);
+      if (row) {
+        const again = /^(أعيده|عيده|اعيده|أعمله تاني|اعمله تاني|اعمله تانى)$/i.test(text);
+        db.run('UPDATE tool_calls SET error = ? WHERE id = ?', [again ? 'intent_resolved_retry' : 'intent_resolved_done', row.id]);
+        await channels.sendMessage(chatId, again ? 'تمام، هعيده مرة واحدة بس.' : 'تمام، اعتبرته خلص ومش هعيده.');
+        return { handled: 'intent_resolved', retry: again, taskId: cur.id };
+      }
+    }
+
     // الشغل المستني رد: بس رسالة عادية (مش أمر، ومش سؤال حالة) بتتحسب رد.
     // ولو اتاخدت كرد، الرسالة بتخلص هنا — قبل كده كانت كمان بتعمل مهمة
     // جديدة بنفس النص، فيبقى فيه عمليتين شغالين على نفس الهدف.
-    if (jobs && !text.startsWith('/')) {
+    if (jobs && !text.startsWith('/') && !STOP_WORDS.test(text) && !isMistake(text)
+        && !/^(موافق|موافقة|موافقه|رفض)\s*#?\d{1,9}$/i.test(text)
+        && !(CANCEL_PHRASE.test(text) && text.split(/\s+/).length <= 5)) {
       try {
         const isQuestion = jobs.looksLikeJobQuestion(text);
         if (!isQuestion) {
@@ -127,15 +146,37 @@ function createHandler({
 
     // "وقف" بالكلام العادي وقت مهمة شغالة = وقف فورًا، مش مهمة جديدة.
     // من غير ده، الكلمة كانت بتدخل الطابور وتنفذ بعد ما المهمة تخلص.
-    if (STOP_WORDS.test(text)) {
+    if (STOP_WORDS.test(text) || (CANCEL_PHRASE.test(text) && text.split(/\s+/).length <= 5)) {
       const running = tasks.current(chatId);
+      let stoppedJob = 0;
+      // الشغل في الخلفية في عملية تانية: بنقفل صف الشغل كمان، مش بس المهمة
+      try {
+        const rows = db.all("SELECT id, task_id FROM jobs WHERE chat_id = ? AND status IN ('queued','running','waiting_on_user','blocked')", [String(chatId)]);
+        for (const j of rows) {
+          db.run("UPDATE jobs SET status = 'cancelled', last_error = ?, ended_at = ?, updated_at = ? WHERE id = ?",
+            ['اتوقف بأمر من صاحبه', new Date().toISOString(), new Date().toISOString(), j.id]);
+          if (j.task_id) { try { control.cancel(Number(j.task_id)); } catch (_) {} }
+          stoppedJob++;
+        }
+      } catch (_) {}
       if (running && running.status === 'running') {
         control.cancel(running.id);
         tasks.setStatus(running.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' });
         approvals.audit(running.id, 'task.stopped', 'بالكلام: ' + text.slice(0, 40), 'owner');
         await channels.sendMessage(chatId, copy.chat.stopped);
-        return { handled: 'stopped', taskId: running.id };
+        return { handled: 'stopped', taskId: running.id, jobs: stoppedJob };
       }
+      if (stoppedJob) {
+        await channels.sendMessage(chatId, copy.chat.stopped);
+        return { handled: 'stopped', jobs: stoppedJob };
+      }
+    }
+
+    // "كمّل" بعد توقف = استكمال الشغل، مش كلام عادي ياخد رد اجتماعي
+    if (CONTINUE_WORD.test(text)) {
+      const out = await commands.handle('/resume', { chatId, db, userId: user.id });
+      if (out) await channels.sendMessage(chatId, out);
+      return { handled: 'resumed' };
     }
 
     // مفتاح الطوارئ بالكلام العادي كمان، مش بس الأمر

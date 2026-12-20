@@ -124,7 +124,7 @@ function createAgent(deps) {
         const text = `الفعل ده (${tool.name}) كان بدأ قبل كده وما اتأكدش إنه خلص (سجل #${dangling.id}) — يمكن يكون حصل فعلاً. مش هنفذه تاني من غير قرارك: قولّي أنفذه تاني ولا نعتبره خلص.`;
         // صف النيّة بيفضل مفتوح: لو قفلناه، أول محاولة تانية هتعدي وهنرجع لنفس الغلط.
         tasks.recordToolCall({ taskId: task.id, toolName: tool.name, args, risk, ok: false, error: 'unresolved_intent', errorClass: 'approval', ms: 0 });
-        return { text, ok: false, blocked: true };
+        return { text, ok: false, blocked: true, blockedReason: 'unknown_outcome', danglingIntent: dangling.id };
       }
     }
 
@@ -213,9 +213,17 @@ function createAgent(deps) {
 
     if (lastError) {
       const cls = classifyError(lastError);
+      // مهلة أو قتل في النص = النتيجة مش معروفة، مش فشل. لو سجلناها فشل، المحاولة
+      // الجاية هتعدي وتعمل العملية مرتين.
+      const unknownOutcome = cls === 'timeout' || /timeout|aborted/i.test(String(lastError.message || ''));
+      const intentState = unknownOutcome ? 'intent' : null;
       // نفس صف النيّة بيبقى هو سجل المحاولة: صف واحد لكل استدعاء، مش اتنين
       if (intentId) {
-        try { tasks.markToolCall(intentId, { ok: false, error: String(lastError.message).slice(0, 800), errorClass: cls, ms }); } catch (_) {}
+        if (intentState) {
+          try { tasks.markToolCall(intentId, { ok: false, error: 'intent', errorClass: 'unknown', ms }); } catch (_) {}
+        } else {
+          try { tasks.markToolCall(intentId, { ok: false, error: String(lastError.message).slice(0, 800), errorClass: cls, ms }); } catch (_) {}
+        }
       } else {
         tasks.recordToolCall({
           taskId: task.id, toolName: tool.name, args, risk, ok: false,

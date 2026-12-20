@@ -3798,8 +3798,13 @@ module.exports = {
       [task.id, 'pay_invoice', '{}', 3, 0, 'intent', 'pending', new Date().toISOString()]
     );
 
+    const outDir = tmpdir('intent-out-');
     const agent = createAgent({
-      config: { limits: { maxSteps: 1, maxMinutes: 5, maxSameCallRepeats: 3 }, permissions: { defaultGrant: 3 }, budget: {} },
+      config: {
+        limits: { maxSteps: 1, maxMinutes: 5, maxSameCallRepeats: 3 },
+        permissions: { defaultGrant: 3 }, budget: {},
+        storage: { output: outDir, sandbox: path.join(outDir, 'sandbox') }
+      },
       logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
       provider: null, registry, approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
       tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} },
@@ -3809,6 +3814,22 @@ module.exports = {
     assert.strictEqual(ran, 0, 'الأداة اتنفذت رغم إن فيه نيّة مفتوحة');
     assert.ok(/ما اتأكدش إنه خلص/.test(String(res.text)), String(res.text).slice(0, 160));
     assert.strictEqual(res.blocked, true);
+    // الرسالة اللي بتوصل له لازم تقول الحقيقة، مش «مردتش على طلب موافقة» عمره ما اتبعت
+    assert.strictEqual(res.blockedReason, 'unknown_outcome', 'السبب لازم يبان عشان الرسالة متبقاش كدبة');
+    const copy = require('../src/bot/copy');
+    assert.ok(!/مردتش على طلب الموافقة/.test(copy.agent.blockedApproval({ reason: res.blockedReason })), 'مفيش طلب موافقة اتبعت أصلاً');
+
+    // مخرج من الحلقة: لما يقول «اعتبره خلص» الصف بيتقفل، والمرة الجاية بتعدي
+    store.db.run("UPDATE tool_calls SET error = 'intent_resolved_done' WHERE task_id = ? AND error = 'intent'", [task.id]);
+    const after = await agent.executeTool({ task, tool, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(ran, 1, 'بعد القرار لازم الفعل يتنفذ مرة واحدة');
+    assert.ok(String(after.text).includes('دفعت'), String(after.text).slice(0, 120));
+
+    // والنجاح بيقفل صف النيّة: مفيش نيّة مفتوحة تفضل وراه
+    const open = store.db.get("SELECT count(*) AS n FROM tool_calls WHERE task_id = ? AND error = 'intent'", [task.id]);
+    assert.strictEqual(Number(open.n), 0, 'النيّة فضلت مفتوحة بعد نجاح الفعل');
+    const done = store.db.get("SELECT count(*) AS n FROM tool_calls WHERE task_id = ? AND tool_name = 'pay_invoice' AND ok = 1", [task.id]);
+    assert.strictEqual(Number(done.n), 1, 'سجل واحد ناجح لكل استدعاء');
     store.db.close();
   });
 

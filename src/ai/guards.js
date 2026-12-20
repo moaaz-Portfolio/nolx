@@ -131,7 +131,7 @@ function moneyAmounts(text) {
 // رجّعت نفس المعنى = كلام من دماغ الموديل، مش حدث.
 const CLAIM_RULES = [
   { kind: 'code', claim: /(تم\s*إرسال|اترسل|اتبعت|بعتنا|وصل)\s*(لك\s*)?(رمز|كود)|(رمز|كود)\s*(التحقق\s*)?(وصل|اترسل)/i, proof: /(code\s*(we\s*)?(sent|was sent|has been sent)|sent\s*(a\s*)?(code|verification)|verification\s*code|enter the code|رمز\s*التحقق|تم\s*إرسال\s*(رمز|كود)|اترسل\s*(رمز|كود)|otp)/i },
-  { kind: 'sent', claim: /(تم\s*(الإرسال|الارسال)|اتبعت(ت)?\s*(الرسالة|الرساله|الإيميل|الايميل)?|بعتت\s*(الرسالة|الرساله|الإيميل|الايميل)|الرسالة\s*اتبعتت)/i, proof: /(sent|message_id|تم الإرسال|delivered|ok:\s*true)/i },
+  { kind: 'sent', claim: /(تم\s*(الإرسال|الارسال|إرسال|ارسال)|اتبعت(ت)?\s*(الرسالة|الرساله|الإيميل|الايميل)?|بعتت\s*(الرسالة|الرساله|الإيميل|الايميل)|الرسالة\s*اتبعتت)/i, proof: /(sent|message_id|تم الإرسال|delivered|ok:\s*true)/i },
   { kind: 'signup', claim: /(تم\s*(إنشاء\s*الحساب|انشاء\s*الحساب|التسجيل)|اتسجلت|الحساب\s*اتعمل|اتعمل\s*الحساب)/i, proof: /(sign|register|welcome|dashboard|حساب)/i },
   { kind: 'delete', claim: /(تم\s*(الحذف|حذف)|مسحت|اتحذف|حذفت)/i, proof: /(delet|remove|حذف|اتحذف|مسحت)/i }
 ];

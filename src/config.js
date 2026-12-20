@@ -167,7 +167,10 @@ function load() {
     replyMode: {
       // سقف وقت قرار الرد. القرار لفة موديل صغيرة قبل كل رسالة؛ لو اتأخر عن
       // كده الأرضية بتقرر وبيوصل كلام — مفيش رسالة بتضيع عشان الموديل اتأخر.
-      timeoutMs: num(env.REPLY_DECISION_TIMEOUT_MS, 3500)
+      // مهلة قرار الرد: لازم تغطي أبطأ قرار مش المتوسط، لأن الـladder كله جوه
+      // withTimeout واحد — لو helium استهلك الميزانية، الاحتياطي ملوش وقت.
+      // مقاس: helium 1.4–4.4 ثانية، فالـ3500 كانت بتخلي كل رسالة تقع على الأرضية.
+      timeoutMs: num(env.REPLY_DECISION_TIMEOUT_MS, 8000)
     },
     search: {
       provider: env.SEARCH_PROVIDER || 'auto',

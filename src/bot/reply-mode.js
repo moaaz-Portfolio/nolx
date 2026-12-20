@@ -272,7 +272,7 @@ function speakOnFailure(decision, text) {
 
 // القرار النهائي: الموديل بيقرر، والأرضية بتمسك لو وقع.
 // بيرجع { mode, kind, why, emoji, fallbackText, source, ms }.
-async function decideReply({ text, state = {}, provider = null, cost = null, logger = null, timeoutMs = 3500 } = {}) {
+async function decideReply({ text, state = {}, provider = null, cost = null, logger = null, timeoutMs = 8000 } = {}) {
   const started = Date.now();
   const base = floor({ text, state });
   // كل قرار بيعدي من هنا: القدرة، وسطر الكلام لو القرار كلام.

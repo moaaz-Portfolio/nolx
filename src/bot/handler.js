@@ -362,7 +362,7 @@ function createHandler({
       provider,
       cost,
       logger,
-      timeoutMs: (config.replyMode && config.replyMode.timeoutMs) || 3500,
+      timeoutMs: (config.replyMode && config.replyMode.timeoutMs) || 8000,
       state: {
         waiting: busy === 'approval' ? 'approval' : null,
         running: busy === 'running' || activeReporters.has(chatId),

@@ -72,8 +72,13 @@ jobs:
           # helium: الـAPI أكد إن المفتاح الحالي بيغطيه (HTTP 200 على نفس
           # الـendpoint)، وhe­lium-lite مش موجود (404). الاحتياطي flash-lite
           # المُقاس، عشان لو helium رفض الطلب البوت يكمّل بدل ما يقف.
-          MODEL_NAME: gemini-helium
-          MODEL_FALLBACKS: gemini-3.5-flash-lite,gemini-3.8-flash
+          # المفتاح free tier (429 اسمه generate_content_free_tier_requests).
+          # helium و3.8-flash = 5/دقيقة و20/يوم، وflash-lite = 15/دقيقة و500/يوم.
+          # قرار الرد بياخد طلب لكل رسالة، فhelium كـprimary بيقف بعد 20 رسالة.
+          # قياس لحظي (رن 50675696867): 3.1-flash-lite 200، 3.8-flash 200،
+          # helium 200، 3.5-flash-lite 429 (حصته اليومية خلصت).
+          MODEL_NAME: gemini-3.1-flash-lite
+          MODEL_FALLBACKS: gemini-3.8-flash,gemini-3.5-flash-lite,gemini-helium
           REASONING_EFFORT: low
           MODEL_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai
           LOGIN_USERNAME: ${{ secrets.LOGIN_USERNAME }}

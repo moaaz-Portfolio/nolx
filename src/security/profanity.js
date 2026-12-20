@@ -69,6 +69,46 @@ function normalizeLatin(text) {
   return s;
 }
 
+// التهريب بالعلامات: f*ck، f.u.c.k، f-u-c-k، f_u_c_k، وحروف مخفية (zero-width).
+// العلامات دي بتتشال قبل أي مطابقة، عشان كلها توصل لنفس الكلمة.
+const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
+
+function stripEvasion(text) {
+  return String(text == null ? '' : text)
+    .replace(ZERO_WIDTH, '')
+    .replace(/[*._\-+\u00B7]+/g, '');
+}
+
+// «f*ck» مش حروف متشالة، دي حرف متغطي بنجمة. بنقارن الطول والحروف الظاهرة،
+// والنجمة بتعدي في أي مكان. عشان كده f*ck و f**k و f***k كلهم على fuck.
+function maskedHit(token, word) {
+  if (!token.includes('*')) return false;
+  const t = [...token];
+  const w = [...word];
+  if (t.length !== w.length) return false;
+  for (let i = 0; i < t.length; i += 1) {
+    if (t[i] === '*') continue;
+    if (t[i] !== w[i]) return false;
+  }
+  return true;
+}
+
+// «f u c k» = كلمة واحدة، لكن «فاكر» و«كل باب» مش كلمة واحدة. القاعدة: بنوصل
+// المقاطع القصيرة (حرف أو حرفين) اللي جنب بعض، وبنسيب أي مقطع تلاتة حروف أو
+// أكتر لحاله. عشان كده كلمة عادية مش بتتجمّع بالغلط، والمسافات جوّه الكلمة
+// المهروبة بتتجمع. المطابقة بالتجميع بتتقبل بس للكلمات ٤ حروف أو أكتر.
+function compactShortRuns(tokens) {
+  const out = [];
+  let run = '';
+  const flush = () => { if (run) { out.push(run); run = ''; } };
+  for (const t of tokens) {
+    if ([...t].length <= 2) run += t;
+    else { flush(); out.push(t); }
+  }
+  flush();
+  return out;
+}
+
 function tokenize(text) {
   return normalize(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 }
@@ -116,23 +156,55 @@ function createProfanityFilter({ config, root, logger }) {
   // مطابقة وبعدين سكوت على الحذف. «مقفول» يعني مقفول.
   function check(text, { addressed = false, enabled: groupOn = true } = {}) {
     if (!enabled || groupOn === false) return null;
-    const tokens = tokenize(text);
-    const joined = tokens.join('');
+    const clean = stripEvasion(text);
+    const tokens = tokenize(clean);
+    // النسخة اللي فيها المقاطع القصيرة متجمعة (f u c k = fuck).
+    const compactTokens = compactShortRuns(tokens);
+    // نسخة بتحتفظ بالنجمة، عشان f*ck تتحسب حرف متغطي مش حرف ناقص.
+    const maskedTokens = compactShortRuns(
+      String(text || '')
+        .replace(ZERO_WIDTH, '')
+        .replace(/[._\-+\u00B7]+/g, ' ')
+        .toLowerCase()
+        .split(/[^\p{L}\p{N}*]+/u)
+        .filter(Boolean)
+    );
+    const joined = compactTokens.join('');
     const spaced = ` ${tokens.join(' ')} `;
     // لو فيه حروف لاتينية، بنجرب كمان الصيغة الفرانكو (a7a = أحا).
-    const franco = /[a-z]/i.test(String(text || '')) ? francoFold(text) : '';
+    const franco = /[a-z]/i.test(String(clean)) ? francoFold(clean) : '';
     const francoTokens = franco ? franco.split(/[^\p{L}\p{N}]+/u).filter(Boolean) : [];
     const francoJoined = francoTokens.join('');
     const vocative = tokens.some((t, i) => VOCATIVE.has(t) && i < tokens.length - 1);
     const directed = addressed === true || vocative;
 
     // الإنجليزي: على النص اللاتيني، بالكلمة وبالملزوق.
-    const latinTokens = normalizeLatin(text).split(/[^a-z]+/).filter(Boolean);
+    const latinTokens = compactShortRuns(normalizeLatin(clean).split(/[^a-z]+/).filter(Boolean));
     const latinJoined = latinTokens.join('');
     const latinSpaced = ` ${latinTokens.join(' ')} `;
+    // حروف مفردة ورا بعض («ع ر ص»، «f u c k»): دي مش كلام عادي بأي حال، فبتتجمع
+    // من غير شرط الطول — تلات حروف مفردة ورا بعض مش صدفة.
+    const letterJoins = [];
+    let runL = '';
+    for (const t of tokens) {
+      if ([...t].length === 1) runL += t;
+      else { if (runL.length >= 2) letterJoins.push(runL); runL = ''; }
+    }
+    if (runL.length >= 2) letterJoins.push(runL);
+
+    // النسخة اللي بتحتفظ بالنجمة، عشان f*ck تتحسب حرف متغطي.
+    const maskedLatin = compactShortRuns(
+      String(text || '')
+        .replace(ZERO_WIDTH, '')
+        .replace(/[._\-+\u00B7]+/g, ' ')
+        .toLowerCase()
+        .split(/[^a-z*]+/)
+        .filter(Boolean)
+    );
     for (const w of latinWords) {
       const flat = w.replace(/\s+/g, '');
-      const tokenHit = latinTokens.includes(w) || (w.includes(' ') && latinSpaced.includes(` ${w} `));
+      const tokenHit = latinTokens.includes(w) || (w.includes(' ') && latinSpaced.includes(` ${w} `))
+        || maskedLatin.some((t) => maskedHit(t, w));
       const joinedHit = flat.length >= 4 && latinJoined.includes(flat);
       if (!tokenHit && !joinedHit) continue;
       if (latinAmbiguous.has(w) && !directed) continue;
@@ -143,7 +215,8 @@ function createProfanityFilter({ config, root, logger }) {
       const word = w.replace(/\s+/g, '');
       const spacedWord = w.replace(/\s+/g, ' ').trim();
       const tokenHit = tokens.includes(word) || (spacedWord.includes(' ') && spaced.includes(` ${spacedWord} `))
-        || francoTokens.includes(word);
+        || francoTokens.includes(word) || maskedTokens.some((t) => maskedHit(t, word))
+        || letterJoins.includes(word);
       const joinedHit = (word.length >= 4 && joined.includes(word))
         || (franco && word.length >= 4 && francoJoined.includes(word));
       if (!tokenHit && !joinedHit) continue;
@@ -156,4 +229,4 @@ function createProfanityFilter({ config, root, logger }) {
   return { check, enabled, size: all.size + latinWords.size + latinAmbiguous.size, ambiguousSize: ambiguous.size, source: list.source };
 }
 
-module.exports = { createProfanityFilter, normalize, normalizeLatin, francoFold, tokenize, loadList, VOCATIVE };
+module.exports = { createProfanityFilter, normalize, normalizeLatin, francoFold, stripEvasion, compactShortRuns, maskedHit, tokenize, loadList, VOCATIVE };

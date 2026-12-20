@@ -6554,6 +6554,29 @@ module.exports = {
     h.wa.stop();
   });
 
+  await test('١٨٧. التهريب بالعلامات: نفس الكلمة بكل الأشكال توصل لنفس المطابقة، والكلمة العادية اللي فيها نفس الحروف لأ', async () => {
+    const { createProfanityFilter, francoFold, normalize } = require('../src/security/profanity');
+    const f = createProfanityFilter({ config: {}, root: ROOT });
+    const hits = [
+      'fuck', 'f*ck', 'f**k', 'f.u.c.k', 'f-u-c-k', 'f_u_c_k', 'f u c k',
+      'f\u200buck', 'fuuuck', 'FUCK', 'fuck!!!!'
+    ];
+    for (const t of hits) {
+      const r = f.check(t, { addressed: true });
+      assert.ok(r && r.word === 'fuck', 'الشكل ده ما اتطابقش: ' + JSON.stringify(t) + ' → ' + JSON.stringify(r));
+    }
+    for (const t of ['عرص', 'ع*رص', 'ع.ر.ص', 'ع-ر-ص', 'ع ر ص', 'عـــرص', '3رص']) {
+      const r = f.check(t, { addressed: true });
+      assert.ok(r && r.hit, 'العربي المهروب ما اتطابقش: ' + JSON.stringify(t));
+    }
+    assert.strictEqual(francoFold('a7a'), normalize('أحا'), 'الفرانكو مش بيوصل لنفس الحرف العربي');
+    for (const t of ['فاكر', 'كل باب', 'fakir', 'f a k e r', 'الاجتماع بكرة الساعة ٧', 'كلب']) {
+      assert.strictEqual(f.check(t, { addressed: true }), null, 'كلمة عادية اتطابقت: ' + JSON.stringify(t));
+    }
+    assert.strictEqual(f.check('أحا إيه ده؟', { addressed: false }), null, '«أحا» كتعجب اتمسحت');
+    assert.ok(f.check('أحا', { addressed: true }), '«أحا» الموجهة ما اتمسحتش');
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

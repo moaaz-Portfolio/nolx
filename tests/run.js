@@ -3538,6 +3538,28 @@ module.exports = {
     assert.deepStrictEqual(leaked, [], 'التاريخ فيه حالة خاصة: ' + leaked.slice(0, 5).join(', '));
   });
 
+  await test('١١٦. التلف الحقيقي بس بيتنقل: مشكلة درايفر أو صلاحيات بتفشل بصوت عالي', async () => {
+    const dbmod = require('../src/memory/database');
+    assert.strictEqual(dbmod.isCorruptionError('file is not a database'), true);
+    assert.strictEqual(dbmod.isCorruptionError('SQLITE_CORRUPT: quick_check مش راجع ok'), true);
+    assert.strictEqual(dbmod.isCorruptionError('database disk image is malformed'), true);
+    assert.strictEqual(dbmod.isCorruptionError('مفيش SQLite. شغّل: npm install'), false, 'غياب الدرايفر مش تلف');
+    assert.strictEqual(dbmod.isCorruptionError('EACCES: permission denied'), false);
+    assert.strictEqual(dbmod.isCorruptionError('database is locked'), false, 'قفل مش تلف');
+    assert.strictEqual(dbmod.isCorruptionError('ENOSPC: no space left on device'), false);
+
+    const dir = tmpdir('db-ok-');
+    const file = path.join(dir, 'nolx.db');
+    const first = dbmod.open(file);
+    first.run("INSERT INTO sessions (k, v) VALUES ('a','b')");
+    first.close();
+    const second = dbmod.open(file);
+    assert.strictEqual(second.corruption, null);
+    assert.strictEqual(second.get("SELECT v FROM sessions WHERE k = 'a'").v, 'b', 'البيانات فضلت مكانها');
+    second.close();
+    assert.deepStrictEqual(fs.readdirSync(dir).filter((f) => /corrupt/.test(f)), [], 'قاعدة سليمة اتنقلت بالغلط');
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

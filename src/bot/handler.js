@@ -59,12 +59,19 @@ function createHandler({
     if (deploy) { try { deploy.answered(chatId, text); } catch (_) {} }
     // شغل مستني رد في الشات ده: رسالته بترجع الطابور، والمشغّل بيكمّل من
     // نفس الخطوة اللي وقف عندها (نفس مسار المتابعة الموجود).
-    if (jobs) {
+    // الشغل المستني رد: بس رسالة عادية (مش أمر، ومش سؤال حالة) بتتحسب رد.
+    // ولو اتاخدت كرد، الرسالة بتخلص هنا — قبل كده كانت كمان بتعمل مهمة
+    // جديدة بنفس النص، فيبقى فيه عمليتين شغالين على نفس الهدف.
+    if (jobs && !text.startsWith('/')) {
       try {
-        // سؤال عن الحالة مش رد على الشغل. لو ردّينا بيه على شغل مستني،
-        // الشغل هيكمل بجواب غلط — وهو أصلاً بيسأل بس.
         const isQuestion = jobs.looksLikeJobQuestion(text);
-        if (!isQuestion && jobs.onOwnerMessage(chatId, text) && jobsRunner) jobsRunner.tick();
+        if (!isQuestion) {
+          const taken = jobs.onOwnerMessage(chatId, text);
+          if (taken) {
+            if (jobsRunner) jobsRunner.tick();
+            return { handled: 'job_answer', jobs: taken };
+          }
+        }
       } catch (_) {}
     }
     const user = conversations.ensureUser({ externalId: fromId, username, firstName: displayName, channel });

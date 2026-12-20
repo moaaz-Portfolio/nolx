@@ -141,11 +141,21 @@ async function main() {
     schemas: () => registryLib.schemas(loaded.tools),
     list: () => registryLib.list(loaded.tools)
   });
-  const registry = measured.registry;
+  // الشغل في الخلفية مالوش قناة يسأل فيها: ask_user بيتشال من أدواته بدل ما
+  // يفضل يزوّد عدّاد أسئلة لسؤال عمره ما اتبعت لصاحبه.
+  const baseRegistry = measured.registry;
+  const registry = {
+    get: (name) => (name === 'ask_user' ? undefined : baseRegistry.get(name)),
+    schemas: () => baseRegistry.schemas().filter((s) => {
+      const name = (s && s.function && s.function.name) || (s && s.name) || '';
+      return name !== 'ask_user';
+    }),
+    list: () => baseRegistry.list().filter((t) => t && t.name !== 'ask_user')
+  };
   const agent = createAgent({
     config, logger, db, tasks, facts, recovery, provider, registry, approvals,
     tg: channels, cost, loops, resume, asks, jobs,
-    ask: async () => ({ ok: false, reason: 'background' })
+    ask: async () => ({ ok: false, reason: 'no_channel' })
   });
 
   // المهمة بتاعت الشغل: واحدة لكل شغل، عشان حماية "الفعل اللي اتنفذ خلاص"
@@ -249,7 +259,7 @@ async function main() {
         chatId, kind: 'question', summary: `شغل #${job.id} مستني منك: ${why.slice(0, 200)}`,
         ask: why.slice(0, 200), dueInMinutes: 60, taskId: task.id
       });
-      await notify(`⚠️ وقفت في: ${String(job.goal).slice(0, 140)}\n${why.slice(0, 600)}`);
+      await notify(`⚠️ وقفت في: ${String(job.goal).slice(0, 140)}\n${why.slice(0, 600)}\n\nرد على السؤال ده هنا عشان أكمل، أو /unstick لو عايز تقفل الشغل.`);
     } else {
       jobs.fail(job.id, why);
       await notify(stoppedMessage(job, why));

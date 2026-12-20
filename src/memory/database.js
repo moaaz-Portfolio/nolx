@@ -382,25 +382,48 @@ function quarantine(file, reason) {
   return target;
 }
 
+// تلف حقيقي بس. غياب الدرايفر، مساحة، صلاحيات، أو قفل مؤقت مش تلف — ولو
+// عاملناها تلف بننقل قاعدة سليمة ونبدأ فاضية ونحفظ الفاضي مكانها.
+const CORRUPT_RE = /(SQLITE_CORRUPT|SQLITE_NOTADB|file is not a database|database disk image is malformed|quick_check)/i;
+
+function isCorruptionError(message) {
+  return CORRUPT_RE.test(String(message == null ? '' : message));
+}
+
+// initSchema تحت الحماية: قفل مؤقت بيتستنى، وأي خطأ تاني بيطلع loud
+function initSchemaWithRetry(db, tries = 3) {
+  for (let i = 0; ; i++) {
+    try {
+      return initSchema(db);
+    } catch (err) {
+      if (!isLocked(err) || i >= tries) throw err;
+      sleepSync(LOCK_WAITS[Math.min(i, LOCK_WAITS.length - 1)]);
+    }
+  }
+}
+
 function open(file) {
   let db = null;
   let corruption = null;
   if (fs.existsSync(file)) {
     try {
       db = openDatabase(file);
-      if (!quickCheck(db)) throw new Error('quick_check مش راجع ok');
+      if (!quickCheck(db)) throw new Error('SQLITE_CORRUPT: quick_check مش راجع ok');
     } catch (err) {
       try { if (db) db.close(); } catch (_) {}
       db = null;
-      const movedTo = quarantine(file, (err && err.message) || String(err));
-      corruption = { file, movedTo, reason: (err && err.message) || String(err) };
+      const reason = (err && err.message) || String(err);
+      // مش تلف = بنفشل بصوت عالي، والملف بيتساب في حاله
+      if (!isCorruptionError(reason)) throw err;
+      const movedTo = quarantine(file, reason);
+      corruption = { file, movedTo, reason };
     }
   }
   if (!db) db = openDatabase(file);
-  initSchema(db);
+  initSchemaWithRetry(db);
   // البوت بيقرا ده عشان يقول لصاحبه مرة واحدة إن القاعدة اتغيرت
   db.corruption = corruption;
   return db;
 }
 
-module.exports = { open, openDatabase, initSchema, migrate, quickCheck, quarantine, SCHEMA };
+module.exports = { open, openDatabase, initSchema, migrate, quickCheck, quarantine, isCorruptionError, initSchemaWithRetry, SCHEMA };

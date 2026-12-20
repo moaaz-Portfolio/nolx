@@ -114,6 +114,21 @@ fallback), it prevents harm (leave it alone), or it does neither (it is not this
 business). The gate names the bucket in the verdict, because the next reviewer will
 otherwise have to guess which one the author intended.
 
+## Before the push to main
+
+A push is not done when it lands. It is done when the guard reports on that exact commit.
+
+1. Run the full suite on the tree you are about to push. A commit pushed without a run is a claim nobody made.
+2. Do not start the next commit until the guard run for the previous push has reported on that commit's SHA. "The last run was green" is not the same as "this commit is green".
+3. A red guard run on main stops all merges until it is green again. Nothing rebases onto a red main.
+
+Why this section exists: two conflicted files reached `main` in one night, because a push was treated as done the moment it landed.
+
+- `08ac488` (fix/persona-voice) committed three conflict markers into `src/ai/guards.js`. They reached `main` in the merge `fb37ed3` at 20:39Z. Node could not parse the module, so the bot could not start and the suite died after four tests. The guard job still reported success, because at that time it only checked for tracked private state.
+- `118a7ed` committed three conflict markers into `tests/run.js`. Five commits rode on top of it (`25f2a80`, `90952ef`, `72b3542`, `02ba84f`, `be2c8b8`) before `0ed2acc` resolved them at 01:13Z. Every suite claim in that window was impossible: the runner cannot load the file, so it exits before a single test runs.
+
+Both were caught by a workflow job, not by the person pushing. Rule 4 blocks the merge; this section is the part a workflow cannot do for you.
+
 ## Test numbering
 
 Test numbers are assigned on `main`, not on branches. Two branches that both add a test

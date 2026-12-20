@@ -9,9 +9,10 @@
   },
   "scripts": {
     "start": "node bot.js",
-    "test": "node tests/run.js",
+    "test": "node tests/run.js && node tests/suite/run.js",
     "models": "node scripts/list-models.js",
-    "test:suite": "node tests/suite/run.js"
+    "test:suite": "node tests/suite/run.js",
+    "test:legacy": "node tests/run.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^7.2.4",

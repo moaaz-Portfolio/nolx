@@ -4,21 +4,56 @@
 const fs = require('fs');
 const path = require('path');
 
+// عمليتين ممكن يفتحوا نفس الملف في نفس الوقت (البوت والعامل اللي بيشتغل في
+// الخلفية). SQLite بيقفل الملف لحظة الكتابة، فبنستنى بدل ما نرمي استثناء.
+const LOCK_WAITS = [20, 50, 100, 200, 400, 800, 1500];
+
+function sleepSync(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch (_) {
+    const t = Date.now();
+    while (Date.now() - t < ms) { /* سكوت */ }
+  }
+}
+
+function isLocked(err) {
+  return /database is locked|database table is locked|SQLITE_BUSY/i.test(String((err && err.message) || err));
+}
+
+function withLockRetry(fn) {
+  for (let i = 0; ; i++) {
+    try {
+      return fn();
+    } catch (err) {
+      if (!isLocked(err) || i >= LOCK_WAITS.length) throw err;
+      sleepSync(LOCK_WAITS[i]);
+    }
+  }
+}
+
+// مهلة الانتظار جوه SQLite نفسه قبل ما يرمي "database is locked"
+function setBusyTimeout(db) {
+  const ms = Number(process.env.SQLITE_BUSY_TIMEOUT_MS || 5000);
+  try { db.exec(`PRAGMA busy_timeout=${Math.max(100, ms)}`); } catch (_) {}
+}
+
 function openDatabase(file) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   try {
     const { Database } = require('node-sqlite3-wasm');
     const db = new Database(file);
+    setBusyTimeout(db);
     return {
       driver: 'node-sqlite3-wasm',
       file,
-      exec: (sql) => db.exec(sql),
-      run: (sql, params = []) => {
+      exec: (sql) => withLockRetry(() => db.exec(sql)),
+      run: (sql, params = []) => withLockRetry(() => {
         const r = db.run(sql, params);
         return { changes: r.changes, lastInsertRowid: Number(r.lastInsertRowid) };
-      },
-      all: (sql, params = []) => db.all(sql, params),
-      get: (sql, params = []) => db.get(sql, params) || null,
+      }),
+      all: (sql, params = []) => withLockRetry(() => db.all(sql, params)),
+      get: (sql, params = []) => withLockRetry(() => db.get(sql, params) || null),
       close: () => db.close()
     };
   } catch (err) {
@@ -29,17 +64,18 @@ function openDatabase(file) {
       throw new Error('مفيش SQLite. شغّل: npm install   (أو استخدم Node 22.5+ المدمج). التفاصيل: ' + err.message);
     }
     const db = new DatabaseSync(file);
+    setBusyTimeout(db);
     return {
       driver: 'node:sqlite',
       file,
-      exec: (sql) => db.exec(sql),
-      run: (sql, params = []) => {
+      exec: (sql) => withLockRetry(() => db.exec(sql)),
+      run: (sql, params = []) => withLockRetry(() => {
         const st = db.prepare(sql);
         const r = st.run(...params);
         return { changes: Number(r.changes), lastInsertRowid: Number(r.lastInsertRowid) };
-      },
-      all: (sql, params = []) => db.prepare(sql).all(...params),
-      get: (sql, params = []) => db.prepare(sql).get(...params) || null,
+      }),
+      all: (sql, params = []) => withLockRetry(() => db.prepare(sql).all(...params)),
+      get: (sql, params = []) => withLockRetry(() => db.prepare(sql).get(...params) || null),
       close: () => db.close()
     };
   }
@@ -190,6 +226,24 @@ CREATE TABLE IF NOT EXISTS audit_log (
   ts TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  task_id INTEGER,
+  goal TEXT NOT NULL,
+  plan_json TEXT NOT NULL,
+  step_index INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'queued',
+  last_heartbeat TEXT,
+  result TEXT,
+  last_error TEXT,
+  user_reply TEXT,
+  started_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  ended_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS deploy_checkins (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   commit_sha TEXT NOT NULL,
@@ -251,6 +305,7 @@ CREATE INDEX IF NOT EXISTS idx_approvals_chat ON approvals(chat_id, status);
 CREATE INDEX IF NOT EXISTS idx_tasks_chat ON tasks(chat_id, status);
 CREATE INDEX IF NOT EXISTS idx_usage_created ON api_usage(created_at);
 CREATE INDEX IF NOT EXISTS idx_errors_task ON error_logs(task_id);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, id);
 `;
 
 function initSchema(db) {

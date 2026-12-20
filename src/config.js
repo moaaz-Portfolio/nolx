@@ -238,6 +238,19 @@ function load() {
       resumeUrgentHours: num(env.NUDGE_RESUME_URGENT_HOURS, 2),
       resumeNormalHours: num(env.NUDGE_RESUME_NORMAL_HOURS, 8)
     },
+    // الشغل الطويل: كل شغل بيمشي في عملية لوحدها، والجدول هو مصدر الحقيقة.
+    jobs: {
+      enabled: env.JOBS_ENABLED !== '0',
+      // أقصى عدد شغل شغالين في نفس الوقت
+      maxConcurrent: num(env.JOBS_MAX_CONCURRENT, 2),
+      // سقف الخطوات وسقف الوقت لكل شغل
+      maxSteps: num(env.JOBS_MAX_STEPS, 12),
+      maxMinutes: num(env.JOBS_MAX_MINUTES, 180),
+      // نبضة الشغل: أقل من كده يعني العملية ماتت والتشغيل الجاي بيكمّل
+      heartbeatStaleMin: num(env.JOBS_HEARTBEAT_STALE_MIN, 5),
+      // كل قد إيه نشوف الطابور
+      tickSec: num(env.JOBS_TICK_SEC, 60)
+    },
     // تشيك-إن بعد النشر: الكوميت اللي شغال، وملف فيه آخر الكوميتات
     deploy: {
       commit: String(env.GITHUB_SHA || '').trim(),

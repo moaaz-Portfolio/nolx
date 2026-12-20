@@ -1,0 +1,216 @@
+'use strict';
+// عامل الشغل الطويل: عملية لوحدها، بنفس الأدوات ونفس بوابة الموافقة.
+// القاعدة الوحيدة اللي الملف ده مبني عليها: الخطوة بتتكتب خلصت في الجدول
+// قبل ما اللي بعدها تبدأ. لو العملية اتقتلت في أي لحظة، اللي بعدها بيكمل
+// من step_index — مش من الأول، ومش بيعيد فعل حصل.
+const config = require('../config').load();
+const { createLogger } = require('../logger');
+const logger = createLogger({ level: config.logLevel, dir: config.storage.logs });
+
+const database = require('../memory/database');
+const { createJobs } = require('../memory/jobs');
+const { createTasks } = require('../memory/tasks');
+const { createFacts } = require('../memory/facts');
+const { createRecovery } = require('../memory/recovery');
+const { createLoops } = require('../memory/loops');
+const { createResume } = require('../memory/resume');
+const { createAsks } = require('../bot/asks');
+const { createProvider } = require('../ai/provider');
+const { createAgent } = require('../ai/agent');
+const { createTelegram } = require('../bot/telegram');
+const { createChannels } = require('../bot/channels');
+const { createApprovals } = require('../bot/approvals');
+const { createCostTracker } = require('../services/cost_tracker');
+const { isWhatsAppKey } = require('../bot/whatsapp');
+const registryLib = require('../tools');
+
+const JOB_ID = Number(process.env.JOB_ID || 0);
+
+function logLine(text) {
+  logger.info(`[شغل #${JOB_ID}] ${text}`);
+}
+
+function stepPrompt({ job, step, index, total, userReply }) {
+  const lines = [
+    `إنت بتشتغل على شغل في الخلفية. الهدف كله: ${job.goal}`,
+    ``,
+    `دي الخطوة ${index + 1} من ${total}: ${step}`,
+    ``,
+    'نفّذ الخطوة دي بس. متبعتش رسالة لصاحبك في الآخر — الرسالة بتتبعت مرة واحدة لما الشغل كله يخلص.',
+    'لو محتاج معلومة منه، استخدم ask_user، ولو مش عارف تكمل قول بصراحة إيه اللي وقفك.'
+  ];
+  if (userReply) lines.push('', `صاحبك رد على اللي كان مستني: ${userReply}`);
+  return lines.join('\n');
+}
+
+function resultMessage(job, text) {
+  const clean = String(text || '').trim();
+  const head = `✅ خلصت: ${String(job.goal).slice(0, 160)}`;
+  return clean ? `${head}\n\n${clean.slice(0, 1200)}` : head;
+}
+
+function stoppedMessage(job, reason) {
+  return `⚠️ وقفت الشغل: ${String(job.goal).slice(0, 160)}\n${String(reason).slice(0, 500)}\n\nابعت أي رد لو تحب نكمل.`;
+}
+
+async function main() {
+  if (!JOB_ID) {
+    logger.error('worker: مفيش JOB_ID');
+    process.exit(1);
+  }
+  const db = database.open(config.storage.db);
+  const jobs = createJobs({ db, config, logger });
+  const job = jobs.get(JOB_ID);
+  if (!job) {
+    logger.error(`worker: شغل #${JOB_ID} مش موجود`);
+    db.close();
+    process.exit(0);
+  }
+  if (jobs.TERMINAL.includes(job.status)) {
+    logLine(`خلص خلاص (${job.status}) — مفيش حاجة تتعمل`);
+    db.close();
+    process.exit(0);
+  }
+  // الحجز: لو عامل تاني شغال عليه، منعملش حاجة.
+  if (!jobs.claim(job.id)) {
+    logLine('حد تاني شغال عليه — بخرج');
+    db.close();
+    process.exit(0);
+  }
+
+  const steps = jobs.planOf(job);
+  if (!steps.length) {
+    jobs.fail(job.id, 'الخطة فاضية');
+    db.close();
+    process.exit(0);
+  }
+
+  // الشات اللي الرسالة بتروح له. شغل اتطلب من واتساب بيتبعت على تليجرام،
+  // لأن جلسة واتساب ملك البوت الأساسي مش العامل.
+  const chatId = isWhatsAppKey(job.chat_id) ? String(config.telegram.ownerId || '') : String(job.chat_id);
+  const tg = config.telegram.token ? createTelegram(config, logger) : null;
+  const channels = createChannels({ logger, telegram: tg, whatsapp: null });
+
+  const tasks = createTasks(db);
+  const facts = createFacts(db);
+  const recovery = createRecovery({ db, tasks });
+  const provider = createProvider(config, logger);
+  const loops = createLoops({ db, config });
+  const resume = createResume({ db });
+  const asks = createAsks({ db });
+  const cost = createCostTracker({ db, config, logger });
+  const approvals = createApprovals({ db, config, tg: channels, human: null, logger, pollDb: true });
+
+  const loaded = registryLib.load(config.tools.dir, logger);
+  const registry = {
+    tools: loaded.tools,
+    get: (name) => loaded.tools.get(name),
+    schemas: () => registryLib.schemas(loaded.tools),
+    list: () => registryLib.list(loaded.tools)
+  };
+  const agent = createAgent({
+    config, logger, db, tasks, facts, recovery, provider, registry, approvals,
+    tg: channels, cost, loops, resume, asks, jobs,
+    ask: async () => ({ ok: false, reason: 'background' })
+  });
+
+  // المهمة بتاعت الشغل: واحدة لكل شغل، عشان حماية "الفعل اللي اتنفذ خلاص"
+  // تشوف استدعاءات الخطوات اللي قبلها لو الشغل اترجع بعد مقاطعة.
+  let task = job.task_id ? tasks.get(job.task_id) : null;
+  if (!task) {
+    task = tasks.create({
+      chatId, objective: String(job.goal), grantLevel: config.permissions.defaultGrant, maxMinutes: config.jobs.maxMinutes
+    });
+    db.run('UPDATE jobs SET task_id = ? WHERE id = ?', [task.id, job.id]);
+  }
+
+  const startedAt = Date.parse(job.started_at || job.created_at) || Date.now();
+  const maxMs = Math.max(1, Number(config.jobs.maxMinutes) || 180) * 60000;
+  const stepCap = Math.max(1, Number(config.jobs.maxSteps) || 12);
+
+  async function notify(text) {
+    if (!tg || !chatId) {
+      logLine('مفيش قناة أقول عليها النتيجة');
+      return;
+    }
+    try { await channels.sendMessage(chatId, text); } catch (err) { logger.error('worker: الإرسال فشل — ' + err.message); }
+  }
+
+  let lastText = '';
+  for (let i = Number(job.step_index) || 0; i < steps.length; i++) {
+    if (i >= stepCap) {
+      const why = `الخطوات عدّت الحد (${stepCap}).`;
+      jobs.fail(job.id, why);
+      await notify(stoppedMessage(job, why));
+      db.close();
+      process.exit(0);
+    }
+    if (Date.now() - startedAt > maxMs) {
+      const why = `الشغل عدّى الوقت المسموح (${Math.round(maxMs / 60000)} دقيقة). هكمّل من هنا في التشغيل الجاي.`;
+      jobs.waitForUser(job.id, why);
+      loops.create({ chatId, kind: 'unfinished', summary: `شغل #${job.id}: ${String(job.goal).slice(0, 160)}`, ask: 'أكمل الشغل؟', dueInMinutes: 60, taskId: task.id });
+      await notify(stoppedMessage(job, why));
+      db.close();
+      process.exit(0);
+    }
+
+    jobs.heartbeat(job.id);
+    tasks.update(task.id, { status: 'running' });
+    const prompt = stepPrompt({
+      job, step: steps[i], index: i, total: steps.length,
+      userReply: i === (Number(job.step_index) || 0) ? job.user_reply : null
+    });
+    logLine(`الخطوة ${i + 1}/${steps.length}: ${String(steps[i]).slice(0, 80)}`);
+
+    let res;
+    try {
+      res = await agent.run({ task, chatId, userText: prompt });
+    } catch (err) {
+      const why = `الخطوة ${i + 1} وقعت: ${String(err.message).slice(0, 300)}`;
+      jobs.fail(job.id, why);
+      await notify(stoppedMessage(job, why));
+      db.close();
+      process.exit(0);
+    }
+
+    if (res && res.status === 'cancelled') {
+      jobs.cancel(job.id, 'اتلغى');
+      db.close();
+      process.exit(0);
+    }
+
+    if (res && res.status === 'done') {
+      // السطر اللي كل حاجة بتعتمد عليه: نكتب إن الخطوة خلصت قبل اللي بعدها.
+      jobs.completeStep(job.id, i);
+      lastText = String(res.text || '').trim();
+      continue;
+    }
+
+    // مش done: يا إما محتاج حاجة من صاحبك، يا إما وقع.
+    const why = String((res && res.text) || 'الشغل وقف من غير سبب واضح').slice(0, 800);
+    if (res && (res.status === 'blocked' || res.status === 'paused')) {
+      jobs.waitForUser(job.id, why);
+      loops.create({
+        chatId, kind: 'question', summary: `شغل #${job.id} مستني منك: ${why.slice(0, 200)}`,
+        ask: why.slice(0, 200), dueInMinutes: 60, taskId: task.id
+      });
+      await notify(`⚠️ وقفت في: ${String(job.goal).slice(0, 140)}\n${why.slice(0, 600)}`);
+    } else {
+      jobs.fail(job.id, why);
+      await notify(stoppedMessage(job, why));
+    }
+    db.close();
+    process.exit(0);
+  }
+
+  jobs.finish(job.id, lastText);
+  await notify(resultMessage(job, lastText));
+  logLine('خلص');
+  db.close();
+  process.exit(0);
+}
+
+main().catch((err) => {
+  logger.error('worker: وقع — ' + (err && err.stack ? err.stack : err));
+  process.exit(1);
+});

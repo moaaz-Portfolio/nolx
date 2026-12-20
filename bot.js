@@ -30,6 +30,8 @@ const { createResume } = require('./src/memory/resume');
 const { createAsks } = require('./src/bot/asks');
 const { createDeploy } = require('./src/services/deploy');
 const { createNudger } = require('./src/services/nudger');
+const { createJobs } = require('./src/memory/jobs');
+const { createRunner } = require('./src/jobs/runner');
 const registryLib = require('./src/tools');
 const human = require('./src/bot/human');
 const { qrToPng } = require('./src/bot/whatsapp-auth');
@@ -127,8 +129,12 @@ async function main() {
   const resume = createResume({ db });
   const asks = createAsks({ db });
 
+  // الشغل الطويل: الجدول، والمشغّل اللي بيفتح عملية لكل شغل.
+  const jobs = createJobs({ db, config, logger });
+  const jobsRunner = createRunner({ db, config, logger, jobs });
+
   const agent = createAgent({
-    config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg: channels, cost, ask, loops, resume, asks
+    config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg: channels, cost, ask, loops, resume, asks, jobs, jobsRunner
   });
 
   const scheduler = createScheduler({ db, config, agent, tasks, tg: channels, logger });
@@ -144,7 +150,7 @@ async function main() {
   nudger.start();
 
   const handler = createHandler({
-    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human, loops, resume, deploy
+    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human, loops, resume, deploy, jobs, jobsRunner
   });
   handlerRef = handler;
 
@@ -152,6 +158,14 @@ async function main() {
   setTimeout(async () => {
     try { await deploy.runStart(); } catch (err) { logger.warn('deploy: ' + err.message); }
     try { await nudger.runStart(); } catch (err) { logger.warn('nudge: ' + err.message); }
+    // الشغل اللي اتقطع في التشغيل اللي قبله بيرجع من مكانه، واللي في الطابور بيبدأ.
+    try {
+      const out = jobsRunner.tick();
+      if (out.started || out.resumed || out.answered) {
+        logger.info(`jobs: بدأ ${out.started}، رجع ${out.resumed} من مقاطعة، ${out.answered} كان مستني رد`);
+      }
+      jobsRunner.start();
+    } catch (err) { logger.warn('jobs: ' + err.message); }
   }, 5000);
 
   // استرجاع بعد أي قطع
@@ -274,6 +288,7 @@ async function main() {
     logger.info('بقفل…');
     try { scheduler.stop(); } catch (_) {}
     try { nudger.stop(); } catch (_) {}
+    try { jobsRunner.stop(); } catch (_) {}
     try { if (whatsapp) whatsapp.stop(); } catch (_) {}
     try { require('./src/browser/manager').closeAll(); } catch (_) {}
     try { db.close(); } catch (_) {}

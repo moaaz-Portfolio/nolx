@@ -5,7 +5,9 @@ const { RISK, label, describe, requiresApproval, sanitizeArgs } = require('../se
 
 const now = () => new Date().toISOString();
 
-function createApprovals({ db, config, tg, human, logger }) {
+// pollDb: العامل اللي في عملية تانية بيستنى القرار من الجدول. مفيش
+// human.waitFor عنده، لأن ضغطة الزرار بتوصل للبوت مش ليه.
+function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
   function audit(taskId, action, detail, actor = 'system') {
     db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
       [taskId || null, actor, action, typeof detail === 'string' ? detail : JSON.stringify(detail), now()]);
@@ -66,7 +68,17 @@ function createApprovals({ db, config, tg, human, logger }) {
       return { allowed: false, reason: 'send_failed', approvalId };
     }
 
-    const answer = await human.waitFor(`approval:${approvalId}`, seconds * 1000);
+    let answer = { ok: false, reason: 'timeout' };
+    if (pollDb) {
+      const until = Date.now() + seconds * 1000;
+      while (Date.now() < until) {
+        const row = db.get('SELECT status FROM approvals WHERE id = ?', [approvalId]);
+        if (row && row.status !== 'pending') break;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    } else {
+      answer = await human.waitFor(`approval:${approvalId}`, seconds * 1000);
+    }
     const row = db.get('SELECT * FROM approvals WHERE id = ?', [approvalId]);
 
     if (row && row.status !== 'pending') {
@@ -99,6 +111,23 @@ function createApprovals({ db, config, tg, human, logger }) {
     return request({ task, tool, args, chatId, risk: callRisk });
   }
 
+  // القرار بيتكتب في الجدول على طول. ده اللي بيخلي العامل اللي في عملية
+  // تانية يشوف الموافقة، واللي بيخلي الطلب ميتحسمش مرتين.
+  function decide(approvalId, decision, by = 'owner') {
+    const allowed = decision === 'yes' || decision === 'approved';
+    const r = db.run(
+      `UPDATE approvals SET status = ?, decided_at = ?, decided_by = ?
+       WHERE id = ? AND status = 'pending'`,
+      [allowed ? 'approved' : 'denied', now(), by, Number(approvalId)]
+    );
+    if (r.changes > 0) {
+      const row = db.get('SELECT * FROM approvals WHERE id = ?', [Number(approvalId)]);
+      audit(row && row.task_id, allowed ? 'approval.approved' : 'approval.denied',
+        { approvalId: Number(approvalId), tool: row && row.tool_name, risk: row && row.risk }, by);
+    }
+    return r.changes > 0;
+  }
+
   // من bot.js: زرار اتضغط
   function handleCallback(data, fromUserId) {
     const m = /^ap:(\d+):(yes|no)$/.exec(String(data || ''));
@@ -112,11 +141,12 @@ function createApprovals({ db, config, tg, human, logger }) {
     }
     if (row.status !== 'pending') return { handled: true, ok: false, text: `الطلب اتقرر خلاص: ${row.status}` };
     const decision = m[2] === 'yes' ? 'yes' : 'no';
+    decide(approvalId, decision, 'owner');
     human.resolve(`approval:${approvalId}`, decision);
     return { handled: true, ok: true, text: decision === 'yes' ? 'اتنفذ' : 'اترفض', approvalId, decision };
   }
 
-  return { gate, request, handleCallback, audit };
+  return { gate, request, handleCallback, decide, audit };
 }
 
 module.exports = { createApprovals };

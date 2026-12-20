@@ -83,7 +83,7 @@ function storableMessage(msg) {
 }
 
 function createAgent(deps) {
-  const { config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg, cost, loops, resume, asks } = deps;
+  const { config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg, cost, loops, resume, asks, jobs, jobsRunner } = deps;
 
   function sameCallKey(name, args) {
     return `${name}|${JSON.stringify(args || {})}`;
@@ -151,7 +151,10 @@ function createAgent(deps) {
       approval: { allowed: gate.allowed, reason: gate.reason, approvalId: gate.approvalId || null },
       loops: loops || null,
       resume: resume || null,
-      asks: asks || null
+      asks: asks || null,
+      // الشغل الطويل: الأداة بتسجله، والمشغّل بيفتحله عملية
+      jobs: jobs || null,
+      jobsRunner: jobsRunner || null
     };
 
     let lastError = null;

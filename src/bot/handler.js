@@ -18,7 +18,8 @@ const now = () => new Date().toISOString();
 
 function createHandler({
   config, logger, db, tasks, conversations, facts, cost, registry, recovery,
-  approvals, agent, channels, commands, progress, human, loops = null, resume = null, deploy = null
+  approvals, agent, channels, commands, progress, human, loops = null, resume = null, deploy = null,
+  jobs = null, jobsRunner = null
 }) {
   // المهمة اللي شغالة دلوقتي في كل شات. بتستخدم عشان ردك على سؤال يظهر في
   // رسالة الحالة بدل ما يتبعت رد جديد.
@@ -40,6 +41,13 @@ function createHandler({
     if (loops) { try { loops.closeQuestions(chatId, 'answered'); } catch (_) {} }
     // رد على تشيك-إن النشر: بيقفل، ولو قال مش شغال بتتحول حلقة فوراً.
     if (deploy) { try { deploy.answered(chatId, text); } catch (_) {} }
+    // شغل مستني رد في الشات ده: رسالته بترجع الطابور، والمشغّل بيكمّل من
+    // نفس الخطوة اللي وقف عندها (نفس مسار المتابعة الموجود).
+    if (jobs) {
+      try {
+        if (jobs.onOwnerMessage(chatId, text) && jobsRunner) jobsRunner.tick();
+      } catch (_) {}
+    }
     const user = conversations.ensureUser({ externalId: fromId, username, firstName: displayName, channel });
     const conversation = conversations.openConversation({ chatId, userId: user.id, title: text.slice(0, 60) });
     if (text) conversations.addMessage({ conversationId: conversation.id, chatId, role: 'user', content: text });
@@ -96,6 +104,8 @@ function createHandler({
       const pending = db.get(`SELECT * FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [chatId]);
       if (pending) {
         const decision = NO_WORDS.test(text) ? 'no' : 'yes';
+        // القرار في الجدول كمان، عشان أي عامل شغال في عملية تانية يشوفه
+        try { approvals.decide(pending.id, decision, 'owner'); } catch (_) {}
         human.resolve(`approval:${pending.id}`, decision);
         await channels.sendMessage(chatId, decision === 'yes' ? 'اتنفذ.' : 'اترفض.');
         return { handled: 'approval', approvalId: pending.id, decision };

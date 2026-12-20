@@ -1,0 +1,148 @@
+'use strict';
+// الشغل اللي بيعدّي حدود التشغيل: جدول jobs هو مصدر الحقيقة. العملية اللي
+// بتشتغل عليه بتكتب الخطوة اللي خلصت قبل ما تبدأ اللي بعدها، فلو اتقطعت في
+// النص، التشغيل اللي بعده بيكمل من الخطوة اللي بعد آخر خطوة مسجلة — مش من الأول.
+const now = () => new Date().toISOString();
+
+const ACTIVE = ['queued', 'running', 'waiting_on_user', 'blocked'];
+const TERMINAL = ['done', 'failed', 'cancelled'];
+
+function createJobs({ db, config, logger }) {
+  const cfg = (config && config.jobs) || {};
+  const maxConcurrent = Number(cfg.maxConcurrent) || 2;
+
+  function get(id) {
+    return db.get('SELECT * FROM jobs WHERE id = ?', [Number(id)]);
+  }
+
+  function planOf(job) {
+    try {
+      const steps = JSON.parse(job && job.plan_json ? job.plan_json : '[]');
+      return Array.isArray(steps) ? steps.map((s) => String(s)) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function active() {
+    return db.all(`SELECT * FROM jobs WHERE status IN (${ACTIVE.map(() => '?').join(',')}) ORDER BY id ASC`, ACTIVE);
+  }
+
+  function activeCount() {
+    const row = db.get(`SELECT COUNT(*) AS c FROM jobs WHERE status IN (${ACTIVE.map(() => '?').join(',')})`, ACTIVE);
+    return Number(row && row.c) || 0;
+  }
+
+  function create({ chatId, goal, steps, taskId = null }) {
+    const ts = now();
+    const r = db.run(
+      `INSERT INTO jobs (chat_id, task_id, goal, plan_json, step_index, status, created_at, updated_at)
+       VALUES (?,?,?,?,0,'queued',?,?)`,
+      [String(chatId), taskId, String(goal).slice(0, 600), JSON.stringify(steps), ts, ts]
+    );
+    return get(r.lastInsertRowid);
+  }
+
+  // حجز الشغل للعامل. الحجز على 'queued' بس: الشغل اللي بيتنفذ دلوقتي مش
+  // بيتنفذ مرتين لو اتنادى عليه أكتر من مرة. اللي اتقطع بيرجع 'queued'
+  // في recover() قبل ما يتفتحله عامل.
+  function claim(id) {
+    const ts = now();
+    const r = db.run(
+      "UPDATE jobs SET status = 'running', last_heartbeat = ?, started_at = COALESCE(started_at, ?), updated_at = ? WHERE id = ? AND status = 'queued'",
+      [ts, ts, ts, Number(id)]
+    );
+    return r.changes > 0;
+  }
+
+  function heartbeat(id) {
+    db.run('UPDATE jobs SET last_heartbeat = ?, updated_at = ? WHERE id = ?', [now(), now(), Number(id)]);
+  }
+
+  // أهم سطر في الملف: الخطوة بتتسجل خلصت قبل ما اللي بعدها يبدأ.
+  function completeStep(id, index) {
+    db.run('UPDATE jobs SET step_index = ?, last_heartbeat = ?, updated_at = ? WHERE id = ?',
+      [Number(index) + 1, now(), now(), Number(id)]);
+  }
+
+  function finish(id, result) {
+    const ts = now();
+    db.run("UPDATE jobs SET status = 'done', result = ?, ended_at = ?, updated_at = ? WHERE id = ?",
+      [String(result == null ? '' : result).slice(0, 4000), ts, ts, Number(id)]);
+  }
+
+  function fail(id, reason) {
+    const ts = now();
+    db.run("UPDATE jobs SET status = 'failed', last_error = ?, ended_at = ?, updated_at = ? WHERE id = ?",
+      [String(reason == null ? '' : reason).slice(0, 1000), ts, ts, Number(id)]);
+  }
+
+  function cancel(id, reason = 'اتلغى') {
+    const ts = now();
+    db.run("UPDATE jobs SET status = 'cancelled', last_error = ?, ended_at = ?, updated_at = ? WHERE id = ?",
+      [String(reason).slice(0, 500), ts, ts, Number(id)]);
+  }
+
+  // مستني رد من صاحبك: الشغل واقف، والسؤال متسجل حلقة مفتوحة عشان يرجع
+  // من نفس مسار المتابعة اللي موجود.
+  function waitForUser(id, question) {
+    const ts = now();
+    db.run("UPDATE jobs SET status = 'waiting_on_user', result = ?, last_heartbeat = ?, updated_at = ? WHERE id = ?",
+      [String(question || '').slice(0, 1000), ts, ts, Number(id)]);
+  }
+
+  function answer(id, text) {
+    db.run("UPDATE jobs SET status = 'queued', user_reply = ?, updated_at = ? WHERE id = ? AND status IN ('waiting_on_user','blocked')",
+      [String(text || '').slice(0, 1000), now(), Number(id)]);
+  }
+
+  // صاحبك كتب أي حاجة: أي شغل مستني رد في الشات ده بياخد رسالته ويرجع الطابور.
+  function onOwnerMessage(chatId, text) {
+    const rows = db.all("SELECT * FROM jobs WHERE status IN ('waiting_on_user','blocked') AND chat_id = ? ORDER BY id DESC", [String(chatId)]);
+    for (const row of rows) answer(row.id, text);
+    return rows.length;
+  }
+
+  // إعادة التشغيل: شغل كان شغال وقلبه وقف (التشغيل اللي قبله اتقطع) بيرجع
+  // الطابور من نفس مكانه. وشغل كان مستني رد ورده جه (الحلقة اتقفلت) بيرجع كمان.
+  function recover({ staleMinutes } = {}) {
+    const raw = Number.isFinite(Number(staleMinutes)) ? Number(staleMinutes) : Number(cfg.heartbeatStaleMin);
+    // 0 معناها "أي نبضة قديمة تعتبر ميتة" — مش "استخدم الافتراضي"
+    const stale = Number.isFinite(raw) ? Math.max(0, raw) : 5;
+    const cutoff = new Date(Date.now() - Math.max(0, stale) * 60000).toISOString();
+    const staleRows = db.all(
+      "SELECT id FROM jobs WHERE status = 'running' AND (last_heartbeat IS NULL OR last_heartbeat <= ?)",
+      [cutoff]
+    );
+    for (const row of staleRows) {
+      db.run("UPDATE jobs SET status = 'queued', updated_at = ? WHERE id = ?", [now(), row.id]);
+      if (logger) logger.warn(`jobs: شغل #${row.id} كان شغال ووقفته مقاطعة — رجع الطابور من خطوة ${(get(row.id) || {}).step_index}`);
+    }
+    const answeredRows = db.all(
+      `SELECT j.id FROM jobs j
+       WHERE j.status = 'waiting_on_user'
+         AND NOT EXISTS (SELECT 1 FROM open_loops l WHERE l.task_id = j.task_id AND l.status = 'open' AND l.kind = 'question')`
+    );
+    for (const row of answeredRows) {
+      db.run("UPDATE jobs SET status = 'queued', updated_at = ? WHERE id = ?", [now(), row.id]);
+    }
+    return { resumed: staleRows.length, answered: answeredRows.length };
+  }
+
+  function queued(limit = maxConcurrent) {
+    return db.all("SELECT * FROM jobs WHERE status = 'queued' ORDER BY id ASC LIMIT ?", [Number(limit) || maxConcurrent]);
+  }
+
+  function recent(chatId = null, limit = 5) {
+    if (chatId) return db.all('SELECT * FROM jobs WHERE chat_id = ? ORDER BY id DESC LIMIT ?', [String(chatId), Number(limit)]);
+    return db.all('SELECT * FROM jobs ORDER BY id DESC LIMIT ?', [Number(limit)]);
+  }
+
+  return {
+    get, planOf, active, activeCount, create, claim, heartbeat, completeStep,
+    finish, fail, cancel, waitForUser, answer, onOwnerMessage, recover, queued, recent,
+    ACTIVE, TERMINAL, maxConcurrent
+  };
+}
+
+module.exports = { createJobs };

@@ -122,7 +122,7 @@ async function main() {
       'browser_select', 'browser_snapshot', 'browser_tabs', 'browser_type', 'browser_upload',
       'browser_wait_for', 'list_files', 'plan', 'read_file', 'read_url', 'recall', 'remember',
       'run_command', 'run_python', 'schedule_task', 'site_login', 'web_search', 'write_file',
-      'note_loop', 'close_loop', 'note_resume'];
+      'note_loop', 'close_loop', 'note_resume', 'start_job'];
     for (const name of expected) assert.ok(tools.has(name), `ناقصة أداة: ${name}`);
     assert.strictEqual(names.length, expected.length, `عدد الأدوات ${names.length} مش ${expected.length}`);
     for (const t of tools.values()) {
@@ -2143,6 +2143,213 @@ module.exports = {
     assert.strictEqual(n2, null, 'المتابعة لازم تسكت بعد تشيك-إن النشر');
     assert.strictEqual(fresh.sent.length, 1, `رسالة واحدة بس، اتبعت ${fresh.sent.length}`);
     store2.db.close();
+  });
+
+  // ------------------------------------------------ الشغل الطويل (jobs)
+  // الموديل الوهمي بيوجّه الرد حسب نص الرسالة، عشان البوت والعامل يشتغلوا
+  // على نفس السيرفر من غير ما نتخانق على ترتيب السكربت.
+  function jobRouter(opts = {}) {
+    const seen = { step1: 0, step2: 0, requests: [] };
+    const router = ({ messages }) => {
+      const all = messages.map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content || ''))).join('\n');
+      const hasTool = messages.some((m) => m.role === 'tool');
+      // أول جولة في الخطوة بس هي "تنفيذ الخطوة" — الجولة اللي بعد الأداة
+      // هي نفس الخطوة بتكمل، مش خطوة جديدة.
+      const firstTurn = !hasTool;
+      const isStep2 = /دي الخطوة 2 من 2/.test(all);
+      const isStep1 = /دي الخطوة 1 من 2/.test(all);
+      seen.requests.push({ isStep1, isStep2, firstTurn, at: Date.now() });
+      if (isStep2 && firstTurn) {
+        seen.step2++;
+        if (opts.hangStep2 && seen.step2 === 1) return { __hang: true };
+        return { role: 'assistant', content: 'التقرير جاهز: ٣ نقاط.' };
+      }
+      if (isStep2) return { role: 'assistant', content: 'التقرير جاهز: ٣ نقاط.' };
+      if (isStep1 && firstTurn) {
+        seen.step1++;
+        if (opts.sideEffect && seen.step1 === 1) {
+          return fakes.toolCall('w' + seen.step1, 'write_file', { filename: 'side.txt', content: 'اتكتب مرة واحدة' });
+        }
+        if (opts.risky && seen.step1 === 1) {
+          return fakes.toolCall('r' + seen.step1, 'run_command', { command: 'node --version' });
+        }
+        return { role: 'assistant', content: 'لقيت ٣ مصادر.' };
+      }
+      if (hasTool) return { role: 'assistant', content: 'سجلته وهيمشي في الخلفية.' };
+      // الشغل بيبدأ من الرسالة الأخيرة بس — رسالة تانية بعدها تاريخها فيه
+      // نفس الطلب، ومش عايزينها تفتح شغل جديد.
+      const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+      const lastText = String((lastUser && lastUser.content) || '');
+      if (/اعمل تقرير/.test(lastText)) {
+        return fakes.toolCall('j1', 'start_job', { goal: 'تقرير عن السوق', steps: ['اجمع المصادر', 'اكتب التقرير'] });
+      }
+      return { role: 'assistant', content: 'تمام.' };
+    };
+    return { router, seen };
+  }
+
+  const jobEnv = (tg, model, dbFile, extra = {}) => baseEnv({
+    TELEGRAM_API_BASE: tg.apiBase,
+    MODEL_BASE_URL: model.baseUrl,
+    DB_PATH: dbFile,
+    NOTIFY_PROGRESS: '0',
+    NUDGE_ENABLED: '0',
+    JOBS_TICK_SEC: '2',
+    ...extra
+  });
+
+  await test('٧٢. شغل خلص: رسالة نتيجة واحدة بس، والخطوتين اتسجلوا', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const { router, seen } = jobRouter({ sideEffect: true });
+    const model = await fakes.startFakeModel([router]);
+    const dbFile = path.join(tmpdir('job-ok-'), 'j.db');
+    const bot = spawnBot(jobEnv(tg, model, dbFile), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('اعمل تقرير عن السوق');
+      const done = await tg.waitForSend((m) => String(m.text || '').includes('خلصت'), 45000);
+      assert.ok(String(done.text).includes('التقرير جاهز'), 'الرسالة لازم فيها النتيجة: ' + done.text);
+      const results = tg.state.sent.filter((m) => String(m.text || '').includes('خلصت'));
+      assert.strictEqual(results.length, 1, `رسالة نتيجة واحدة بس، اتبعت ${results.length}`);
+      const perStep = tg.state.sent.filter((m) => /الخطوة|لقيت ٣ مصادر/.test(String(m.text || '')));
+      assert.strictEqual(perStep.length, 0, 'مفيش رسالة لكل خطوة: ' + JSON.stringify(perStep.map((m) => m.text)));
+      const store = openStore(dbFile);
+      const job = store.db.get('SELECT * FROM jobs');
+      assert.ok(job, 'مفيش شغل متسجل');
+      assert.strictEqual(job.status, 'done', 'حالة الشغل: ' + job.status);
+      assert.strictEqual(job.step_index, 2, 'المفروض الخطوتين خلصوا: ' + job.step_index);
+      assert.strictEqual(store.db.all('SELECT * FROM jobs').length, 1);
+      assert.strictEqual(seen.step1, 1, `الخطوة 1 اتنفذت ${seen.step1} مرة`);
+      assert.strictEqual(seen.step2, 1, `الخطوة 2 اتنفذت ${seen.step2} مرة`);
+      store.db.close();
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 80))).slice(0, 900));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('٧٣. شغل اتقتل في النص: بيكمل من الخطوة اللي بعدها، ومبيعيدش الفعل اللي حصل', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const { router, seen } = jobRouter({ hangStep2: true, sideEffect: true });
+    const model = await fakes.startFakeModel([router]);
+    const dbFile = path.join(tmpdir('job-crash-'), 'j.db');
+    const env = jobEnv(tg, model, dbFile, { JOBS_HEARTBEAT_STALE_MIN: '0' });
+    const bot = spawnBot(env, tg);
+    await bot.ready;
+    let second = null;
+    try {
+      tg.pushMessage('اعمل تقرير عن السوق');
+      await fakes.waitUntil(() => seen.step2 >= 1, 45000);
+      spawn('pkill', ['-f', 'src/jobs/worker.js']);
+      await sleep(500);
+      const store1 = openStore(dbFile);
+      const mid = store1.db.get('SELECT * FROM jobs');
+      assert.strictEqual(mid.status, 'running', 'الشغل لازم يفضل running بعد القتل: ' + mid.status);
+      assert.strictEqual(mid.step_index, 1, 'الخطوة اللي خلصت لازم تكون متسجلة قبل القتل: ' + mid.step_index);
+      store1.db.close();
+      await bot.stop();
+
+      const before = seen.requests.length;
+      const env2 = jobEnv(tg, model, dbFile, { JOBS_HEARTBEAT_STALE_MIN: '0' });
+      second = spawnBot(env2, tg);
+      await second.ready;
+      const done = await tg.waitForSend((m) => String(m.text || '').includes('خلصت'), 45000);
+      assert.ok(String(done.text).includes('التقرير جاهز'), done.text);
+      const after = seen.requests.slice(before).filter((r) => r.firstTurn);
+      assert.ok(after.some((r) => r.isStep2), 'مفيش طلب للخطوة 2 بعد الرجوع');
+      assert.ok(!after.some((r) => r.isStep1), 'الخطوة اللي خلصت اتعادت بعد الرجوع');
+      const store2 = openStore(dbFile);
+      const job = store2.db.get('SELECT * FROM jobs');
+      assert.strictEqual(job.status, 'done', job.status);
+      assert.strictEqual(job.step_index, 2, 'لازم يخلص الخطوتين: ' + job.step_index);
+      const writes = store2.db.all("SELECT * FROM tool_calls WHERE tool_name = 'write_file' AND ok = 1");
+      assert.strictEqual(writes.length, 1, `الفعل اللي حصل اتعاد ${writes.length} مرة`);
+      store2.db.close();
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 80))).slice(0, 900));
+      debugBag.push('step1=' + seen.step1 + ' step2=' + seen.step2);
+      if (second) await second.stop();
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('٧٤. شغل محتاج حاجة من صاحبك: waiting_on_user، ورسالة واحدة، وبيرجع من ردّه', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const { router, seen } = jobRouter({ risky: true });
+    const model = await fakes.startFakeModel([router]);
+    const dbFile = path.join(tmpdir('job-wait-'), 'j.db');
+    const env = jobEnv(tg, model, dbFile, { APPROVAL_TIMEOUT_SEC: '1', JOBS_HEARTBEAT_STALE_MIN: '0' });
+    const bot = spawnBot(env, tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('اعمل تقرير عن السوق');
+      const stopped = await tg.waitForSend((m) => String(m.text || '').includes('وقفت في'), 45000);
+      assert.ok(String(stopped.text).includes('تقرير'), stopped.text);
+      const store = openStore(dbFile);
+      const job = store.db.get('SELECT * FROM jobs');
+      assert.strictEqual(job.status, 'waiting_on_user', 'حالة الشغل: ' + job.status);
+      const loop = store.db.get("SELECT * FROM open_loops WHERE kind = 'question' AND status = 'open'");
+      assert.ok(loop, 'لازم سؤال مفتوح يرجّع الشغل');
+      store.db.close();
+
+      tg.pushMessage('موافق، كمّل');
+      const done = await tg.waitForSend((m) => String(m.text || '').includes('خلصت'), 60000);
+      assert.ok(String(done.text).includes('التقرير جاهز'), done.text);
+      const store2 = openStore(dbFile);
+      const job2 = store2.db.get('SELECT * FROM jobs');
+      assert.strictEqual(job2.status, 'done', 'بعد الرد: ' + job2.status);
+      assert.strictEqual(job2.step_index, 2, 'لازم يخلص: ' + job2.step_index);
+      const openLoops = store2.db.all("SELECT * FROM open_loops WHERE status = 'open'");
+      assert.strictEqual(openLoops.length, 0, 'الحلقة لازم تتقفل بعد الرد: ' + JSON.stringify(openLoops));
+      assert.strictEqual(store2.db.all('SELECT * FROM jobs').length, 1, 'مفيش شغل تاني اتفتح بالغلط');
+      store2.db.close();
+      const results = tg.state.sent.filter((m) => String(m.text || '').includes('خلصت'));
+      assert.strictEqual(results.length, 1, `رسالة نتيجة واحدة بس، اتبعت ${results.length}`);
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 80))).slice(0, 1000));
+      debugBag.push('step1=' + seen.step1 + ' step2=' + seen.step2);
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('٧٥. تالت شغل بيترفض، والخطوات والوقت ليهم حدود', async () => {
+    const store = openStore(path.join(tmpdir('job-limit-'), 'j.db'));
+    const { createJobs } = require('../src/memory/jobs');
+    const jobTool = require('../src/tools/jobs');
+    const config = { jobs: { enabled: true, maxConcurrent: 2, maxSteps: 12, maxMinutes: 180 } };
+    const jobs = createJobs({ db: store.db, config });
+    const ctx = { config, jobs, chatId: '111', task: { id: 1 } };
+
+    const first = await jobTool.handler({ goal: 'شغل أول', steps: ['أ', 'ب'] }, ctx);
+    assert.ok(String(first).includes('#1'), 'أول شغل لازم يتسجل: ' + first);
+    const second = await jobTool.handler({ goal: 'شغل تاني', steps: ['أ', 'ب'] }, ctx);
+    assert.ok(String(second).includes('#2'), 'تاني شغل لازم يتسجل: ' + second);
+    const third = await jobTool.handler({ goal: 'شغل تالت', steps: ['أ', 'ب'] }, ctx);
+    assert.ok(String(third).includes('الحد'), 'تالت شغل لازم يترفض: ' + third);
+    assert.strictEqual(jobs.activeCount(), 2, 'مفيش شغل تالت اتسجل');
+
+    const one = await jobTool.handler({ goal: 'حاجة صغيرة', steps: ['أ'] }, ctx);
+    assert.ok(String(one).includes('خطتين'), one);
+    const many = await jobTool.handler({ goal: 'حاجة كبيرة', steps: Array.from({ length: 13 }, (_, i) => 'خطوة ' + i) }, ctx);
+    assert.ok(String(many).includes('الخطوات كتير'), many);
+    process.env.JOB_CHILD = '1';
+    try {
+      const nested = await jobTool.handler({ goal: 'جوه شغل', steps: ['أ', 'ب'] }, ctx);
+      assert.ok(String(nested).includes('جوه شغل'), nested);
+    } finally {
+      delete process.env.JOB_CHILD;
+    }
+    jobs.finish(1, 'خلص');
+    assert.strictEqual(jobs.activeCount(), 1);
+    const again = await jobTool.handler({ goal: 'شغل رابع', steps: ['أ', 'ب'] }, ctx);
+    assert.ok(String(again).includes('#3'), 'بعد ما واحد خلص، مساحة جديدة: ' + again);
+    store.db.close();
   });
 
   // ------------------------------------------------------------ التقرير

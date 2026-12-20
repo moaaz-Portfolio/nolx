@@ -8,24 +8,21 @@ const copy = require('./copy');
 const { looksLikeInstructionDump, looksLikeStatusQuestion, NEUTRAL } = require('../ai/guards');
 const secrets = require('../security/secrets');
 
-// كلمات الإيقاف بالكلام العادي. مطابقة الكلمة كاملة بس، عشان "بس" في وسط جملة
-// متبقاش إيقاف.
-const STOP_WORDS = /^(وقف|وقفي|بس|كفاية|كفايه|بلاش|إلغاء|الغاء|stop|enough|cancel)$/i;
-// إلغاء بالطريقة اللي بيتكلم بيها: "لأ خلاص مش عايز"، "سيبه"، "مش محتاج".
-// بس لو الرسالة قصيرة — عشان مفيش طلب حقيقي بيتلغي بالغلط.
-const CANCEL_PHRASE = /(لأ\s*خلاص|لا\s*خلاص|مش\s*عايز(ه)?(\s*خلاص)?|سيبه|سيبها|بطّل|بطل|قفلها|مش\s*محتاج(ه)?|الغيه|الغيها)/i;
+// الإيقاف والإلغاء بقوا قرار: intent من الموديل. الأرضية stopFloor/cancelFloor
+// في reply-mode هي اللي بتمسك لو الموديل وقع، وهي المسجّلة هناك باسمها.
 // "كمّل" بعد توقف = استكمال، مش كلام عادي.
 const CONTINUE_WORD = /^(كمّل|كمل|كمّل\s*كده|كمل\s*كده|continue|resume)$/i;
 const { isCasual, isMistake } = require('../ai/guards');
 const { createPendingQuestions } = require('./pending-questions');
-const { decideReply, RESUMABLE_STATUSES } = require('./reply-mode');
+const { decideReply, RESUMABLE_STATUSES, stopFloor, cancelFloor } = require('./reply-mode');
 
 // كلمات الموافقة ضيقة بالقصد: "تمام" و"ok" كلام حشو، ومينفعش يبقوا موافقة
 // على فلوس أو إرسال باسمه أو حذف. الموافقة كلمة واحدة صريحة + رقم الطلب.
 const YES_WORDS = /^(موافق|موافقة|موافقه)$/i;
 const NO_WORDS = /^(رفض)$/i;
-// كلام ختامي: مش موضوع نرجع نفتحه. لو الرسالة الأخيرة من النوع ده، مفيش
-// سطر متابعة تلقائي — وإلا بقى عندنا بينج مالوش لازمة.
+// كلام ختامي: مش موضوع نرجع نفتحه. القرار بقى من نوع الرسالة اللي الموديل
+// رجّعه (intent=chat معناها مفيش طلب يستاهل سطر متابعة). الليستة دي أرضية بس،
+// بتشتغل لما مفيش قرار أصلاً (رسالة مش عدّت على المعالج، زي تشغيل مجدول).
 const CLOSING_WORDS = /^(شكرا|شكراً|تمام|خلاص|ماشي|أوكي|اوكي|اوك|تسلم|ربنا يكرمك|مفيش حاجة|ok|okay|thanks|thank you)[.!،, ]*$/i;
 
 const now = () => new Date().toISOString();
@@ -62,6 +59,44 @@ function createHandler({
   const activeReporters = new Map();      // taskId -> { chatId, reporter, objective }
   const chatTasks = new Map();            // chatId -> Set(taskId) الشغال دلوقتي
   const lastTaskStarted = new Map();      // chatId -> آخر مهمة بدأت
+  // إيقاف/إلغاء الشغل: نفس الميكانيكا اللي كانت في فرع الكلمات، بس اللي
+  // بيوصلها بقى intent من الموديل (أو الأرضية لو وقع) — مش مطابقة كلمة.
+  // 'stop' بيوقف الشغل الشغال، و'cancel' بيلغي الشغل اللي هو طلبه (شغال أو واقف).
+  async function stopWork(chatId, text, mode = 'stop') {
+    const wanted = mode === 'cancel'
+      ? ['running', 'queued', 'paused', 'interrupted', 'blocked', 'waiting']
+      : ['running'];
+    let stoppedJob = 0;
+    // الشغل في الخلفية في عملية تانية: بنقفل صف الشغل كمان، مش بس المهمة
+    try {
+      const rows = db.all("SELECT id, task_id FROM jobs WHERE chat_id = ? AND status IN ('queued','running','waiting_on_user','blocked')", [String(chatId)]);
+      for (const j of rows) {
+        db.run("UPDATE jobs SET status = 'cancelled', last_error = ?, ended_at = ?, updated_at = ? WHERE id = ?",
+          ['اتوقف بأمر من صاحبه', new Date().toISOString(), new Date().toISOString(), j.id]);
+        if (j.task_id) { try { control.cancel(Number(j.task_id)); } catch (_) {} }
+        stoppedJob++;
+      }
+    } catch (_) {}
+    // كل المهام اللي عليها الدور بتتوقف، مش آخر واحدة بس.
+    const marks = wanted.map(() => '?').join(',');
+    const rows = db.all(`SELECT id FROM tasks WHERE chat_id = ? AND status IN (${marks}) ORDER BY id`, [String(chatId), ...wanted]);
+    if (rows.length) {
+      for (const row of rows) {
+        try { control.cancel(row.id); } catch (_) {}
+        tasks.setStatus(row.id, 'cancelled', { last_error: mode === 'cancel' ? 'اتلغى بأمر من صاحبه' : 'اتوقفت بأمر من صاحبها' });
+        approvals.audit(row.id, mode === 'cancel' ? 'task.cancelled' : 'task.stopped', 'بالكلام: ' + text.slice(0, 40), 'owner');
+      }
+      const names = rows.map((r) => `المهمة #${r.id}`);
+      if (stoppedJob) names.push(`${stoppedJob} شغل في الخلفية`);
+      await channels.sendMessage(chatId, mode === 'cancel' ? `لغيت: ${names.join('، ')}.` : `وقفت: ${names.join('، ')}.`);
+      return { handled: mode === 'cancel' ? 'cancelled' : 'stopped', taskId: rows[0].id, tasks: rows.length, jobs: stoppedJob };
+    }
+    if (stoppedJob) {
+      await channels.sendMessage(chatId, copy.chat.stopped);
+      return { handled: 'stopped', jobs: stoppedJob };
+    }
+    return null;
+  }
   // إيه اللي بيحصل دلوقتي فعلاً: شغال، واقف مستني موافقة، واقف مش شغال، أو مفيش حاجة.
   function busyState(chatId, task) {
     const pending = db.get(
@@ -191,9 +226,9 @@ function createHandler({
     // الشغل المستني رد: بس رسالة عادية (مش أمر، ومش سؤال حالة) بتتحسب رد.
     // ولو اتاخدت كرد، الرسالة بتخلص هنا — قبل كده كانت كمان بتعمل مهمة
     // جديدة بنفس النص، فيبقى فيه عمليتين شغالين على نفس الهدف.
-    if (jobs && !text.startsWith('/') && !STOP_WORDS.test(text) && !isMistake(text)
+    if (jobs && !text.startsWith('/') && !stopFloor(text) && !isMistake(text)
         && !/^(موافق|موافقة|موافقه|رفض)\s*#?\d{1,9}$/i.test(text)
-        && !(CANCEL_PHRASE.test(text) && text.split(/\s+/).length <= 5)) {
+        && !cancelFloor(text)) {
       try {
         const isQuestion = jobs.looksLikeJobQuestion(text);
         if (!isQuestion) {
@@ -233,42 +268,6 @@ function createHandler({
       return { handled: 'command', command: cmd };
     }
 
-    // "وقف" بالكلام العادي وقت مهمة شغالة = وقف فورًا، مش مهمة جديدة.
-    // من غير ده، الكلمة كانت بتدخل الطابور وتنفذ بعد ما المهمة تخلص.
-    if (STOP_WORDS.test(text) || (CANCEL_PHRASE.test(text) && text.split(/\s+/).length <= 5)) {
-      const running = tasks.current(chatId);
-      let stoppedJob = 0;
-      // الشغل في الخلفية في عملية تانية: بنقفل صف الشغل كمان، مش بس المهمة
-      try {
-        const rows = db.all("SELECT id, task_id FROM jobs WHERE chat_id = ? AND status IN ('queued','running','waiting_on_user','blocked')", [String(chatId)]);
-        for (const j of rows) {
-          db.run("UPDATE jobs SET status = 'cancelled', last_error = ?, ended_at = ?, updated_at = ? WHERE id = ?",
-            ['اتوقف بأمر من صاحبه', new Date().toISOString(), new Date().toISOString(), j.id]);
-          if (j.task_id) { try { control.cancel(Number(j.task_id)); } catch (_) {} }
-          stoppedJob++;
-        }
-      } catch (_) {}
-      // كل المهام الشغالة في الشات بتتوقف، مش آخر واحدة بس — الشات ممكن يكون
-      // فيه أكتر من مهمة دلوقتي.
-      const runningAll = db.all("SELECT id FROM tasks WHERE chat_id = ? AND status = 'running' ORDER BY id", [String(chatId)]);
-      if (runningAll.length) {
-        for (const row of runningAll) {
-          control.cancel(row.id);
-          tasks.setStatus(row.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' });
-          approvals.audit(row.id, 'task.stopped', 'بالكلام: ' + text.slice(0, 40), 'owner');
-        }
-        // بنقول وقفنا إيه بالظبط: مهمة واحدة ولا أكتر، وكمان شغل في الخلفية.
-        const names = runningAll.map((r) => `المهمة #${r.id}`);
-        if (stoppedJob) names.push(`${stoppedJob} شغل في الخلفية`);
-        await channels.sendMessage(chatId, `وقفت: ${names.join('، ')}.`);
-        return { handled: 'stopped', taskId: runningAll[0].id, tasks: runningAll.length, jobs: stoppedJob };
-      }
-      if (stoppedJob) {
-        await channels.sendMessage(chatId, copy.chat.stopped);
-        return { handled: 'stopped', jobs: stoppedJob };
-      }
-    }
-
     // "كمّل" بعد توقف = استكمال الشغل، مش كلام عادي ياخد رد اجتماعي.
     // والقرار بنيوي مش على الكلمة: لو مفيش مهمة واقفة فعلاً، الرسالة بتكمل
     // للقرار العادي (الموديل أو الأرضية) اللي بيقول الحقيقة — بدل ما «كمّل»
@@ -291,7 +290,15 @@ function createHandler({
 
     // رسالة بالغلط: بتقفل اللي مستني رد، وبتلغي أي شغل لسه ما بدأش، ومبتتحولش
     // لمهمة جديدة. قبل كده كانت بتدخل الطابور وتتعامل كأنها طلب.
-    if (isMistake(text)) {
+    //
+    // ولو فيه طلب موافقة مستني، الصيغة دي سحب للطلب مش «رسالة بالغلط»: المسار
+    // ده بيسيب طلب الموافقة مفتوح والزرار شغال، بينما قرار الرد بيسأل الموديل
+    // سؤال السحب ويقفل الطلب. الأسوأ إن الشغل اللي اتسحب يتنفذ بضغطة على زرار قديم.
+    const pendingApproval = (() => {
+      try { return db.get("SELECT id FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1", [String(chatId)]); }
+      catch (_) { return null; }
+    })();
+    if (isMistake(text) && !pendingApproval) {
       let cancelled = 0;
       try { for (const k of human.keysWithPrefix(`ask:${chatId}:`)) human.resolve(k, 'متجاهل'); } catch (_) {}
       try {
@@ -310,6 +317,17 @@ function createHandler({
 
     // رد على سؤال مستني. مفيش رسالة تأكيد منفصلة: ردك بيظهر في رسالة الحالة،
     // والرد النهائي للمهمة هو الرسالة الوحيدة اللي بتوصلك.
+    // «وقف» وهو مستني إجابة: الإيقاف أهم من إن الكلمة تتحول إجابة على السؤال.
+    // المسار ده بيتخطى الموديل (رد على سؤال بنيوي)، فالأرضية المسجّلة هي اللي
+    // بتقرا الإيقاف — ولو مفيش شغل شغال، الكلمة بتكمل إجابة عادي.
+    if (stopFloor(text)) {
+      const runningNow = tasks.current(chatId);
+      if (runningNow && String(runningNow.status) === 'running') {
+        const stopped = await stopWork(chatId, text, 'stop');
+        if (stopped) return stopped;
+      }
+    }
+
     // فيه سؤال مستني في الشات؟ القرار (الموديل) هو اللي بيقول الرسالة دي رد
     // عليه ولا طلب جديد — الحقيقة البنية هنا بس.
     let openHere = questions.forChat(chatId);
@@ -394,6 +412,8 @@ function createHandler({
         pendingQuestion: pendingQ ? { text: pendingQ.text, taskId: pendingQ.taskId } : null,
         running: busy === 'running' || (chatTasks.get(chatId) ? chatTasks.get(chatId).size > 0 : false),
         parked,
+        // فيه حاجة قابلة للإلغاء؟ (بنيوي: مهمة موجودة بأي حالة غير منتهية)
+        cancellable: !!currentTask || cancelledTask,
         cancelled: cancelledTask,
         offer,
         reactions: typeof channels.supportsReactions === 'function' ? channels.supportsReactions(chatId) : false,
@@ -405,7 +425,7 @@ function createHandler({
     // سحب الطلب بيلغي طلب الموافقة نفسه. قبل كده هو يقول «لأ مش عايز أشغل
     // حاجة» والبوت يرد «واقف مستني موافقتك»، والزرار القديم يفضل شغال وينفذ
     // الأمر لما يدوسه — يعني الشغل اللي اتلغى بيتنفذ بضغطة على زرار قديم.
-    if (decision.intent === 'withdraw' || (busy === 'approval' && CANCEL_PHRASE.test(text))) {
+    if (decision.intent === 'withdraw') {
       let closed = 0;
       try {
         const rows = db.all("SELECT id FROM approvals WHERE chat_id = ? AND status = 'pending'", [String(chatId)]);
@@ -456,6 +476,15 @@ function createHandler({
       // طلب جديد: السؤال بيفضل مفتوح، وبيتقوله سطر واحد عشان مايضيعش.
       await channels.sendMessage(chatId,
         `سؤالي لسه مفتوح: «${String(pendingQ.text).slice(0, 140)}» — رد عليه في رسالة لوحده وأنا هكمّل.`);
+    }
+
+    // إيقاف وإلغاء: القرار من الموديل (intent=stop/cancel)، والتصرف بنيوي:
+    // مفيش شغل يتوقف = مفيش وقف، ومفيش مهمة بتتعمل من كلمة «وقف».
+    if (decision.intent === 'stop' || decision.intent === 'cancel') {
+      const out = await stopWork(chatId, text, decision.intent);
+      if (out) return out;
+      await channels.sendMessage(chatId, decision.intent === 'cancel' ? copy.chat.nothingToCancel : copy.chat.nothingToStop);
+      return { handled: `${decision.intent}_none`, source: decision.source };
     }
 
     if (decision.mode === 'silence') {
@@ -538,7 +567,7 @@ function createHandler({
     // isCasual فضلت أرضية لما القرار يرجع من غير نوع خالص (مسار من غير موديل)،
     // وهي معلّمة كده في guards.
     const casual = decision.intent ? decision.intent === 'chat' : isCasual(text);
-    runTask({ chatId, text, userId: user.id, conversationId: conversation.id, casual })
+    runTask({ chatId, text, userId: user.id, conversationId: conversation.id, casual, decision })
       .catch((err) => logger.error('task failed (async)', err.stack || err.message));
     return { handled: 'task' };
   }
@@ -558,7 +587,7 @@ function createHandler({
     });
   }
 
-  async function runTask({ chatId, text, userId, conversationId, casual = false }) {
+  async function runTask({ chatId, text, userId, conversationId, casual = false, decision = null }) {
     await channels.sendChatAction(chatId, 'typing');
     // رسالة حالة واحدة للمهمة دي. كل خطوة بتعدّلها، والرد النهائي بيروح لوحده
     // في الآخر، فالمخرج النهائي رسالة واحدة.
@@ -587,7 +616,10 @@ function createHandler({
       const res = await agent.run({ task, chatId, userText: text, history, reporter, casual });
       // لو الموديل ما كتبش نقطة الكلام بنفسه، بنكتب سطر محايد بيقول الحقيقة:
       // آخر حاجة صاحبك طلبها، منسوبة له. مش تخمين للي كان مهم.
-      if (resume && text && !CLOSING_WORDS.test(text.trim())) {
+      // «كلام ختامي»: نوع الرسالة من الموديل (intent=chat) هو اللي بيقول إنها
+      // مش طلب يستاهل سطر متابعة؛ والليستة أرضية لو مفيش قرار.
+      const closing = decision ? decision.intent === 'chat' : CLOSING_WORDS.test(text.trim());
+      if (resume && text && !closing) {
         try {
           const row = resume.get(chatId);
           const modelWrote = row && row.updated_at && row.updated_at >= taskStartedAt;
@@ -642,4 +674,4 @@ function createHandler({
   return { handleInbound, runTask, activeReporters };
 }
 
-module.exports = { createHandler, STOP_WORDS, pickPendingAsk };
+module.exports = { createHandler, pickPendingAsk };

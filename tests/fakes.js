@@ -217,12 +217,14 @@ async function startFakeModel(script = []) {
     // قرار الرد طلب تاني خالص: بياخد رد افتراضي (text) ومبيستهلكش سكربت
     // المهمة، عشان سكربتات الاختبارات القديمة تفضل زي ما هي.
     const firstMsg = String(((json.messages || [])[0] || {}).content || '');
-    if (firstMsg.includes('بتقرر شكل الرد')) {
+    // نداء القرار (شكل الرد) ونداء السحب (موافقة مستنية) مش من سكربت المهمة.
+    const isWithdrawCall = firstMsg.includes('فيه طلب موافقة مستني');
+    if (firstMsg.includes('بتقرر شكل الرد') || isWithdrawCall) {
       state.decisions = state.decisions || [];
       state.decisions.push(json.messages);
       const decided = state.decisionReply
         ? await state.decisionReply(json.messages)
-        : { role: 'assistant', content: '{"mode":"text","why":"fake"}' };
+        : { role: 'assistant', content: isWithdrawCall ? '{"withdraw":false}' : '{"mode":"text","why":"fake"}' };
       res.writeHead(200, { 'Content-Type': 'application/json' });
       state.decisionRequests = (state.decisionRequests || 0) + 1;
       return res.end(JSON.stringify({

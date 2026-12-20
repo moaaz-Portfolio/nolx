@@ -207,6 +207,8 @@ function makeReplyHarness({ reactionsSupported = true, failReaction = false, pro
     begin: () => ({ status: async () => {}, finish: async (text) => { if (text) texts.push({ chatId: '111', text }); } })
   };
   const agent = { run: async () => ({ text: 'رد كلام من الوكيل' }) };
+  const resumeLines = [];
+  const resumeStub = { get: () => null, save: (row) => resumeLines.push(row) };
   const costRows = [];
   const cost = { record: (row) => costRows.push(row) };
   // /resume هو مسار الاستكمال الموجود؛ بنسجّل إنه اتنده بدل ما نعمل مسار تاني.
@@ -215,10 +217,10 @@ function makeReplyHarness({ reactionsSupported = true, failReaction = false, pro
   const handler = createHandler({
     config, logger: quiet, db: store.db, tasks: store.tasks, conversations: store.conversations,
     facts: store.facts, cost, registry: {}, recovery: store.recovery, approvals, agent,
-    channels, commands: commandsStub, progress, human, provider
+    channels, commands: commandsStub, progress, human, provider, resume: resumeStub
   });
   const audits = () => store.db.all('SELECT action, detail FROM audit_log ORDER BY id');
-  return { handler, store, texts, reactions, audits, channels, costRows, logs, resumeCalls };
+  return { handler, store, texts, reactions, audits, channels, costRows, logs, resumeCalls, resumeLines };
 }
 
 async function main() {
@@ -5501,6 +5503,135 @@ module.exports = {
     assert.deepStrictEqual(out.map((x) => x.step), ['اجمع المصادر', 'اكتب التقرير'], 'الخطوات الفاضية لازم تتشال: ' + JSON.stringify(out));
     assert.strictEqual(out.every((x) => String(x.step).trim().length > 0), true, 'مفيش خطوة فاضية في الخطة');
     assert.deepStrictEqual(normalizeSteps(['', '  ']), [], 'خطة كلها فاضي = خطة فاضية');
+  });
+
+  await test('١٦٦. الإيقاف والإلغاء قرار الموديل: بيوقفوا لما فيه شغل، ومبيعملوش حاجة لما مفيش', async () => {
+    const providerFor = (map) => ({
+      modelName: 'stub',
+      chat: async ({ messages }) => {
+        const user = String((messages[messages.length - 1] && messages[messages.length - 1].content) || '');
+        const hit = Object.keys(map).find((k) => user.includes(k));
+        return { message: { role: 'assistant', content: hit ? map[hit] : '{"intent":"chat","answer":"text"}' } };
+      }
+    });
+    const runningTask = (h) => {
+      const t = h.store.tasks.create({ chatId: '111', objective: 'شغل شغال', grantLevel: 1 });
+      h.store.tasks.setStatus(t.id, 'running');
+      return t;
+    };
+
+    // ١) الإيقاف: الصيغ اللي بيقولها فعلاً، والموديل هو اللي بيقرر.
+    for (const phrase of ['وقف الشغل', 'بلاش تكمل', 'كفاية كده']) {
+      const h = makeReplyHarness({ provider: providerFor({ 'وقف': '{"intent":"stop","answer":"text"}', 'بلاش': '{"intent":"stop","answer":"text"}', 'كفاية': '{"intent":"stop","answer":"text"}' }) });
+      try {
+        const task = runningTask(h);
+        const res = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: phrase, isOwner: true, messageId: 700 });
+        assert.strictEqual(res.handled, 'stopped', `«${phrase}» موقفتش الشغل: ` + JSON.stringify(res));
+        assert.strictEqual(h.store.db.get('SELECT status FROM tasks WHERE id = ?', [task.id]).status, 'cancelled', `«${phrase}»: المهمة لسه شغالة`);
+      } finally { h.store.db.close(); }
+    }
+
+    // ٢) الإلغاء: بيلغي شغل هو طلبه.
+    for (const phrase of ['لأ خلاص مش عايزه', 'سيبه']) {
+      const h = makeReplyHarness({ provider: providerFor({ 'خلاص': '{"intent":"cancel","answer":"text"}', 'سيبه': '{"intent":"cancel","answer":"text"}' }) });
+      try {
+        const task = h.store.tasks.create({ chatId: '111', objective: 'طلب قديم', grantLevel: 1 });
+        h.store.tasks.setStatus(task.id, 'paused');
+        const res = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: phrase, isOwner: true, messageId: 701 });
+        assert.strictEqual(res.handled, 'cancelled', `«${phrase}» ماألغتش: ` + JSON.stringify(res));
+        assert.strictEqual(h.store.db.get('SELECT status FROM tasks WHERE id = ?', [task.id]).status, 'cancelled', `«${phrase}»: المهمة لسه مفتوحة`);
+      } finally { h.store.db.close(); }
+    }
+
+    // ٣) «وقف» لوحده ومفيش حاجة شغالة: مفيش وقف، ومفيش مهمة بتتعمل منه.
+    const idle = makeReplyHarness({ provider: providerFor({ 'وقف': '{"intent":"stop","answer":"text"}' }) });
+    try {
+      const before = idle.store.db.get('SELECT count(*) AS n FROM tasks').n;
+      const res = await idle.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'وقف', isOwner: true, messageId: 702 });
+      assert.notStrictEqual(res.handled, 'stopped', 'وقف من غير شغل عمل إيقاف: ' + JSON.stringify(res));
+      assert.strictEqual(res.handled, 'stop_none', JSON.stringify(res));
+      assert.strictEqual(idle.store.db.get('SELECT count(*) AS n FROM tasks').n, before, '«وقف» عملت مهمة جديدة');
+    } finally { idle.store.db.close(); }
+
+    // ٤) «مش عايز أتكلم في الموضوع ده» مش إلغاء لطلب هو طلبه.
+    const notCancel = makeReplyHarness({ provider: providerFor({}) });
+    try {
+      const task = notCancel.store.tasks.create({ chatId: '111', objective: 'طلب شغال', grantLevel: 1 });
+      notCancel.store.tasks.setStatus(task.id, 'paused');
+      const res = await notCancel.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'مش عايز أتكلم في الموضوع ده', isOwner: true, messageId: 703 });
+      assert.notStrictEqual(res.handled, 'cancelled', 'كلام عن الكلام اتقرأ إلغاء: ' + JSON.stringify(res));
+      assert.notStrictEqual(String(notCancel.store.db.get('SELECT status FROM tasks WHERE id = ?', [task.id]).status), 'cancelled', 'المهمة اتلغت من كلام مش إلغاء');
+    } finally { notCancel.store.db.close(); }
+
+    // ٥) الأرضية (مفيش موديل): بتوقف وبتلغي وبتسجّل نفسها، وبتسيب اللي مش إلغاء.
+    const floorHarness = makeReplyHarness({ provider: null });
+    try {
+      const task = runningTask(floorHarness);
+      const a = await floorHarness.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'وقف الشغل', isOwner: true, messageId: 704 });
+      assert.strictEqual(a.handled, 'stopped', 'الأرضية موقفتش: ' + JSON.stringify(a));
+      assert.strictEqual(floorHarness.store.db.get('SELECT status FROM tasks WHERE id = ?', [task.id]).status, 'cancelled');
+
+      const parked = floorHarness.store.tasks.create({ chatId: '111', objective: 'تاني', grantLevel: 1 });
+      floorHarness.store.tasks.setStatus(parked.id, 'paused');
+      const b = await floorHarness.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'لأ خلاص مش عايزه', isOwner: true, messageId: 705 });
+      assert.strictEqual(b.handled, 'cancelled', 'الأرضية ماألغتش: ' + JSON.stringify(b));
+
+      const c = await floorHarness.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'مش عايز أتكلم في الموضوع ده', isOwner: true, messageId: 706 });
+      assert.notStrictEqual(c.handled, 'cancelled', 'الأرضية لغت من كلام مش إلغاء: ' + JSON.stringify(c));
+    } finally { floorHarness.store.db.close(); }
+  });
+
+  await test('١٦٧. السحب قرار الموديل حتى والموافقة مستنية، وسطر المتابعة قرار النوع', async () => {
+    const withPending = (h) => {
+      const task = h.store.tasks.create({ chatId: '111', objective: 'شغّل أمر', grantLevel: 1 });
+      h.store.db.run(
+        "INSERT INTO approvals (task_id, chat_id, tool_name, args_json, risk, status, requested_at) VALUES (?,?,?,?,?,?,?)",
+        [task.id, '111', 'run_command', JSON.stringify({ cmd: 'echo hi' }), 3, 'pending', new Date().toISOString()]
+      );
+      return task;
+    };
+
+    // ١) موافقة مستنية + صيغة مش على أي ليستة: الموديل بيقول سحب → الطلب بيتقفل.
+    let calls = 0;
+    const slow = {
+      modelName: 'stub',
+      chat: async () => { calls++; await new Promise((r) => setTimeout(r, 60)); return { message: { role: 'assistant', content: '{"withdraw":true}' } }; }
+    };
+    const h = makeReplyHarness({ provider: slow });
+    try {
+      withPending(h);
+      const t0 = Date.now();
+      const res = await h.handler.handleInbound({ chatKey: '111', fromId: '111', isOwner: true, text: 'بلاش الحكاية دي خالص، مش عايزها', messageId: 800 });
+      const took = Date.now() - t0;
+      assert.strictEqual(res.handled, 'approval_withdrawn', 'السحب ما اشتغلش: ' + JSON.stringify(res));
+      assert.strictEqual(calls, 1, 'نداء السحب اتعمل ' + calls + ' مرة');
+      assert.ok(took >= 55, 'النداء مش بيحصل فعلاً (الوقت ' + took + 'ms)');
+      assert.strictEqual(h.store.db.get("SELECT status FROM approvals WHERE chat_id = ? ORDER BY id DESC LIMIT 1", ['111']).status, 'cancelled');
+    } finally { h.store.db.close(); }
+
+    // ٢) نفس الحالة والموديل بيقول مش سحب: الطلب بيفضل مستني.
+    const keep = makeReplyHarness({ provider: { modelName: 'stub', chat: async () => ({ message: { role: 'assistant', content: '{"withdraw":false}' } }) } });
+    try {
+      withPending(keep);
+      const res = await keep.handler.handleInbound({ chatKey: '111', fromId: '111', isOwner: true, text: 'بلاش الحكاية دي خالص، مش عايزها', messageId: 801 });
+      assert.notStrictEqual(res.handled, 'approval_withdrawn', 'سحب من غير قرار: ' + JSON.stringify(res));
+      assert.strictEqual(keep.store.db.get("SELECT status FROM approvals WHERE chat_id = ? ORDER BY id DESC LIMIT 1", ['111']).status, 'pending');
+    } finally { keep.store.db.close(); }
+
+    // ٣) سطر المتابعة: نوع الرسالة من الموديل، مش مطابقة كلمات.
+    const chatty = makeReplyHarness({ provider: { modelName: 'stub', chat: async () => ({ message: { role: 'assistant', content: '{"intent":"chat","answer":"text"}' } }) } });
+    try {
+      await chatty.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'ازيك', isOwner: true, messageId: 802 });
+      await fakes.waitUntil(() => chatty.texts.length >= 1, 8000);
+      assert.strictEqual(chatty.resumeLines.length, 0, 'سطر متابعة اتكتب على كلام: ' + JSON.stringify(chatty.resumeLines));
+    } finally { chatty.store.db.close(); }
+
+    const worker = makeReplyHarness({ provider: { modelName: 'stub', chat: async () => ({ message: { role: 'assistant', content: '{"intent":"request","answer":"text"}' } }) } });
+    try {
+      await worker.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'اعمل تقرير عن السوق', isOwner: true, messageId: 803 });
+      await fakes.waitUntil(() => worker.texts.length >= 1, 8000);
+      assert.strictEqual(worker.resumeLines.length, 1, 'سطر المتابعة ما اتكتبش على طلب: ' + JSON.stringify(worker.resumeLines));
+    } finally { worker.store.db.close(); }
   });
 
   // ------------------------------------------------------------ التقرير

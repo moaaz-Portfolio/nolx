@@ -108,16 +108,44 @@ function signals(text) {
 // سحب الطلب: فعل إلغاء أو نسيان (+ مفعوله). قاعدة واحدة على الفعل، مش جدول
 // عبارات: «انسى كله»، «بص كنسل»، «الغي الطلب». وحارس isMistake الموجود
 // (بالغلط / متجاهل / انسى الموضوع) بيتقرا هنا كمان بدل ما نضيف عبارات جديدة.
-const CANCEL_VERB = /(^|\s)(انسى|انسي|أنسى|إنسى|كنسل|كانسل|الغي|ألغي|إلغي|بطل|بطّل)(\s|$)/i;
+// أرضية السحب بس (مطابقة كلمات). القرار الحقيقي intent=withdraw من الموديل؛
+// دي بتمسك لما الموديل يقع أو ميتسألش، وبتتسجل في اللوج زي باقي الأرضية.
+const WITHDRAW_FLOOR = /(^|\s)(انسى|انسي|أنسى|إنسى|كنسل|كانسل|الغي|ألغي|إلغي|بطل|بطّل)(\s|$)/i;
 
 function isWithdraw(text) {
   const t = normalize(text);
-  return isMistake(t) || CANCEL_VERB.test(t);
+  return isMistake(t) || WITHDRAW_FLOOR.test(t);
 }
 
 // المهمة اللي «استمر» معناها كمّلها: موجودة، ومش شغالة، ومش خلصت ولا اتلغت.
 // دي الحقيقة البنيوية اللي القرار بيتاخد منها — مش الكلمة.
 const RESUMABLE_STATUSES = ['paused', 'interrupted', 'blocked', 'waiting', 'waiting_on_user', 'failed', 'queued'];
+
+// الأرضية بس: مطابقة كلمات للإيقاف والإلغاء. مش القرار — القرار intent من
+// الموديل، وده بيمسك لما الموديل يقع/يتأخر/يرجّع نوع ناقص، وبيتسجل في اللوج.
+const STOP_FLOOR = /^(وقف|وقفي|بس|كفاية|كفايه|بلاش|إلغاء|الغاء|stop|enough|cancel)$/i;
+// بلا g: نفس التعبير بيتفحص بـtest في كذا مكان، و/g بيحرّك lastIndex فيخلّي
+// الفحص يفشل مرة ويصح مرة على نفس النص.
+const CANCEL_FLOOR_PHRASE = /(لأ\s*خلاص|لا\s*خلاص|مش\s*عايز(ه)?(\s*خلاص)?|سيبه|سيبها|بطّل|بطل|قفلها|مش\s*محتاج(ه)?|الغيه|الغيها)/i;
+const CANCEL_FLOOR_ALL = new RegExp(CANCEL_FLOOR_PHRASE.source, 'gi');
+
+// الإيقاف: فعل إيقاف، والرسالة كلها إيقاف (مفيش كلام كتير حواليه).
+function stopFloor(text) {
+  const s = signals(text);
+  if (!s.words && STOP_FLOOR.test(s.text)) return true;
+  if (!STOP_FLOOR.test(s.text) && !s.text.split(/\s+/).some((w) => STOP_FLOOR.test(w))) return false;
+  const rest = leftover(s.text.split(/\s+/).filter((w) => !STOP_FLOOR.test(w)).join(' '));
+  return rest.length <= 2;
+}
+
+// الإلغاء: عبارة إلغاء، والرسالة كلها إلغاء — «مش عايز أتكلم في الموضوع ده»
+// فيها كلام كتير حوالين العبارة، فمش إلغاء طلب.
+function cancelFloor(text) {
+  const t = normalize(text);
+  if (!CANCEL_FLOOR_PHRASE.test(t)) return false;
+  const rest = leftover(t.replace(CANCEL_FLOOR_ALL, ' '));
+  return rest.length <= 1;
+}
 
 // «استمر» أو «كمل» لوحدهم: كلام عن الشغل الحالي، مش طلب جديد.
 function isContinueDirective(text) {
@@ -155,7 +183,14 @@ function floor({ text, state = {} } = {}) {
 
   if (!s.text) return make('text', 'empty', 'empty', 'chat');
   if (s.command) return make('text', 'command', 'command', 'request');
+  // موافقة مستنية وكلامه فيه رفض/إلغاء = سحب الطلب (أرضية؛ الموديل بيقرر في
+  // المسار العادي، والنتيجة نفسها).
+  if (waiting === 'approval' && CANCEL_FLOOR_PHRASE.test(s.text)) return make('text', 'withdraw', 'withdraw:approval', 'withdraw');
   if (waiting) return make('text', 'answer', `answer:${waiting}`, 'request');
+  // إيقاف/إلغاء: بس لو فيه حاجة شغالة أو قابلة للإلغاء — «وقف» في كلام
+  // عادي مش إيقاف لحاجة مش موجودة.
+  if (state.running && stopFloor(s.text)) return make('text', 'stop', 'stop', 'stop');
+  if (state.cancellable && cancelFloor(s.text)) return make('text', 'cancel', 'cancel', 'cancel');
   // سحب الطلب قبل أي حاجة تانية: الطلب اللي اتسحب مش طلب جديد.
   if (isWithdraw(s.text)) return make('text', 'withdraw', 'withdraw', 'withdraw');
   if (s.badNews) return make('text', 'bad_news', 'bad_news', 'chat');
@@ -192,9 +227,35 @@ const SYSTEM = [
   'لو فيه سؤال مستني رد منه: حدّد pending = answer لو الرسالة دي رد على السؤال، أو pending = new لو دي حاجة تانية خالص. لو مش متأكد، answer.',
   'intent = confused: الرسالة معناها إنه مش فاهم. الرد يعيد الشرح بكلام أبسط وأقصر، ومينفعش تسأله «تقصد إيه».',
   'intent = withdraw: بيسحب طلب قاله أو بيلغي حاجة، مش طلب جديد.',
+  'intent = stop: بيطلب توقف الشغل اللي شغال دلوقتي («وقف الشغل»، «بلاش تكمل»، «كفاية كده»).',
+  'intent = cancel: بيلغي طلب أو شغل هو طلبه («لأ خلاص مش عايزه»، «سيبه»). التعبير عن عدم رغبته في الكلام في موضوع مش cancel.',
   `لو react: emoji من دول بس: ${SHORTLIST.join(' ')}`,
   'رد بـJSON في سطر واحد بس، من غير أي كلام تاني: {"intent":"request","answer":"text","emoji":"","pending":"","why":"سبب قصير"}'
 ].join('\n');
+
+// سؤال واحد صغير وقت ما فيه موافقة مستنية: الرسالة دي سحب للطلب ولا لأ؟
+// مش قرار كامل — عشان مفيش خطر إن الرسالة تتحول مهمة جديدة.
+const WITHDRAW_SYSTEM = [
+  'فيه طلب موافقة مستني رد صاحب البوت.',
+  'السؤال الوحيد: الرسالة دي سحب للطلب (هو مش عايزه يتنفذ)، ولا كلام/إجابة عادية؟',
+  'السحب معناه إنه بيسحب الطلب نفسه. «لأ» أو «سيبه» أو «بلاش» سحب؛ «تمام» أو سؤال سحب مش.',
+  'رد بـJSON بس في سطر واحد: {"withdraw":true} أو {"withdraw":false}'
+].join('\n');
+
+function withdrawMessages(text) {
+  return [{ role: 'system', content: WITHDRAW_SYSTEM }, { role: 'user', content: `الرسالة: «${normalize(text).slice(0, 300)}»` }];
+}
+
+function parseWithdraw(content) {
+  const raw = String(content == null ? '' : content).trim();
+  if (!raw) return null;
+  const m = raw.match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  let obj = null;
+  try { obj = JSON.parse(m[0]); } catch (_) { return null; }
+  if (!obj || typeof obj.withdraw !== 'boolean') return null;
+  return obj.withdraw;
+}
 
 function buildMessages(text, state = {}) {
   const lines = [`الرسالة: «${normalize(text).slice(0, 500)}»`];
@@ -210,7 +271,7 @@ function buildMessages(text, state = {}) {
 
 // تصنيف الرسالة: نفس النداء بيرجّع كمان إيه نوع الرسالة، عشان مايبقاش فيه
 // نداءين موديل على الرسالة الواحدة (واحد للنوع وواحد للرد).
-const INTENTS = ['chat', 'request', 'status', 'continue', 'correct', 'withdraw', 'confused', 'data'];
+const INTENTS = ['chat', 'request', 'status', 'continue', 'correct', 'withdraw', 'confused', 'stop', 'cancel', 'data'];
 
 // JSON من رد الموديل، من غير ما نصدّق شكله. أي حاجة مش مفهومة = مفيش قرار.
 function parseDecision(content) {
@@ -312,7 +373,30 @@ async function decideReply({ text, state = {}, provider = null, cost = null, log
   // سؤال مستني مختلف: الرسالة ممكن تكون رد، وممكن تكون حاجة تانية خالص —
   // ده قرار معناه، فالموديل بيقرره (والأرضية بترجع لـ«رد» لو الموديل وقع).
   if (state.waiting === 'approval') {
-    return finish({ mode: 'text', kind: 'answer', why: `structural:${state.waiting}`, intent: 'request', emoji: null, fallbackText: null }, 'structural');
+    // موافقة مستنية: بنسأل الموديل سؤال واحد صغير (سحب ولا لأ)، مش قرار كامل —
+    // عشان الرسالة متتحولش مهمة جديدة. الأرضية هي اللي بتمسك لو الموديل وقع.
+    const answer = () => finish({ mode: 'text', kind: 'answer', why: `structural:${state.waiting}`, intent: 'request', emoji: null, fallbackText: null }, 'structural');
+    const withdraw = (why, source) => finish({ ...base, mode: 'text', kind: 'withdraw', intent: 'withdraw', why }, source);
+    if (!provider || typeof provider.chat !== 'function') {
+      return base.intent === 'withdraw' ? withdraw('floor:withdraw', 'structural') : answer();
+    }
+    let res = null;
+    try {
+      res = await withTimeout(provider.chat({ messages: withdrawMessages(text), maxTokens: 128, temperature: 0 }), timeoutMs);
+    } catch (err) {
+      if (logger) logger.warn(`سؤال السحب وقع (${err.message}) — الأرضية قررت`);
+      return base.intent === 'withdraw' ? withdraw('floor:withdraw+error', 'structural') : answer();
+    }
+    try {
+      if (cost && res && res.usage) cost.record({ kind: 'withdraw_decision', model: provider.modelName || null, usage: res.usage });
+    } catch (_) {}
+    const content = res && res.message ? res.message.content : '';
+    const said = parseWithdraw(content);
+    if (said === null) {
+      if (logger) logger.warn('سؤال السحب رجّع رد مش مفهوم — الأرضية قررت');
+      return base.intent === 'withdraw' ? withdraw('floor:withdraw+invalid', 'structural') : answer();
+    }
+    return said ? withdraw('model:withdraw', 'structural') : answer();
   }
   if (!provider || typeof provider.chat !== 'function') return failed('no_model', null);
 
@@ -353,6 +437,12 @@ async function decideReply({ text, state = {}, provider = null, cost = null, log
     return done({ mode: 'text', kind, why: `guarded:${parsed.mode}`, emoji: null, fallbackText: null }, 'model_guarded');
   }
 
+  // إيقاف/إلغاء: القرار من الموديل، والتصرف في المعالج (بنيوي: فيه شغل
+  // شغال ولا لأ). الرد نفسه كلام قصير بيقول إيه اللي وقف.
+  if (parsed.intent === 'stop' || parsed.intent === 'cancel') {
+    return done({ mode: 'text', kind: parsed.intent, intent: parsed.intent, why: `model:${parsed.intent}`, emoji: null, fallbackText: null }, 'model');
+  }
+
   // عرض مفتوح وردّه معناه «أيوه»: بنرجّع الشغل بدل ما نبني مهمة جديدة.
   if (state.offer && ['continue', 'correct'].includes(parsed.intent)) {
     return done({ mode: 'text', kind: 'continue_restore', why: `offer:${parsed.intent}`, emoji: null, fallbackText: null }, 'model');
@@ -362,6 +452,6 @@ async function decideReply({ text, state = {}, provider = null, cost = null, log
 }
 
 module.exports = {
-  decideReply, floor, signals, isContinueDirective, isWithdraw, parseDecision, buildMessages, SYSTEM, INTENTS, RESUMABLE_STATUSES,
+  decideReply, floor, signals, isContinueDirective, stopFloor, cancelFloor, STOP_FLOOR, CANCEL_FLOOR_PHRASE, WITHDRAW_FLOOR, isWithdraw, parseWithdraw, parseDecision, buildMessages, SYSTEM, INTENTS, RESUMABLE_STATUSES,
   ALLOWED_REACTIONS, SHORTLIST, DUPLICATE_WINDOW_MS
 };

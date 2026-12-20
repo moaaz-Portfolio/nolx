@@ -227,7 +227,7 @@ function makeReplyHarness({ reactionsSupported = true, failReaction = false, pro
 // حلقة الوكيل بسكربت موديل، من غير شبكة ولا متصفح: كل رد في السكربت بيتبعت
 // بالترتيب، والأدوات اللي بيعرّفها الاختبار هي اللي بتشتغل. بتستعمل للتحقق من
 // الحواجز على مستوى الحلقة الحقيقية (مش دالة معزولة).
-function agentHarness({ script, tools = [], resume = false }) {
+function agentHarness({ script, tools = [], resume = false, verifier = null, verifierDown = false }) {
   const { createAgent } = require('../src/ai/agent');
   const dir = tmpdir('guards-');
   const store = openStore(path.join(dir, 'agent.db'));
@@ -240,12 +240,24 @@ function agentHarness({ script, tools = [], resume = false }) {
     model: { name: 'fake' }
   };
   const map = new Map(tools.map((t) => [t.name, t]));
-  const state = { served: 0 };
+  const state = { served: 0, drafts: 0, reviews: 0 };
+  const reviews = Array.isArray(verifier) ? verifier : (verifier ? [verifier] : []);
   const provider = {
     chat: async ({ messages }) => {
-      const item = script[Math.min(state.served, script.length - 1)];
+      const isReview = Array.isArray(messages) && /انت مراجع رد/.test(String((messages[0] || {}).content || ''));
+      if (isReview) {
+        // مراجع الرد: بيرد بـJSON من السكربت، أو بيسقط لو الاختبار عايز مسار
+        // الـfallback (مفيش موديل).
+        state.served += 1;
+        if (verifierDown) throw new Error('verifier: الموديل مش راد');
+        const item = reviews[Math.min(state.reviews, reviews.length - 1)] || { claims: [], numbers: [] };
+        state.reviews += 1;
+        return { message: { role: 'assistant', content: typeof item === 'function' ? item({ messages }) : JSON.stringify(item) } };
+      }
+      const item = script[Math.min(state.drafts, script.length - 1)];
+      state.drafts += 1;
       state.served += 1;
-      return { message: typeof item === 'function' ? item({ messages, n: state.served }) : item };
+      return { message: typeof item === 'function' ? item({ messages, n: state.drafts }) : item };
     }
   };
   const agent = createAgent({
@@ -2319,6 +2331,12 @@ module.exports = {
   function jobRouter(opts = {}) {
     const seen = { step1: 0, step2: 0, requests: [] };
     const router = ({ messages }) => {
+      // طلب مراجع الرد مش خطوة شغل: بيرد بتقرير فاضي، ومبيتحسبش في عدّاد
+      // الخطوات (العدّاد ده بيقيس تنفيذ الخطوات، مش نداءات الموديل).
+      const first = String((messages[0] || {}).content || '');
+      if (/انت مراجع رد/.test(first)) {
+        return { role: 'assistant', content: JSON.stringify({ claims: [], numbers: [] }) };
+      }
       const all = messages.map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content || ''))).join('\n');
       const hasTool = messages.some((m) => m.role === 'tool');
       // أول جولة في الخطوة بس هي "تنفيذ الخطوة" — الجولة اللي بعد الأداة
@@ -7059,25 +7077,31 @@ module.exports = {
     // الحاجز القديم كان جوه شرط toolCalls > 0، فمبلغ مخترع من غير ولا أداة
     // كان بيعدي زي ما هو.
     const copy = require('../src/bot/copy');
-    const h = agentHarness({ script: [sayMsg('الرسوم الشهرية 350 جنيه على الخطة دي.')] });
+    const h = agentHarness({
+      script: [sayMsg('الرسوم الشهرية 350 جنيه على الخطة دي.')],
+      verifier: { claims: [], numbers: [{ value: '350', amount: true }] }
+    });
     try {
       const res = await h.run('عايز أعرف نظام الاشتراك بتاعهم');
       assert.ok(!/350/.test(String(res.text)), 'المبلغ من غير أي مصدر وصل لصاحبه: ' + res.text);
-      assert.strictEqual(h.state.served, 2, 'لازم يطلب تأكيد مرة واحدة قبل ما يقرر');
+      assert.strictEqual(h.state.drafts, 2, 'لازم يطلب تأكيد مرة واحدة قبل ما يقرر');
       assert.ok(String(res.text).includes(copy.agent.noEvidence), 'لازم يقول الحقيقة بدل الرقم: ' + res.text);
+      assert.ok(h.state.reviews >= 1, 'المراجع لازم يشتغل على رد فيه رقم');
     } finally { h.close(); }
   });
 
   await test('١٢٦. كلمة sent في جسم خطأ غير مرتبط مش دليل إن الرسالة اتبعتت', async () => {
     const readTool = testTool('read_url', async () => 'HTTP 500 من السيرفر: request already sent to queue, then the job failed');
+    const draft = 'تم إرسال الرسالة، والرد جاي.';
     const h = agentHarness({
       tools: [readTool],
-      script: [callMsg('t1', 'read_url', { url: 'http://x' }), sayMsg('تم إرسال الرسالة، والرد جاي.')]
+      script: [callMsg('t1', 'read_url', { url: 'http://x' }), sayMsg(draft)],
+      verifier: { claims: [{ text: draft, kind: 'sent', call: 1, field: 'message_id' }], numbers: [] }
     });
     try {
       const res = await h.run('ابعت الرسالة');
       assert.ok(!/تم إرسال/.test(String(res.text)), 'ادعاء الإرسال عدّى من جسم خطأ مالهوش علاقة: ' + res.text);
-      assert.ok(h.state.served >= 3, 'لازم يطلب تأكيد الأول: ' + h.state.served);
+      assert.ok(h.state.drafts >= 3, 'لازم يطلب تأكيد الأول: ' + h.state.drafts);
     } finally { h.close(); }
   });
 
@@ -7085,7 +7109,8 @@ module.exports = {
     const other = testTool('read_url', async () => 'الصفحة بتقول: الشحن 99 دولار');
     const h = agentHarness({
       tools: [other],
-      script: [callMsg('t1', 'read_url', { url: 'http://x' }), sayMsg('الاشتراك بـ350 جنيه في الشهر.')]
+      script: [callMsg('t1', 'read_url', { url: 'http://x' }), sayMsg('الاشتراك بـ350 جنيه في الشهر.')],
+      verifier: { claims: [], numbers: [{ value: '350', amount: true, call: 1, field: 'price' }] }
     });
     try {
       const res = await h.run('بكام الاشتراك؟');
@@ -7095,7 +7120,8 @@ module.exports = {
     const failing = testTool('read_url', async () => { throw new Error('الشبكة وقعت بعد ما السيرفر قال 350 جنيه'); });
     const h2 = agentHarness({
       tools: [failing],
-      script: [callMsg('t1', 'read_url', { url: 'http://x' }), sayMsg('الاشتراك بـ350 جنيه في الشهر.')]
+      script: [callMsg('t1', 'read_url', { url: 'http://x' }), sayMsg('الاشتراك بـ350 جنيه في الشهر.')],
+      verifier: { claims: [], numbers: [{ value: '350', amount: true, call: 1, field: 'price' }] }
     });
     try {
       const res = await h2.run('بكام الاشتراك؟');
@@ -7106,19 +7132,25 @@ module.exports = {
   await test('١٢٨. «الخطة اتسجلت» اللي أداة أثبتتها بتوصل، وادعاء حساب من غير دليل بيتقفل', async () => {
     // bd5587b: الرد الصح ده كان بيتحول لـ«مش قادر أوصل للمعلومة».
     const planTool = testTool('plan', async () => 'حفظت الخطة.\n1. [لسه] اجمع المستندات', 1);
+    const draft = 'الخطة اتسجلت، وبدأت في الخطوة الأولى.';
     const h = agentHarness({
       tools: [planTool],
-      script: [callMsg('t1', 'plan', { action: 'set', steps: ['اجمع المستندات'] }), sayMsg('الخطة اتسجلت، وبدأت في الخطوة الأولى.')]
+      script: [callMsg('t1', 'plan', { action: 'set', steps: ['اجمع المستندات'] }), sayMsg(draft)],
+      verifier: { claims: [{ text: draft, kind: 'saved', call: 1, field: 'text' }], numbers: [] }
     });
     try {
       const res = await h.run('خطط لي مهمة');
       assert.ok(String(res.text).includes('الخطة اتسجلت'), 'رد صح اتحول لغير رد: ' + res.text);
-      assert.strictEqual(h.state.served, 2, 'مفيش داعي لطلب تأكيد، الأداة أثبتت الحفظ');
+      assert.strictEqual(h.state.drafts, 2, 'مفيش داعي لطلب تأكيد، الأداة أثبتت الحفظ');
       const audit = h.internal().join(' | ');
       assert.ok(/دليل: saved/.test(audit), 'الادعاء لازم يتسجل منسوب لاستدعاء: ' + audit.slice(0, 200));
     } finally { h.close(); }
 
-    const h2 = agentHarness({ script: [sayMsg('تم إنشاء الحساب على الموقع.')] });
+    const signup = 'تم إنشاء الحساب على الموقع.';
+    const h2 = agentHarness({
+      script: [sayMsg(signup)],
+      verifier: { claims: [{ text: signup, kind: 'signup' }], numbers: [] }
+    });
     try {
       const res = await h2.run('سجلني في الموقع');
       assert.ok(!/تم إنشاء الحساب/.test(String(res.text)), 'ادعاء حساب من غير دليل وصل: ' + res.text);
@@ -7128,16 +7160,22 @@ module.exports = {
   await test('١٢٩. لكل حاجز ميزانيته: استنفاد حاجز الادعاءات مش بيسكّت حاجز الفلوس', async () => {
     // بميزانية واحدة مشتركة، الرد التاني كان بياخد NO_EVIDENCE_LINE على طول
     // من غير ما حاجز الفلوس ياخد فرصته.
+    const first = 'تم إرسال الرسالة، والسعر 350 جنيه.';
     const h = agentHarness({
       script: [
-        sayMsg('تم إرسال الرسالة، والسعر 350 جنيه.'),
+        sayMsg(first),
         sayMsg('السعر 350 جنيه.'),
         sayMsg('مش قادر أتأكد من السعر، ممكن تبعتلي اللينك؟')
-      ]
+      ],
+      verifier: ({ messages }) => {
+        const text = String((messages[1] || {}).content || '');
+        const claims = /تم إرسال/.test(text) ? [{ text: first, kind: 'sent' }] : [];
+        return { claims, numbers: /350/.test(text) ? [{ value: '350', amount: true }] : [] };
+      }
     });
     try {
       const res = await h.run('شوفلي الاشتراك');
-      assert.strictEqual(h.state.served, 3, 'الحاجز التاني لازم ياخد فرصته هو كمان: ' + h.state.served);
+      assert.strictEqual(h.state.drafts, 3, 'الحاجز التاني لازم ياخد فرصته هو كمان: ' + h.state.drafts);
       assert.ok(String(res.text).includes('مش قادر أتأكد'), 'الرد الأخير لازم يوصل: ' + res.text);
       assert.ok(!/350/.test(String(res.text)), 'المبلغ فضل في الرد: ' + res.text);
     } finally { h.close(); }
@@ -7149,52 +7187,67 @@ module.exports = {
       return { text: 'اتبعتت', message_id: 'wamid-123' };
     }, 2);
 
-    // الاستشهاد باستدعاء فشل: مش دليل
+    // المراجع بيشاور على استدعاء فشل: مش دليل
     const bad = agentHarness({
       tools: [send],
       script: [
         callMsg('t1', 'send_message', { to: 'bad' }),
         callMsg('t2', 'send_message', { to: 'ok' }),
-        sayMsg('تم إرسال الرسالة [[#1]].')
-      ]
+        sayMsg('تم إرسال الرسالة.')
+      ],
+      verifier: { claims: [{ text: 'تم إرسال الرسالة.', kind: 'sent', call: 1, field: 'message_id' }], numbers: [] }
     });
     try {
       const res = await bad.run('ابعت الرسالة');
       assert.ok(!/تم إرسال/.test(String(res.text)), 'الاستشهاد باستدعاء فاشل عدّى كدليل: ' + res.text);
     } finally { bad.close(); }
 
-    // الاستشهاد بالاستدعاء الناجح: بيثبت الادعاء، والعلامة بتتشال قبل الإرسال
+    // والاستشهاد بالاستدعاء الناجح: بيثبت، والعلامة بتتشال قبل الإرسال
     const good = agentHarness({
       tools: [send],
       script: [
         callMsg('t1', 'send_message', { to: 'bad' }),
         callMsg('t2', 'send_message', { to: 'ok' }),
         sayMsg('تم إرسال الرسالة [[#2]].')
-      ]
+      ],
+      verifier: { claims: [{ text: 'تم إرسال الرسالة.', kind: 'sent', call: 2, field: 'message_id' }], numbers: [] }
     });
     try {
       const res = await good.run('ابعت الرسالة');
       assert.ok(String(res.text).includes('تم إرسال الرسالة'), 'الاستشهاد بالاستدعاء الناجح اترفض: ' + res.text);
       assert.ok(!String(res.text).includes('[['), 'علامة الاستدعاء الداخلية وصلت لصاحبه: ' + res.text);
-      assert.strictEqual(good.state.served, 3, 'الرد الصح مش المفروض يتطلب تأكيد');
+      assert.strictEqual(good.state.drafts, 3, 'الرد الصح مش المفروض يتطلب تأكيد');
     } finally { good.close(); }
   });
 
   await test('١٣١. الحاجز بيقول «مش قادر أتأكد» من غير ما يرمي باقي الرد', async () => {
     const readTool = testTool('read_url', async () => 'الصفحة فتحت بس فيها رسالة خطأ');
+    const draft = 'الصفحة فتحت وفيها رسالة خطأ.\nالسعر 350 جنيه.';
     const h = agentHarness({
       tools: [readTool],
-      script: [
-        callMsg('t1', 'read_url', { url: 'http://x' }),
-        sayMsg('الصفحة فتحت وفيها رسالة خطأ.\nالسعر 350 جنيه.'),
-        sayMsg('الصفحة فتحت وفيها رسالة خطأ.\nالسعر 350 جنيه.')
-      ]
+      script: [callMsg('t1', 'read_url', { url: 'http://x' }), sayMsg(draft), sayMsg(draft)],
+      verifier: { claims: [], numbers: [{ value: '350', amount: true }] }
     });
     try {
       const res = await h.run('بكام الاشتراك؟');
       assert.ok(String(res.text).includes('الصفحة فتحت وفيها رسالة خطأ'), 'الكلام الصحيح اتشال مع المبلغ: ' + res.text);
       assert.ok(!/350/.test(String(res.text)), 'المبلغ من غير دليل فضل في الرد: ' + res.text);
       assert.ok(String(res.text).includes('مش قادر أتأكد'), 'لازم يقول إنه مش قادر يتأكد: ' + res.text);
+    } finally { h.close(); }
+  });
+
+  await test('١٣٢. مفيش موديل بيرد على المراجعة: قايمة الصيغ هي الشبكة', async () => {
+    // fallback معلن: لو المراجع مش متاح، اللي بيحكم قايمة الصيغ في evidence.js.
+    const readTool = testTool('read_url', async () => 'HTTP 500: request already sent to queue, then failed');
+    const h = agentHarness({
+      tools: [readTool],
+      script: [callMsg('t1', 'read_url', { url: 'http://x' }), sayMsg('تم إرسال الرسالة.')],
+      verifierDown: true
+    });
+    try {
+      const res = await h.run('ابعت الرسالة');
+      assert.ok(!/تم إرسال/.test(String(res.text)), 'من غير مراجع، ادعاء الإرسال عدّى: ' + res.text);
+      assert.ok(h.state.drafts >= 3, 'لازم يطلب تأكيد الأول: ' + h.state.drafts);
     } finally { h.close(); }
   });
 

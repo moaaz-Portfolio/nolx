@@ -129,14 +129,16 @@ function extractFields({ raw, text }) {
     const key = m[1];
     if (fields[key] == null) fields[key] = m[2].trim().slice(0, MAX_FIELD);
   }
-  const ref = t.match(/#(\d{1,9})/);
-  if (ref && fields.ref_id == null) fields.ref_id = ref[1];
+  const ref = t.match(/#(\d{1,9})/);  if (ref && fields.ref_id == null) fields.ref_id = ref[1];
   const url = t.match(/https?:\/\/[^\s)"'،]+/);
   if (url && fields.url == null) fields.url = url[0];
   const file = t.match(/كتبت الملف:\s*([^\s(]+)/);
   if (file && fields.file == null) fields.file = file[1];
   const code = t.match(/(?:رمز|كود|code|otp)\D{0,24}(\d{4,8})/i);
   if (code && fields.code == null) fields.code = code[1];
+  // نص الأداة نفسه حقل مسمّى (زي أي مفتاح تاني في الرد)، بس مش كل الأداة
+  // بتقدر تثبت كل نوع ادعاء — دي بتتحكم بقدرة الأداة في verifier.js.
+  if (t.trim() && fields.text == null) fields.text = t.slice(0, MAX_FIELD);
   return fields;
 }
 
@@ -383,6 +385,14 @@ function stripClaims(text, kinds) {
   return rebuild(text, (sentence) => !specs.some((s) => s.claim.test(sentence)));
 }
 
+// وبنشيل الجملة اللي المراجع سمّاها كادعاء من غير دليل، بالجملة نفسها مش
+// بقايمة كلمات.
+function stripClaimTexts(text, claimTexts) {
+  const needles = (claimTexts || []).map((t) => String(t == null ? '' : t).trim()).filter((t) => t.length > 3);
+  if (!needles.length) return String(text == null ? '' : text).trim();
+  return rebuild(text, (sentence) => !needles.some((n) => sentence.includes(n) || (sentence.length > 3 && n.includes(sentence))));
+}
+
 module.exports = {
   createLedger,
   extractFields,
@@ -397,6 +407,7 @@ module.exports = {
   stripCitations,
   stripAmounts,
   stripClaims,
+  stripClaimTexts,
   sentences,
   CLAIM_SPECS,
   toLatinDigits

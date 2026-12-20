@@ -10,7 +10,10 @@ const { readPlan } = require('../memory/plans');
 const { looksLikeInstructionDump, isCasual, sanitizeHistory, NEUTRAL, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, PERSONA_DRIFT } = require('./guards');
 // الدليل المنظم: التحقق من الادعاء على استدعاء بعينه (اسم الأداة، نجحت ولا
 // لأ، وحقل مسمّى في نتيجتها) بدل نص حر بيتجمع من كل النتائج.
-const { createLedger, checkClaims, checkMoney, stripCitations, stripAmounts, stripClaims } = require('./evidence');
+const { createLedger, checkClaims, checkMoney, stripCitations, stripAmounts, stripClaims, stripClaimTexts } = require('./evidence');
+// مراجع الرد: موديل بيقرا الرد وسجل الاستدعاءات، والسجل بيحكم. لو مفيش موديل
+// بيرد، الحكم بيرجع لقايمة الصيغ في evidence.js (fallback معلن).
+const { worthChecking, reviewDraft } = require('./verifier');
 const copy = require('../bot/copy');
 
 // رسالة واحدة قصيرة عند الإيقاف. من غير أي كلام زيادة.
@@ -598,10 +601,31 @@ function createAgent(deps) {
             return { text: lastText, status: 'done', taskId: task.id };
           }
         }
-        // حاجز الادعاءات: الرد بيقول إن حاجة حصلت برّه (إرسال، كود، تسجيل،
-        // حذف) أو اتسجلت جواه (خطة، ملف). التحقق من الاستدعاء اللي بيثبتها:
-        // اسم الأداة، إنها نجحت، وحقل مسمّى في نتيجتها. مش كلمة في نص.
-        const claimCheck = checkClaims({ draft, ledger: evidence });
+        // المراجعة الأول: موديل بيقرا الرد وسجل الاستدعاءات ويقول كل ادعاء
+        // والاستدعاء اللي بيثبته، وكل رقم مش متسند إذا كان مبلغ ولا لأ. السجل
+        // هو اللي بيحكم بعد كده: استدعاء ناجح + حقل مسمّى، مش كلام.
+        // بتشتغل بس لما الرد فيه رقم أو صيغة ادعاء، فالرد القصير العادي مجاني.
+        let claimCheck = null;
+        let moneyCheck = null;
+        if (worthChecking(draft)) {
+          const review = await reviewDraft({ provider, draft, userText, ledger: evidence, logger });
+          if (review) {
+            if (review.usage) cost.record({ taskId: task.id, usage: review.usage, model: config.model.name });
+            claimCheck = {
+              verified: review.report.claims.filter((c) => c.proven),
+              unverified: review.report.claims.filter((c) => !c.proven).map((c) => ({ kind: c.kind, reason: 'verifier', text: c.text }))
+            };
+            moneyCheck = { unsourced: review.report.amounts.filter((a) => a.isAmount && !a.proven).map((a) => a.value) };
+            tasks.appendStep(task.id, {
+              kind: 'internal',
+              summary: `مراجعة الرد: ${review.report.claims.length} ادعاء، ${review.report.amounts.length} رقم (${review.ms}ms)`,
+              payload: { claims: review.report.claims, amounts: review.report.amounts, ms: review.ms }
+            });
+          }
+        }
+        // مفيش مراجعة (موديل مش متاح أو ردّه مش مفهوم): قايمة الصيغ هي الحكم.
+        if (!claimCheck) claimCheck = checkClaims({ draft, ledger: evidence });
+        if (!moneyCheck) moneyCheck = checkMoney({ draft, userText, ledger: evidence });
         if (claimCheck.unverified.length) {
           const kinds = claimCheck.unverified.map((u) => u.kind);
           if (guard.claims.used < guard.claims.max) {
@@ -618,7 +642,10 @@ function createAgent(deps) {
           // ميزانيته خلصت: بنشيل جملة الادعاء وبنسيب باقي الرد، وبنقول الحقيقة
           // بدل ما نرمي رد فيه حاجات صحيحة.
           logger.warn('agent: ادعاء فضل من غير دليل — جملته اتشالت (' + kinds.join(',') + ')');
-          const rest = stripClaims(stripCitations(draft), kinds);
+          const claimedTexts = claimCheck.unverified.map((u) => u.text).filter(Boolean);
+          const rest = claimedTexts.length
+            ? stripClaimTexts(stripCitations(draft), claimedTexts)
+            : stripClaims(stripCitations(draft), kinds);
           lastText = rest ? `${rest}\n${copy.agent.cannotConfirm}` : copy.agent.noEvidenceClaim;
           tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: ادعاء اتشال من الرد', payload: { kinds, draft: draft.slice(0, 200) } });
           tasks.setStatus(task.id, 'done', { last_success: summarize(lastText, 200) });
@@ -632,7 +659,6 @@ function createAgent(deps) {
         // حاجز الفلوس: كل مبلغ في الرد لازم يكون من كلام صاحبك، أو من نتيجة
         // استدعاء ناجح واحد فيه المبلغ ده. مبلغ في نتيجة استدعاء تاني — أو في
         // استدعاء فشل — مش دليل على المبلغ ده. وبيلف حتى لو مفيش ولا استدعاء.
-        const moneyCheck = checkMoney({ draft, userText, ledger: evidence });
         if (moneyCheck.unsourced.length) {
           if (guard.money.used < guard.money.max) {
             guard.money.used += 1;

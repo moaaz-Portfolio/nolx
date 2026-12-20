@@ -8,6 +8,7 @@ const { truncate, summarize } = require('../utils/text');
 const control = require('../services/control');
 const { readPlan } = require('../memory/plans');
 const { looksLikeInstructionDump, isCasual, sanitizeHistory, NEUTRAL, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits, claimsWithoutProof, PERSONA_DRIFT } = require('./guards');
+const { createClaimVerifier } = require('./verify');
 
 // رسالة واحدة قصيرة عند الإيقاف. من غير أي كلام زيادة.
 const STOPPED_TEXT = 'وقفت زي ما طلبت.';
@@ -85,6 +86,8 @@ function storableMessage(msg) {
 
 function createAgent(deps) {
   const { config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg, cost, loops, resume, asks, jobs, jobsRunner } = deps;
+  // التحقق من الادعاءات بالموديل. القايمة القديمة احتياطي لو النداء فشل.
+  const verifier = createClaimVerifier({ provider, logger });
 
   function sameCallKey(name, args) {
     return `${name}|${JSON.stringify(args || {})}`;
@@ -145,6 +148,8 @@ function createAgent(deps) {
       cost: cost,
       ask: deps.ask,
       files: { outputDir: config.storage.output, sandboxDir: config.storage.sandbox },
+      // الأدوات اللي محتاجة حكم الموديل (زي ملاءمة نتايج البحث) بتلاقيه هنا.
+      provider,
       callId,
       stepIndex,
       // نتيجة بوابة الموافقة. الأدوات اللي مقفولة افتراضياً (زي run_command)
@@ -419,7 +424,17 @@ function createAgent(deps) {
         }
         // حاجز الأحداث: الرد بيقول إن حاجة اتحصلت برّه (إرسال، كود، تسجيل،
         // حذف)، ومفيش أداة في المهمة دي رجّعت أي أثر ليها. الكلام ده مش حدث.
-        const unproven = claimsWithoutProof(draft, db.all('SELECT content FROM tool_results WHERE task_id = ?', [task.id]).map((r) => r.content || '').join('\n'));
+        // الحكم للموديل (verify.js)؛ قايمة الكلمات احتياطي لما النداء يفشل.
+        const allToolText = db.all('SELECT content FROM tool_results WHERE task_id = ?', [task.id]).map((r) => r.content || '').join('\n');
+        let unproven = [];
+        const mode = String((config.limits && config.limits.claimCheck) || 'model').toLowerCase();
+        if (mode === 'model' && counters.toolCalls > 0) {
+          const verdict = await verifier.verify({ draft, toolText: allToolText });
+          if (verdict) unproven = verdict.supported ? [] : (verdict.claims.length ? verdict.claims : ['claim']);
+          else unproven = claimsWithoutProof(draft, allToolText); // احتياطي: قايمة الكلمات
+        } else if (mode !== 'off') {
+          unproven = claimsWithoutProof(draft, allToolText);
+        }
         if (unproven.length) {
           if (!evidenceNudged) {
             evidenceNudged = true;

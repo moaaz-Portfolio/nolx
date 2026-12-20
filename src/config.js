@@ -213,6 +213,9 @@ function load() {
       // أقصى حروف من نتيجة أداة بتوصل للموديل. الأدوات بتعلن نفس الرقم ده
       // كسقف ليها، عشان متوعدش بحاجة الموديل مش هيشوفها.
       toolResultChars: num(env.TOOL_RESULT_MAX_CHARS, 4000),
+      // التحقق من ادعاءات الرد: model = الموديل هو اللي يحكم، regex = قايمة
+      // الكلمات (احتياطي بس)، off = مفيش.
+      claimCheck: String(env.CLAIM_CHECK || 'model').toLowerCase(),
       toolTimeoutMs: num(env.TOOL_TIMEOUT_MS, 90000)
     },
     budget: {

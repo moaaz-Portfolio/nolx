@@ -217,7 +217,38 @@ function queryVariants(q) {
   return out.slice(0, 3);
 }
 
+// حكم الملاءمة من الموديل: هو اللي يقرا الطلب والنتايج ويقول أنهي واحدة ليها
+// علاقة. مطابقة الكلمات بقت احتياطي لما النداء يفشل (أو مفيش مزود).
+const RELEVANCE_MARKER = 'SEARCH_RELEVANCE_V1';
+
+async function modelRelevance({ results, query, ctx }) {
+  if (!ctx.provider || !results.length) return null;
+  const list = results.slice(0, 12).map((r, i) => `${i + 1}. ${r.title}
+   ${r.url}
+   ${String(r.snippet || '').slice(0, 200)}`).join('\n');
+  try {
+    const res = await ctx.provider.chat({
+      tools: [],
+      messages: [
+        { role: 'system', content: `${RELEVANCE_MARKER}\nإنت مدقق نتايج بحث. عندك طلب صاحبي ونتايج من محرك بحث. حدد أنهي نتايج ليها علاقة حقيقية بالطلب (مش كلمة مشتركة، ولا إعلان، ولا صفحة عامة). لو مفيش ولا واحدة ليها علاقة، رجّع قايمة فاضية. رد بـJSON بس: {"relevant":[1,2]}` },
+        { role: 'user', content: `الطلب: ${query}\n\nالنتايج:\n${list}` }
+      ]
+    });
+    const text = String((res && res.message && res.message.content) || '');
+    const m = /\{[\s\S]*\}/.exec(text);
+    if (!m) return null;
+    const obj = JSON.parse(m[0]);
+    if (!Array.isArray(obj.relevant)) return null;
+    const idx = obj.relevant.map((n) => Number(n) - 1).filter((n) => Number.isInteger(n) && n >= 0 && n < results.length);
+    return idx.map((i) => results[i]);
+  } catch (_) {
+    return null;
+  }
+}
+
 module.exports = {
+  modelRelevance,
+  RELEVANCE_MARKER,
   // بتتصدّر عشان تتختبر لوحدها
   relevant,
   matchCount,
@@ -290,9 +321,12 @@ module.exports = {
     if (!all.length) {
       return `مفيش مصادر: البحث رجع فاضي من كل الطرق. ${failures.length ? 'التفاصيل: ' + failures.join(' | ') + '\n' : ''}يعني مفيش مصدر تتحقق منه دلوقتي — متكتبش بحث ولا أرقام من دماغك. جرّب read_url على رابط انت عارفه أو browser_open على الموقع مباشرة، ولو لسه مفيش، قولّي إنك مش لاقي مصادر.`;
     }
-    // الفلتر الأخير: نتيجة مش فيها ولا كلمة مميزة من الطلب مش مصدر، حتى لو
-    // محرك البحث رجعها. "صدق في مصدر غلط" أوحش من "مفيش مصادر".
-    const onTopic = all.filter((r) => relevant([r], args.query) || usedQueries.some((q) => relevant([r], q)));
+    // الفلتر الأخير: الموديل هو اللي يحكم إذا كانت النتيجة ليها علاقة بالطلب.
+    // مطابقة الكلمات احتياطي لما النداء يفشل. "صدق في مصدر غلط" أوحش من "مفيش مصادر".
+    const judged = await modelRelevance({ results: all, query: args.query, ctx });
+    const onTopic = judged !== null
+      ? judged
+      : all.filter((r) => relevant([r], args.query) || usedQueries.some((q) => relevant([r], q)));
     if (!onTopic.length) {
       return `مفيش مصادر: كل اللي رجع من البحث مش متعلق بالطلب (${all.length} نتيجة، ولا واحدة فيها كلمة من "${args.query}"). مش هقدّمها كمصادر ومش هكتب من دماغي. جرّب صياغة تانية أو read_url على مصدر انت عارفه.`;
     }

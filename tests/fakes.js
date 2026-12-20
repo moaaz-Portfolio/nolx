@@ -185,6 +185,34 @@ async function startFakeModel(script = []) {
     }
     let json = {};
     try { json = body ? JSON.parse(body) : {}; } catch (_) {}
+    // نداء المدقق (verify.js) بيتعرف عليه من علامته في رسالة النظام، مش من
+    // كلام صاحبك. بيتسجل لوحده (verifyRequests) عشان الاختبارات اللي بتعد
+    // طلبات المحادثة متعدّهوش، وبيرد فورًا من غير ما يستهلك سكربت الاختبار.
+    const sys = (json.messages || []).find((m) => m && m.role === 'system');
+    if (sys && String(sys.content || '').startsWith('SEARCH_RELEVANCE_V1')) {
+      state.relevanceRequests = state.relevanceRequests || [];
+      state.relevanceRequests.push({ messages: json.messages, body: json });
+      // الافتراضي: كل النتايج ليها علاقة (الاختبار بيغيرها لو عايز حالة تانية)
+      const body = state.relevanceReply || { relevant: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({
+        id: 'chatcmpl-rel', object: 'chat.completion', model: json.model || 'fake-model',
+        choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify(body) }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+      }));
+    }
+    if (sys && String(sys.content || '').startsWith('VERIFY_CLAIMS_V1')) {
+      state.verifyRequests = state.verifyRequests || [];
+      state.verifyRequests.push({ messages: json.messages, body: json });
+      const verdict = state.verifyReply || { unsupported: false, claims: [] };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({
+        id: 'chatcmpl-verify', object: 'chat.completion', model: json.model || 'fake-model',
+        choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify(verdict) }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+      }));
+    }
+
     state.requests.push({ messages: json.messages, tools: json.tools, body: json });
 
     const item = state.script[Math.min(state.served, state.script.length - 1)];

@@ -340,7 +340,8 @@ function checkMoney({ draft, userText, ledger }) {
   const mine = numberTokens(userText || '');
   const sourced = [];
   const unsourced = [];
-  for (const amount of moneyAmounts(draft)) {
+  // علامة الاستدعاء بتتشال قبل قراءة الأرقام: رقمها داخلي ومش رقم في الكلام.
+  for (const amount of moneyAmounts(stripCitations(draft))) {
     if (mine.has(amount)) {
       sourced.push({ amount, source: 'user' });
       continue;

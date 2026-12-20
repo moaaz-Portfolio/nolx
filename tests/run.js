@@ -7251,6 +7251,33 @@ module.exports = {
     } finally { h.close(); }
   });
 
+  await test('١٣٣. رقم المراجع مذكرهوش بيتشال برضه: الرقم قاعدة مش رأي', async () => {
+    // المراجع بيرد بقايمة فاضية (ولا رقم ولا ادعاء)، والرد فيه رقم من غير سند:
+    // الرقم بيتشال لأن الأرقام بتتفحص كلها، مش اللي المراجع صادف إنه شافها.
+    const h = agentHarness({
+      script: [sayMsg('الاشتراك بـ350 جنيه في الشهر.'), sayMsg('الاشتراك بـ350 جنيه في الشهر.')],
+      verifier: { claims: [], numbers: [] }
+    });
+    try {
+      const res = await h.run('بكام الاشتراك؟');
+      assert.ok(!/350/.test(String(res.text)), 'رقم المراجع سابه عدّى: ' + res.text);
+      assert.ok(String(res.text).includes('مش قادر أتأكد'), 'لازم يقول إنه مش قادر يتأكد: ' + res.text);
+    } finally { h.close(); }
+  });
+
+  await test('١٣٤. جملة المراجع ما قدرش يصنّفها بتتحسب، والسكوت مش تصديق', async () => {
+    const sentence = 'الرسالة اتبعتت للفندق.';
+    const h = agentHarness({
+      script: [sayMsg(sentence), sayMsg(sentence)],
+      verifier: { claims: [], numbers: [], unclassified: [sentence] }
+    });
+    try {
+      const res = await h.run('ابعت للفندق');
+      assert.ok(!/اتبعتت للفندق/.test(String(res.text)), 'جملة مش مصنّفة عدّت كأنها مؤكدة: ' + res.text);
+      assert.ok(h.state.drafts >= 2, 'لازم يطلب تأكيد الأول: ' + h.state.drafts);
+    } finally { h.close(); }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

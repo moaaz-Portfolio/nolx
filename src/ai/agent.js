@@ -605,8 +605,8 @@ function createAgent(deps) {
         // والاستدعاء اللي بيثبته، وكل رقم مش متسند إذا كان مبلغ ولا لأ. السجل
         // هو اللي بيحكم بعد كده: استدعاء ناجح + حقل مسمّى، مش كلام.
         // بتشتغل بس لما الرد فيه رقم أو صيغة ادعاء، فالرد القصير العادي مجاني.
-        let claimCheck = null;
-        let moneyCheck = null;
+        let claimCheck = { verified: [], unverified: [] };
+        let moneyCheck = { unsourced: [] };
         if (worthChecking(draft)) {
           const review = await reviewDraft({ provider, draft, userText, ledger: evidence, logger });
           if (review) {
@@ -615,17 +615,21 @@ function createAgent(deps) {
               verified: review.report.claims.filter((c) => c.proven),
               unverified: review.report.claims.filter((c) => !c.proven).map((c) => ({ kind: c.kind, reason: 'verifier', text: c.text }))
             };
-            moneyCheck = { unsourced: review.report.amounts.filter((a) => a.isAmount && !a.proven).map((a) => a.value) };
+            // الأرقام كلها بترجع من المراجعة (مش بس اللي المراجع ذكرها)، واللي
+            // مش مسنود بيتشال — رقم مش مسنود مش بيتعدي بسكوت.
+            moneyCheck = { unsourced: review.report.amounts.filter((a) => !a.proven).map((a) => a.value) };
             tasks.appendStep(task.id, {
               kind: 'internal',
               summary: `مراجعة الرد: ${review.report.claims.length} ادعاء، ${review.report.amounts.length} رقم (${review.ms}ms)`,
               payload: { claims: review.report.claims, amounts: review.report.amounts, ms: review.ms }
             });
+          } else {
+            // مفيش مراجعة (موديل مش متاح أو ردّه مش مفهوم): قايمة الصيغ هي
+            // الحكم. دي fallback، مش مسار منتج.
+            claimCheck = checkClaims({ draft, ledger: evidence });
+            moneyCheck = checkMoney({ draft, userText, ledger: evidence });
           }
         }
-        // مفيش مراجعة (موديل مش متاح أو ردّه مش مفهوم): قايمة الصيغ هي الحكم.
-        if (!claimCheck) claimCheck = checkClaims({ draft, ledger: evidence });
-        if (!moneyCheck) moneyCheck = checkMoney({ draft, userText, ledger: evidence });
         if (claimCheck.unverified.length) {
           const kinds = claimCheck.unverified.map((u) => u.kind);
           if (guard.claims.used < guard.claims.max) {

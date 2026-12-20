@@ -10,7 +10,7 @@
 // القايمة (CLAIM_SPECS) فضلت fallback: بتشتغل بس لما مفيش موديل بيرد أو ردّه
 // مش مفهوم، وعشان كده لسه في evidence.js ومكتوب عليها fallback.
 
-const { CLAIM_SPECS, fieldOk, amountKey, numberTokens, toLatinDigits, moneyEvidence } = require('./evidence');
+const { CLAIM_SPECS, fieldOk, amountKey, numberTokens, toLatinDigits, moneyEvidence, stripCitations } = require('./evidence');
 
 // بوابة رخيصة: الرد اللي مفيهوش رقم ولا صيغة ادعاء معروفة مش محتاج مراجع.
 // (الصيغ هنا بتستعمل كبوابة بس — الحكم على الادعاء نفسه للمراجع.)
@@ -64,10 +64,11 @@ function buildMessages({ draft, userText, ledger }) {
         'انت مراجع رد قبل ما يتبعت لصاحبه. شغلك: تقرا الرد وسجل الاستدعاءات، وتقول كل ادعاء في الرد والاستدعاء اللي بيثبته.',
         'الادعاء: كلام إن حاجة حصلت برّه (اتبعتت، وصل كود، اتسجل حساب، اتحذف) أو اتسجلت جواه (خطة، ملف، متابعة)، أو أي مبلغ.',
         'كل ادعاء لازم يكون معاه رقم الاستدعاء اللي بيثبته والحقل اللي فيه التأكيد (زي message_id أو ref_id أو documents). الاستدعاء اللي ok=0 مش بيثبت حاجة.',
-        'أي رقم في الرد لازم يبقى في numbers: لو ده مبلغ قول amount=true وحدد الاستدعاء والحقل لو فيه، ولو ده مش مبلغ (عدد، رقم خطوة، تاريخ) قول amount=false.',
+        'أي رقم في الرد: حدد الاستدعاء والحقل اللي بيثبته لو فيه، ومتسبش رقم من غير ما تذكره. الرقم اللي مش مسنود لأي استدعاء بيتشال من الرد، حتى لو شفته مش مهم.',
+        'وأي جملة في الرد بتقول إن حاجة حصلت أو بتدّي رقم ومش قادر تحدد الاستدعاء اللي بيثبتها، حطها في unclassified زي ما هي.',
         'رد بـJSON بس، من غير أي كلام تاني:',
-        '{"claims":[{"text":"الجملة من الرد زي ما هي","kind":"sent|code|signup|delete|saved","call":1,"field":"message_id"}],"numbers":[{"value":"350","amount":true,"call":2,"field":"price"}]}',
-        'لو الرد مفيهوش ادعاءات ولا أرقام: {"claims":[],"numbers":[]}. متجاملش: الحقل لازم يكون موجود في الاستدعاء اللي ذكرته.'
+        '{"claims":[{"text":"الجملة من الرد زي ما هي","kind":"sent|code|signup|delete|saved","call":1,"field":"message_id"}],"numbers":[{"value":"350","call":2,"field":"price"}],"unclassified":["جملة مش قادر أحدد استدعاءها"]}',
+        'لو الرد مفيهوش ادعاءات ولا أرقام: {"claims":[],"numbers":[],"unclassified":[]}. متجاملش: الحقل لازم يكون موجود في الاستدعاء اللي ذكرته.'
       ].join('\n')
     },
     {
@@ -92,13 +93,18 @@ function parseReport(text) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const claims = Array.isArray(parsed.claims) ? parsed.claims : [];
   const numbers = Array.isArray(parsed.numbers) ? parsed.numbers : [];
-  return { claims, numbers };
+  const unclassified = Array.isArray(parsed.unclassified) ? parsed.unclassified.map((u) => String(u || '').slice(0, 300)).filter(Boolean) : [];
+  return { claims, numbers, unclassified };
 }
 
 // التحقق الهيكلي: السجل هو اللي بيحكم، مش الموديل. وكمان الأداة اللي الموديل
 // استشهد بيها لازم تكون من نوع بيقدر يعمل الفعل ده — read_url مش دليل على
 // إرسال مهما سمّاه الموديل.
-function verifyReport({ report, ledger }) {
+//
+// والأرقام قاعدة هيكلية مش رأي: كل رقم في الرد بيتفحص، سواء المراجع ذكره أو
+// لأ. الرقم اللي مش مسنود لكلام صاحبك ولا لاستدعاء ناجح بيتشال — المراجع
+// يقدر يسند رقم باستدعاء وحقل، لكنه مايقدرش يعدّي رقم من غير سند.
+function verifyReport({ report, ledger, draft, userText }) {
   const claims = [];
   for (const c of report.claims || []) {
     const text = String((c && c.text) || '').slice(0, 300);
@@ -119,24 +125,41 @@ function verifyReport({ report, ledger }) {
       proven
     });
   }
-  const amounts = [];
-  for (const n of report.numbers || []) {
-    const rawValue = n && n.value != null ? n.value : n;
-    const value = amountKey(rawValue);
-    if (!value) continue;
-    const isAmount = !!(n && n.amount === true);
-    let proven = false;
-    let call = null;
-    if (isAmount) {
-      const callNum = Number(n && n.call);
-      const entry = Number.isFinite(callNum) ? ledger.cite(callNum) : null;
-      if (entry && entry.ok) {
-        proven = (n.field && fieldOk(entry.fields[String(n.field)])) || moneyEvidence(entry).has(value) || textHasNumber(entry.text, value);
-        call = entry.ordinal;
-      }
-    }
-    amounts.push({ value, isAmount, proven, call });
+
+  // جمل المراجع ما قدرش يصنّفها: دي علامة، مش سكوت.
+  for (const text of report.unclassified || []) {
+    claims.push({ text, kind: 'unclassified', field: null, call: null, tool: null, proven: false });
   }
+
+  // كل رقم في الرد، مش بس اللي المراجع ذكره.
+  const mine = numberTokens(userText || '');
+  const reviewerNumbers = new Map();
+  for (const n of report.numbers || []) {
+    const value = amountKey(n && n.value != null ? n.value : n);
+    if (value) reviewerNumbers.set(value, n);
+  }
+  const amounts = [];
+  // علامة الاستدعاء [[#2]] فيها رقم داخلي، مش رقم في الكلام: بتتشال قبل العد.
+  for (const value of numberTokens(stripCitations(draft))) {
+    if (mine.has(value)) {
+      amounts.push({ value, proven: true, source: 'user', call: null });
+      continue;
+    }
+    const structural = ledger.ok().find((e) => moneyEvidence(e).has(value) || textHasNumber(e.text, value));
+    if (structural) {
+      amounts.push({ value, proven: true, source: 'tool', call: structural.ordinal });
+      continue;
+    }
+    const n = reviewerNumbers.get(value);
+    const callNum = Number(n && n.call);
+    const entry = Number.isFinite(callNum) ? ledger.cite(callNum) : null;
+    let proven = false;
+    if (entry && entry.ok) {
+      proven = (n.field && fieldOk(entry.fields[String(n.field)])) || moneyEvidence(entry).has(value) || textHasNumber(entry.text, value);
+    }
+    amounts.push({ value, proven, source: proven ? 'reviewer' : null, call: entry && proven ? entry.ordinal : null });
+  }
+
   return { claims, amounts };
 }
 
@@ -159,7 +182,7 @@ async function reviewDraft({ provider, draft, userText, ledger, logger }) {
     if (logger) logger.warn('verifier: رد المراجع مش JSON مفهوم — بنرجع لقايمة الصيغ');
     return null;
   }
-  return { report: verifyReport({ report, ledger }), ms, usage: res && res.usage };
+  return { report: verifyReport({ report, ledger, draft, userText }), ms, usage: res && res.usage };
 }
 
 module.exports = { worthChecking, ledgerDigest, unbackedNumbers, buildMessages, parseReport, verifyReport, reviewDraft };

@@ -99,6 +99,15 @@ function createJobs({ db, config, logger }) {
   // السقف في القاعدة مش في الذاكرة: كل تشغيل بيفتح عملية جديدة من الصفر.
   const maxSpawns = Math.max(1, Number(cfg.maxSpawns) || 5);
 
+  // سطر رفض الحجز: حد تاني ماسك الصف، ولا الشغل اتقفل بسقف إعادة التشغيل.
+  // العامل بيطبع السطر ده زي ما هو، والقاعدة هنا عشان التيست يشوف الفرق
+  // بين الحالتين، مش بس وجود نص.
+  function claimRefusal(row) {
+    const status = String((row && row.status) || '');
+    if (status === 'failed') return `مش هشتغل: ${(row && row.last_error) || 'الشغل اتقفل'}`;
+    return 'حد تاني شغال عليه — بخرج';
+  }
+
   function claim(id, token, pid) {
     const ts = now();
     const cur = db.get('SELECT id, chat_id, channel, goal, status, spawns FROM jobs WHERE id = ?', [Number(id)]);
@@ -310,6 +319,7 @@ function createJobs({ db, config, logger }) {
     get, planOf, active, activeCount, runningCount, queuedCount, create, claim, owns, heartbeat, completeStep,
     pidAlive,
     finish, fail, cancel, waitForUser, resume, answer, onOwnerMessage, recover, queued, recent,
+    claimRefusal,
     enqueueMessage, pendingMessages, markMessageSent, markMessageFailed,
     ACTIVE, TERMINAL, maxConcurrent
   };

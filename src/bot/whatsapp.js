@@ -46,6 +46,16 @@ function quietLogger(logger) {
   return mk();
 }
 
+// الادعاء إن واتساب «اتوصل» مش لحظة ما السوكيت يفتح: السوكيت بيفتح وبعدها
+// السيرفر ممكن يقفله في ثانية (جلسة قديمة، 401، 515 restart)، ولو الجملة
+// اتبعتت في اللحظة دي صاحبه بيقرا «اتوصل» وهو مش موصول. القاعدة: الاتصال
+// لازم يفضل مفتوح مدة قبل ما نعلن، والقرار ده دالة لوحدها عشان تتختبر.
+const READY_STABLE_MS = 8000;
+function shouldAnnounceConnected({ ready, openedAt, now, stableMs = READY_STABLE_MS } = {}) {
+  if (!ready || !openedAt) return false;
+  return Number(now) - Number(openedAt) >= Math.max(0, Number(stableMs) || 0);
+}
+
 function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBlocked, onReady, onFatal, onLog, socketFactory }) {
   const baileys = loadBaileys();
   const { jidNormalizedUser, normalizeMessageContent } = baileys;
@@ -290,6 +300,9 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
     }
   }
 
+  let stableTimer = null;
+  let openedAt = 0;
+
   async function onConnectionUpdate(update) {
     const { connection, lastDisconnect, qr, isNewLogin } = update || {};
 
@@ -335,13 +348,26 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
     if (connection === 'open') {
       ready = true;
       reconnectAttempts = 0;
+      openedAt = Date.now();
       if (pairTimer) { clearTimeout(pairTimer); pairTimer = null; }
-      logger.info(`واتساب اتوصل${isNewLogin ? ' (جهاز جديد اتضاف)' : ''}`);
-      note('wa.connected', isNewLogin ? 'new-login' : 'resumed');
-      await primeOwnerLids();
-      if (onReady) {
-        try { await onReady({ isNewLogin: !!isNewLogin }); } catch (err) { logger.debug('wa onReady', err.message); }
-      }
+      // مش بنعلن هنا. بنستنى المدة، ولو الاتصال فضل مفتوح نعلن — والأودت
+      // بيتكتب في نفس اللحظة دي، مش لحظة الفتح.
+      if (stableTimer) clearTimeout(stableTimer);
+      const newLogin = !!isNewLogin;
+      const announce = async () => {
+        if (!shouldAnnounceConnected({ ready, openedAt, now: Date.now() })) {
+          logger.info('واتساب: الاتصال قفل قبل ما يثبت — مش هعلن إنه اتوصل');
+          return;
+        }
+        logger.info(`واتساب اتوصل${newLogin ? ' (جهاز جديد اتضاف)' : ''}`);
+        note('wa.connected', newLogin ? 'new-login' : 'resumed');
+        try { await primeOwnerLids(); } catch (err) { logger.debug('wa primeOwnerLids', err.message); }
+        if (onReady) {
+          try { await onReady({ isNewLogin: newLogin }); } catch (err) { logger.debug('wa onReady', err.message); }
+        }
+      };
+      stableTimer = setTimeout(() => { stableTimer = null; announce().catch(() => {}); }, READY_STABLE_MS);
+      if (stableTimer.unref) stableTimer.unref();
       return;
     }
 
@@ -355,6 +381,7 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
             : code === 411 ? 'multideviceMismatch'
               : code === 515 ? 'restartRequired'
                 : code ? String(code) : 'unknown';
+      if (stableTimer) { clearTimeout(stableTimer); stableTimer = null; }
       logger.warn(`واتساب: الاتصال قفل (${reason})`);
       note('wa.disconnected', reason);
       if (stopped) return;
@@ -537,4 +564,4 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
   };
 }
 
-module.exports = { createWhatsApp, isWhatsAppKey, chatKeyOf, jidOf, PREFIX };
+module.exports = { createWhatsApp, isWhatsAppKey, chatKeyOf, jidOf, PREFIX, shouldAnnounceConnected, READY_STABLE_MS };

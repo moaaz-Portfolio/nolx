@@ -109,10 +109,7 @@ async function main() {
   if (!jobs.claim(job.id, CLAIM_TOKEN, process.pid)) {
     // الحجز بيترفض لحاجتين: حد تاني ماسك الصف، أو الشغل عدّى سقف إعادة
     // التشغيل واتقفل. الاتنين مش حاجة واحدة، واللوج لازم يقول أنهي واحدة.
-    const after = jobs.get(job.id) || {};
-    logLine(String(after.status) === 'failed'
-      ? `مش هشتغل: ${after.last_error || 'الشغل اتقفل'}`
-      : 'حد تاني شغال عليه — بخرج');
+    logLine(jobs.claimRefusal(jobs.get(job.id) || {}));
     db.close();
     process.exit(0);
   }

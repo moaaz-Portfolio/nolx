@@ -5497,6 +5497,16 @@ module.exports = {
       assert.strictEqual(jobs.claim(job.id, 'tok-4', process.pid), false, 'شغل وقف بالسقف مبيتحجزش تاني');
       jobs.recover({ staleMinutes: 0 });
       assert.strictEqual(jobs.get(job.id).status, 'failed', 'الاسترجاع مبيرجّعش شغل وقف بالسقف للطابور');
+      assert.ok(after.ended_at, 'الصف اللي وقف بالسقف لازم يكون ليه وقت نهاية: ' + JSON.stringify(after.ended_at));
+
+      // السطر اللي العامل بيطبعه بيفرّق بين الحالتين — الحالتين ليهم نفس الرفض
+      const capped = jobs.claimRefusal(jobs.get(job.id));
+      assert.ok(capped.includes('مش هشتغل'), 'سطر السقف لازم يقول إنه مش هيشتغل: ' + capped);
+      assert.ok(capped.includes(String(after.last_error).slice(0, 20)), 'سطر السقف لازم فيه السبب: ' + capped);
+      assert.ok(!/أكمل|هكمّل/.test(capped), 'سطر السقف مينفعش يوعد بالاستكمال: ' + capped);
+      const other = jobs.claimRefusal({ status: 'running', last_error: null });
+      assert.ok(other.includes('حد تاني'), 'الصف اللي ماسكه حد تاني ليه سطر تاني: ' + other);
+      assert.notStrictEqual(capped, other, 'الحالتين مينفعش يطلعوا نفس السطر');
     } finally {
       db.close();
     }
@@ -5740,6 +5750,24 @@ module.exports = {
     // والقواعد القديمة لسه شغالة
     assert.deepStrictEqual(g.claimsWithoutProof('مسحت الملف.', '', ''), ['delete'], 'قاعدة الحذف');
     assert.deepStrictEqual(g.claimsWithoutProof('تمام، معاك.', '', ''), [], 'كلام عادي');
+  });
+
+  await test('١٧١. «واتساب اتوصل» مش بتتقال لحظة فتح السوكيت: لازم الاتصال يثبت الأول', async () => {
+    // الجملة اللي وصله: «واتساب اتوصل. ابعت رسالتك عادي.» ومفيش جلسة اتربطت.
+    // السوكيت بيفتح وبعدها السيرفر ممكن يقفله في ثانية (جلسة قديمة، 401، 515)،
+    // فالإعلان لحظة الفتح معناه ادعاء إنه موصول وهو مش موصول.
+    const { shouldAnnounceConnected, READY_STABLE_MS } = require('../src/bot/whatsapp');
+    const t0 = 1_700_000_000_000;
+    assert.strictEqual(shouldAnnounceConnected({ ready: true, openedAt: t0, now: t0 + 500 }), false,
+      'اتعلن في أول ثانية — ده اللي وصله');
+    assert.strictEqual(shouldAnnounceConnected({ ready: true, openedAt: t0, now: t0 + READY_STABLE_MS - 1 }), false,
+      'قبل المدة بلحظة');
+    assert.strictEqual(shouldAnnounceConnected({ ready: true, openedAt: t0, now: t0 + READY_STABLE_MS }), true,
+      'بعد المدة والاتصال لسه مفتوح');
+    assert.strictEqual(shouldAnnounceConnected({ ready: false, openedAt: t0, now: t0 + 60000 }), false,
+      'الاتصال قفل: مفيش إعلان');
+    assert.strictEqual(shouldAnnounceConnected({ ready: true, openedAt: 0, now: t0 }), false, 'مفيش وقت فتح');
+    assert.ok(READY_STABLE_MS >= 3000, 'المدة قصيرة أوي: ' + READY_STABLE_MS);
   });
 
   // ------------------------------------------------------------ التقرير

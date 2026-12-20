@@ -3,6 +3,7 @@
 // والتكلفة بتتحسب من نفس الأرقام، مش من تقديرات مكتوبة بالإيد.
 
 function createCostTracker({ db, config, logger }) {
+  const warned = new Set();
   function priceFor(model, kind) {
     const table = config.pricing.models[model];
     if (!table) return null;
@@ -17,7 +18,9 @@ function createCostTracker({ db, config, logger }) {
     }
     if (!usage) return 0;
     const table = config.pricing.models[model];
-    if (!table) return 0;
+    // موديل مش في الجدول = سعره مش معروف، مش صفر. صفر معناه إن حارس الميزانية
+    // عمره ما هيقف، والبوت هيقول لصاحبه إنه صرف $0 وهو بيصرف.
+    if (!table) return null;
     const phase = config.isPeak() ? table.peak : table.offPeak;
     const cached = Number(
       usage.prompt_cache_hit_tokens ||
@@ -35,6 +38,10 @@ function createCostTracker({ db, config, logger }) {
 
   function record({ taskId = null, model = null, usage = null, kind = 'chat', requests = 1, provider = 'openai-compatible' }) {
     const cost = estimate({ model: model || config.model.name, usage, kind });
+    if (cost === null && logger && !warned.has(model || config.model.name)) {
+      warned.add(model || config.model.name);
+      logger.warn(`سعر الموديل ${model || config.model.name} مش معروف — التكلفة بتتسجل بلا سعر، مش صفر`);
+    }
     db.run(
       `INSERT INTO api_usage (task_id, provider, model, kind, input_tokens, output_tokens, cached_tokens, requests, cost_usd, created_at)
        VALUES (?,?,?,?,?,?,?,?,?,?)`,
@@ -57,7 +64,8 @@ function createCostTracker({ db, config, logger }) {
   function totals(sinceIso) {
     const row = db.get(
       `SELECT COUNT(*) AS requests, COALESCE(SUM(input_tokens),0) AS input, COALESCE(SUM(output_tokens),0) AS output,
-              COALESCE(SUM(cached_tokens),0) AS cached, COALESCE(SUM(cost_usd),0) AS cost
+              COALESCE(SUM(cached_tokens),0) AS cached, COALESCE(SUM(cost_usd),0) AS cost,
+              COALESCE(SUM(CASE WHEN cost_usd IS NULL THEN 1 ELSE 0 END),0) AS unpriced
        FROM api_usage WHERE created_at >= ?`,
       [sinceIso]
     );
@@ -66,7 +74,8 @@ function createCostTracker({ db, config, logger }) {
       input: Number(row.input),
       output: Number(row.output),
       cached: Number(row.cached),
-      cost: Number(row.cost)
+      cost: Number(row.cost),
+      unpriced: Number(row.unpriced)
     };
   }
 
@@ -128,6 +137,9 @@ function createCostTracker({ db, config, logger }) {
       for (const r of rows) lines.push(`- ${r.kind}: ${r.requests} طلب — $${Number(r.cost).toFixed(4)}`);
     }
     const b = budgetStatus();
+    if (b.month.unpriced) {
+      lines.push(`\nℹ️ ${b.month.unpriced} طلب من غير سعر معروف — التكلفة الحقيقية أعلى من الرقم اللي فوق.`);
+    }
     if (b.warning) lines.push(`\n⚠️ وصلت ${Math.round(Math.max(b.dayRatio, b.monthRatio) * 100)}% من الحد.`);
     return lines.join('\n');
   }

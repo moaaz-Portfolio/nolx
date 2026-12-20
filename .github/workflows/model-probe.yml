@@ -32,3 +32,23 @@ jobs:
             echo "=== $m -> HTTP $code"
             head -c 400 /tmp/out.json; echo
           done
+
+  probe-through-bot-client:
+    # الفحص الحقيقي: نفس عميل البوت ونفس البادي، عشان نعرف هل helium بيقبل
+    # reasoning_effort ولا بيرفضه. HTTP 200 لوحده مش إجابة على السؤال ده.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: install deps
+        run: npm install --no-audit --no-fund --omit=optional
+      - name: probe with the bot client
+        env:
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          MODEL_NAME: ${{ vars.BENCH_MODEL_NAME || 'gemini-helium' }}
+          MODEL_BASE_URL: ${{ vars.BENCH_MODEL_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
+          REASONING_EFFORT: low
+        run: node scripts/probe-model.js

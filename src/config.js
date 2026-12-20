@@ -62,8 +62,18 @@ const PRICING = {
     'deepseek-v4-pro': {
       peak: { cacheHit: 0.044, input: 1.32, output: 3.96 },
       offPeak: { cacheHit: 0.022, input: 0.66, output: 1.98 }
+    },
+    // helium: من صفحة أسعار جوجل (input 1.50 / output 7.50 لكل مليون توكن،
+    // والكاشنغ implicit بس). مفيش خصم كاش معلن، فبنحسب الكاش بسعر الإدخال بدل
+    // ما نخترع خصم. مفيش ذروة/غير ذروة زي DeepSeek.
+    'gemini-helium': {
+      peak: { cacheHit: 1.50, input: 1.50, output: 7.50 },
+      offPeak: { cacheHit: 1.50, input: 1.50, output: 7.50 }
     }
   },
+  // موديلات شغالة ومفيش لها سعر بنعرفه. دي مش «مجاني»: التكلفة بتتسجل NULL
+  // والتقرير بيقول كام طلب بلا سعر، بدل ما يقول صفر.
+  unpriced: ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'],
   perRequest: { search: 0.00075, fetch: 0.00075 }
 };
 

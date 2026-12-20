@@ -73,7 +73,7 @@ jobs:
           # الـendpoint)، وhe­lium-lite مش موجود (404). الاحتياطي flash-lite
           # المُقاس، عشان لو helium رفض الطلب البوت يكمّل بدل ما يقف.
           MODEL_NAME: gemini-helium
-          MODEL_FALLBACKS: gemini-3.5-flash-lite
+          MODEL_FALLBACKS: gemini-3.5-flash-lite,gemini-3.8-flash
           REASONING_EFFORT: low
           MODEL_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai
           LOGIN_USERNAME: ${{ secrets.LOGIN_USERNAME }}

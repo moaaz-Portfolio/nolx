@@ -45,11 +45,14 @@ jobs:
           LOGIN_ORIGINS: ${{ secrets.LOGIN_ORIGINS }}
           BROWSER_HEADLESS: '1'
           BROWSER_CHANNEL: ''
-          BROWSER_ARGS: '--no-sandbox,--disable-dev-shm-usage,--disable-gpu'
+          BROWSER_ARGS: '--no-sandbox,--disable-dev-shm-usage,--disable-gpu,--disk-cache-dir=/tmp/nolx-cache'
           DB_PATH: data/nolx.db
           BROWSER_SESSIONS_DIR: profiles
           LOG_LEVEL: info
         run: timeout 21300 node bot.js || true
+      - name: stop browser
+        if: always()
+        run: pkill -f 'chrome|chromium|patchright|headless_shell' || true; sleep 4
       - name: save state
         if: always()
         uses: actions/cache/save@v4
@@ -58,3 +61,23 @@ jobs:
             data
             profiles
           key: nolx-state-${{ github.run_id }}
+      - name: verify state saved
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for i in 1 2 3 4 5 6; do
+            code=$(curl -s -o /tmp/caches.json -w '%{http_code}' \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/caches?key=nolx-state-${{ github.run_id }}")
+            n=$(jq -r '(.actions_caches // []) | length' /tmp/caches.json 2>/dev/null || echo 0)
+            if [ "$code" = "200" ] && [ "$n" != "0" ]; then
+              echo "state cache written for this run ($n entry)"
+              exit 0
+            fi
+            echo "attempt $i: HTTP $code, entries $n"
+            sleep 5
+          done
+          echo "::error::state cache was NOT written this run - the next run will restore an older state"
+          exit 1

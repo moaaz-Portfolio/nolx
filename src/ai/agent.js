@@ -7,11 +7,40 @@ const { classifyError } = require('../utils/retry');
 const { truncate, summarize } = require('../utils/text');
 const control = require('../services/control');
 const { readPlan } = require('../memory/plans');
-const { looksLikeInstructionDump, isCasual, sanitizeHistory, NEUTRAL, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits, claimsWithoutProof, PERSONA_DRIFT } = require('./guards');
+const { looksLikeInstructionDump, isCasual, sanitizeHistory, NEUTRAL, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, PERSONA_DRIFT } = require('./guards');
+// الدليل المنظم: التحقق من الادعاء على استدعاء بعينه (اسم الأداة، نجحت ولا
+// لأ، وحقل مسمّى في نتيجتها) بدل نص حر بيتجمع من كل النتائج.
+const { createLedger, checkClaims, checkMoney, stripCitations, stripAmounts, stripClaims } = require('./evidence');
 const copy = require('../bot/copy');
 
 // رسالة واحدة قصيرة عند الإيقاف. من غير أي كلام زيادة.
 const STOPPED_TEXT = 'وقفت زي ما طلبت.';
+
+// طلب تأكيد من الموديل لما ادعاء في رده مفيش استدعاء بيثبته. الموديل هو اللي
+// بيشوف النص ده، مش صاحبك، فممكن يتكلم عن الاستدعاءات والحقول.
+function claimNudge(unverified) {
+  const kinds = unverified.map((u) => u.kind).join(' / ');
+  const reasons = unverified.map((u) => u.reason);
+  const lines = [`ردك بيقول إن حاجة حصلت (${kinds})، ومفيش استدعاء ناجح في المهمة دي رجّع حقل بيثبتها.`];
+  if (reasons.includes('ambiguous')) {
+    lines.push('فيه أكتر من استدعاء ممكن يكون هو، فحدّد الاستدعاء اللي بيثبت الكلام بالشكل [[#رقم الاستدعاء]].');
+  }
+  if (reasons.includes('cited_not_proof')) {
+    lines.push('الاستدعاء اللي انت ذكرته مش رجّع تأكيد للكلام ده، فمتستشهدش بيه.');
+  }
+  if (reasons.includes('cited_unknown')) {
+    lines.push('رقم الاستدعاء اللي كتبته مش موجود في المهمة دي.');
+  }
+  lines.push('يا إما تعمل الخطوة وتقرا الحقل اللي بيرجّع التأكيد، يا إما تقولّي بصراحة إنك مش متأكد إنها حصلت.');
+  return lines.join(' ');
+}
+
+function moneyNudge(amounts) {
+  const list = amounts.slice(0, 3).join(' / ');
+  return `ردك فيه مبلغ (${list})، ومفيش استدعاء ناجح في المهمة دي رجّع المبلغ ده، وهو ما قالهوش. `
+    + 'المبلغ لازم ييجي من نتيجة أداة فيها الرقم ده بنفسه، أو من كلامه هو. '
+    + 'يا إما تجيبه من مصدر وتشوف الرقم في النتيجة، يا إما تقولّي بصراحة إنك مش قادر توصل للمعلومة ومش هتخمّن.';
+}
 
 function withTimeout(promise, ms, label) {
   let timer;
@@ -236,6 +265,7 @@ function createAgent(deps) {
     };
 
     let lastError = null;
+    let rawResult = null;
     let attempt = 0;
     // الأفعال الحساسة (خطر 2 و3) مش بتتعاد تلقائياً. المهلة أو قطع الشبكة معناها
     // إننا مش عارفين الفعل تم ولا لأ، وإعادة المحاولة ممكن تبعت رسالة مرتين أو
@@ -247,6 +277,7 @@ function createAgent(deps) {
       attempt++;
       try {
         const raw = await withTimeout(Promise.resolve(tool.handler(args, ctx)), config.limits.toolTimeoutMs, tool.name);
+        rawResult = raw;
         result = normalizeResult(raw);
         lastError = null;
         break;
@@ -267,6 +298,10 @@ function createAgent(deps) {
     const ms = Date.now() - started;
 
     if (lastError) {
+      // استدعاء فشل: بيتسجل في السجل بإنه فشل، ومينفعش يبقى دليل على أي ادعاء.
+      if (counters && counters.evidence) {
+        counters.evidence.record({ tool: tool.name, args, ok: false, error: String(lastError.message || lastError) });
+      }
       const cls = classifyError(lastError);
       // مهلة أو قتل في النص = النتيجة مش معروفة، مش فشل. لو سجلناها فشل، المحاولة
       // الجاية هتعدي وتعمل العملية مرتين.
@@ -330,7 +365,16 @@ function createAgent(deps) {
         taskId: task.id, toolName: tool.name, args, risk, ok: true, error: null, errorClass: null, ms
       });
     }
-    tasks.recordToolResult({ toolCallId: callRowId, taskId: task.id, content, truncated: content.length < result.text.length });
+    // حقول الاستدعاء الناجح بتتحفظ مع نتيجته: الادعاء بيتحقق منها بعد كده،
+    // وحتى بعد قطع واستكمال (من غير ما نعيد قراءة نص حر).
+    const evidenceEntry = counters && counters.evidence
+      ? counters.evidence.record({ callId: callRowId, tool: tool.name, args, ok: true, raw: rawResult, text: content })
+      : null;
+    tasks.recordToolResult({
+      toolCallId: callRowId, taskId: task.id, content,
+      truncated: content.length < result.text.length,
+      evidence: evidenceEntry ? evidenceEntry.fields : null
+    });
     tasks.setLastSuccess(task.id, `${tool.name}: ${summarize(result.text, 120)}`);
 
     if (result.photos && result.photos.length && tg) {
@@ -350,11 +394,24 @@ function createAgent(deps) {
   async function run({ task, chatId, userText = null, resume = false, history = [], reporter = null, background = false, casual = false }) {
     const started = Date.now();
     const counters = { calls: new Map(), toolCalls: 0, toolOk: 0 };
+    // سجل الدليل بتاع المهمة دي: استدعاء واحد = صف واحد. لو المهمة مستكملة،
+    // الاستدعاءات الناجحة اللي اتسجلت قبل القطع بتترجع للسجل.
+    const evidence = createLedger();
+    counters.evidence = evidence;
+    if (resume) {
+      try {
+        evidence.seed(db.all(
+          `SELECT c.id, c.tool_name, c.args_json, c.ok, c.error, r.content, r.evidence_json
+             FROM tool_calls c LEFT JOIN tool_results r ON r.tool_call_id = c.id
+            WHERE c.task_id = ? AND c.ok = 1 ORDER BY c.id`, [task.id]));
+      } catch (_) {}
+    }
     // حاجز التسريب: مرة واحدة نعيد التوليد، وبعدها سطر محايد.
     let regened = false;
     let numbersNudged = false;
-    // رد بيدّعي نتيجة وكل الأدوات اللي جرّبها فشلت: مرة نطلب منه يتأكد، وبعدها بنقول الحقيقة.
-    let evidenceNudged = false;
+    // ميزانية كل حاجز لوحده: حاجز الادعاءات وحاجز الفلوس كل واحد له طلب
+    // تأكيد واحد. استنفاد واحد مبياخدش ميزانية التاني.
+    const guard = { claims: { used: 0, max: 1 }, money: { used: 0, max: 1 } };
     // بحث من غير ولا مصدر: مرة ندفعه يبحث، وبعدها بنقول الحقيقة.
     let researchNudged = false;
     // انحراف الشخصية: كلام صحبة/قعدة — البوت مساعد مش رفيق
@@ -541,58 +598,62 @@ function createAgent(deps) {
             return { text: lastText, status: 'done', taskId: task.id };
           }
         }
-        // حاجز الأحداث: الرد بيقول إن حاجة اتحصلت برّه (إرسال، كود، تسجيل،
-        // حذف)، ومفيش أداة في المهمة دي رجّعت أي أثر ليها. الكلام ده مش حدث.
-        // التحقق من الادعاءات هنا لسه بالقايمة، وده مؤقت: فرع fix/verified-claims
-        // فيه دفتر أدلة (ledger) بيحكم على كل ادعاء مقابل استدعاء ناجح بعينه،
-        // والتحقق بيتنقل عليه بدل ما يبقى فيه مدققين بيختلفوا.
-        const allToolText = db.all('SELECT content FROM tool_results WHERE task_id = ?', [task.id]).map((r) => r.content || '').join('\n');
-        const unproven = claimsWithoutProof(draft, allToolText, userText);
-        if (unproven.length) {
-          if (!evidenceNudged) {
-            evidenceNudged = true;
-            logger.warn('agent: ادعاء حدث من غير أثر في أي أداة — طلب تأكيد (' + unproven.join(',') + ')');
-            messages.push({
-              role: 'user',
-              content: 'ردك بيقول إن حاجة حصلت (' + unproven.join(' / ') + ')، ومفيش أي أداة في المهمة دي رجّعت أثر ليها. متقولش إن حاجة اتبعتت أو وصلت أو اتسجلت أو اتمسحت غير لو نتيجة أداة في المهمة دي بتقول كده بالنص. يا إما تعمل الخطوة وتشوف النتيجة، يا إما تقولّي بصراحة إنك مش متأكد إنها حصلت.'
+        // حاجز الادعاءات: الرد بيقول إن حاجة حصلت برّه (إرسال، كود، تسجيل،
+        // حذف) أو اتسجلت جواه (خطة، ملف). التحقق من الاستدعاء اللي بيثبتها:
+        // اسم الأداة، إنها نجحت، وحقل مسمّى في نتيجتها. مش كلمة في نص.
+        const claimCheck = checkClaims({ draft, ledger: evidence });
+        if (claimCheck.unverified.length) {
+          const kinds = claimCheck.unverified.map((u) => u.kind);
+          if (guard.claims.used < guard.claims.max) {
+            guard.claims.used += 1;
+            logger.warn('agent: ادعاء من غير استدعاء بيثبته — طلب تأكيد (' + kinds.join(',') + ')');
+            messages.push({ role: 'user', content: claimNudge(claimCheck.unverified) });
+            tasks.appendStep(task.id, {
+              kind: 'internal',
+              summary: 'حاجز: ادعاء من غير دليل',
+              payload: { draft: draft.slice(0, 200), unverified: claimCheck.unverified }
             });
-            tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: ادعاء حدث من غير دليل', payload: { draft: draft.slice(0, 200), kinds: unproven } });
             continue;
           }
-          lastText = NO_EVIDENCE_LINE;
-          tasks.setStatus(task.id, 'done', { last_success: 'مفيش دليل على الحدث' });
+          // ميزانيته خلصت: بنشيل جملة الادعاء وبنسيب باقي الرد، وبنقول الحقيقة
+          // بدل ما نرمي رد فيه حاجات صحيحة.
+          logger.warn('agent: ادعاء فضل من غير دليل — جملته اتشالت (' + kinds.join(',') + ')');
+          const rest = stripClaims(stripCitations(draft), kinds);
+          lastText = rest ? `${rest}\n${copy.agent.cannotConfirm}` : copy.agent.noEvidenceClaim;
+          tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: ادعاء اتشال من الرد', payload: { kinds, draft: draft.slice(0, 200) } });
+          tasks.setStatus(task.id, 'done', { last_success: summarize(lastText, 200) });
           return { text: lastText, status: 'done', taskId: task.id };
         }
-        // حاجز الفلوس: الرد بيقول مبلغ، ومفيش أي أداة في المهمة رجّعت مبلغ،
-        // وصاحبك ما قالش المبلغ بنفسه. يعني الرقم ده مش جاي من مصدر.
-        const draftMoney = moneyAmounts(draft);
-        if (draftMoney.length && counters.toolCalls > 0) {
-          const toolText = db.all('SELECT content FROM tool_results WHERE task_id = ?', [task.id])
-            .map((r) => r.content || '').join('\n');
-          // كل رقم في الرد لازم يكون جه من أداة أو من كلامه هو. المقارنة رقم
-          // برقم، مش «فيه مبلغ في الأداة ولا لأ»: الرقم اللي أداة رجّعته رقم
-          // حقيقي حتى لو الأداة مكتوبتش جنبه كلمة عملة، ورقم مفيش في الاتنين
-          // هو الرقم المخترع — وده اللي الحارس بيتكلم عنه.
-          const toolDigits = toLatinDigits(toolText);
-          const userDigits = toLatinDigits(userText || '');
-          const unsourced = draftMoney.filter((a) => !userDigits.includes(a) && !toolDigits.includes(a));
-          if (unsourced.length) {
-            if (!evidenceNudged) {
-              evidenceNudged = true;
-              logger.warn('agent: الرد فيه مبلغ ومفيش مصدر فيه مبلغ — طلب تأكيد');
-              messages.push({
-                role: 'user',
-                content: 'ردك فيه مبلغ (' + unsourced.slice(0, 3).join(' / ') + ')، ومفيش أي أداة في المهمة دي رجّعت مبلغ ولا هو قاله. مفيش دليل على الرقم ده. يا إما تجيبه من مصدر بـread_url أو browser_open، يا إما تقولّي بصراحة إنك مش قادر توصل للمعلومة ومش هتخمّن.'
-              });
-              tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: مبلغ في الرد من غير مصدر', payload: { draft: draft.slice(0, 200) } });
-              continue;
-            }
-            lastText = NO_EVIDENCE_LINE;
-            tasks.setStatus(task.id, 'done', { last_success: 'مفيش دليل على المبلغ' });
-            return { text: lastText, status: 'done', taskId: task.id };
-          }
+        // كل ادعاء اتحقق منه بيتسجل منسوب لاستدعاء بعينه: الأداة، رقم
+        // الاستدعاء، والحقل اللي أثبته. ده سجل التدقيق بتاع الرد.
+        for (const v of claimCheck.verified) {
+          tasks.appendStep(task.id, { kind: 'internal', summary: `دليل: ${v.kind} ← ${v.tool} #${v.call} (${v.field})`, payload: v });
         }
-        lastText = String(msg.content || '').trim();
+        // حاجز الفلوس: كل مبلغ في الرد لازم يكون من كلام صاحبك، أو من نتيجة
+        // استدعاء ناجح واحد فيه المبلغ ده. مبلغ في نتيجة استدعاء تاني — أو في
+        // استدعاء فشل — مش دليل على المبلغ ده. وبيلف حتى لو مفيش ولا استدعاء.
+        const moneyCheck = checkMoney({ draft, userText, ledger: evidence });
+        if (moneyCheck.unsourced.length) {
+          if (guard.money.used < guard.money.max) {
+            guard.money.used += 1;
+            logger.warn('agent: الرد فيه مبلغ من غير استدعاء رجّعه — طلب تأكيد');
+            messages.push({ role: 'user', content: moneyNudge(moneyCheck.unsourced) });
+            tasks.appendStep(task.id, {
+              kind: 'internal',
+              summary: 'حاجز: مبلغ في الرد من غير دليل',
+              payload: { draft: draft.slice(0, 200), unsourced: moneyCheck.unsourced.slice(0, 5) }
+            });
+            continue;
+          }
+          // ميزانيته خلصت: المبلغ بيتشال من الرد، وباقي الرد بيكمّل.
+          const rest = stripAmounts(stripCitations(draft), moneyCheck.unsourced);
+          lastText = rest ? `${rest}\n${copy.agent.cannotConfirmMoney}` : NO_EVIDENCE_LINE;
+          tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: مبلغ اتشال من الرد', payload: { unsourced: moneyCheck.unsourced.slice(0, 5) } });
+          tasks.setStatus(task.id, 'done', { last_success: summarize(lastText, 200) });
+          return { text: lastText, status: 'done', taskId: task.id };
+        }
+        // علامة الاستدعاء اللي الرد بيشاور عليها داخلية: بتتشال قبل ما توصله.
+        lastText = stripCitations(draft).trim();
         tasks.setStatus(task.id, 'done', { last_success: summarize(lastText, 200) });
         return { text: lastText, status: 'done', taskId: task.id };
       }

@@ -223,6 +223,50 @@ function makeReplyHarness({ reactionsSupported = true, failReaction = false, pro
   return { handler, store, texts, reactions, audits, channels, costRows, logs, resumeCalls, resumeLines };
 }
 
+
+// حلقة الوكيل بسكربت موديل، من غير شبكة ولا متصفح: كل رد في السكربت بيتبعت
+// بالترتيب، والأدوات اللي بيعرّفها الاختبار هي اللي بتشتغل. بتستعمل للتحقق من
+// الحواجز على مستوى الحلقة الحقيقية (مش دالة معزولة).
+function agentHarness({ script, tools = [], resume = false }) {
+  const { createAgent } = require('../src/ai/agent');
+  const dir = tmpdir('guards-');
+  const store = openStore(path.join(dir, 'agent.db'));
+  const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+  const config = {
+    limits: { maxRetriesPerMethod: 1, toolTimeoutMs: 2000, maxSameCallRepeats: 3, maxSteps: 8, maxToolCalls: 20, maxMinutes: 5 },
+    storage: { output: path.join(dir, 'out'), sandbox: path.join(dir, 'sandbox') },
+    permissions: { defaultGrant: 3 },
+    budget: { dailyUsd: 5, monthlyUsd: 20 },
+    model: { name: 'fake' }
+  };
+  const map = new Map(tools.map((t) => [t.name, t]));
+  const state = { served: 0 };
+  const provider = {
+    chat: async ({ messages }) => {
+      const item = script[Math.min(state.served, script.length - 1)];
+      state.served += 1;
+      return { message: typeof item === 'function' ? item({ messages, n: state.served }) : item };
+    }
+  };
+  const agent = createAgent({
+    config, logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+    provider, registry: { get: (n) => map.get(n), schemas: () => [], tools: map },
+    approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+    tg: null, cost: { record() {}, budgetStatus: () => ({ exceeded: false }) }, ask: async () => ({ ok: false })
+  });
+  const task = store.tasks.create({ chatId: '111', objective: 'اختبار حاجز الدليل', grantLevel: 3 });
+  return {
+    store, agent, task, state,
+    run: (userText = 'طلب') => agent.run({ task, chatId: '111', userText, resume }),
+    internal: () => store.db.all("SELECT summary FROM task_steps WHERE task_id = ? AND kind = 'internal'", [task.id]).map((r) => String(r.summary)),
+    close: () => store.db.close()
+  };
+}
+
+const sayMsg = (content) => ({ role: 'assistant', content });
+const callMsg = (id, name, args) => fakes.toolCall(id, name, args);
+const testTool = (name, handler, risk = 0) => ({ name, risk, parameters: { type: 'object', properties: {} }, handler });
+
 async function main() {
   console.log('=== اختبارات مشروع deepseek-agent ===\n');
   if (process.env.TESTS_ONLY) console.log(`⚠️ TESTS_ONLY=${process.env.TESTS_ONLY} — السويت ده جزء مش الكل\n`);
@@ -7007,6 +7051,151 @@ module.exports = {
     const clean = copy.services.imageScanDaily({ scanned: 5, failed: 0, days: 1 });
     assert.ok(clean.includes('مفيش فحص فشل'), 'السطر النضيف مش بيقول إن مفيش فشل');
     store.db.close();
+  });
+
+
+  // ------------------------------------------------ ١٢٥) حواجز الدليل المنظمة
+  await test('١٢٥. مبلغ في الرد من غير أي استدعاء أداة بيتقفل', async () => {
+    // الحاجز القديم كان جوه شرط toolCalls > 0، فمبلغ مخترع من غير ولا أداة
+    // كان بيعدي زي ما هو.
+    const copy = require('../src/bot/copy');
+    const h = agentHarness({ script: [sayMsg('الرسوم الشهرية 350 جنيه على الخطة دي.')] });
+    try {
+      const res = await h.run('عايز أعرف نظام الاشتراك بتاعهم');
+      assert.ok(!/350/.test(String(res.text)), 'المبلغ من غير أي مصدر وصل لصاحبه: ' + res.text);
+      assert.strictEqual(h.state.served, 2, 'لازم يطلب تأكيد مرة واحدة قبل ما يقرر');
+      assert.ok(String(res.text).includes(copy.agent.noEvidence), 'لازم يقول الحقيقة بدل الرقم: ' + res.text);
+    } finally { h.close(); }
+  });
+
+  await test('١٢٦. كلمة sent في جسم خطأ غير مرتبط مش دليل إن الرسالة اتبعتت', async () => {
+    const readTool = testTool('read_url', async () => 'HTTP 500 من السيرفر: request already sent to queue, then the job failed');
+    const h = agentHarness({
+      tools: [readTool],
+      script: [callMsg('t1', 'read_url', { url: 'http://x' }), sayMsg('تم إرسال الرسالة، والرد جاي.')]
+    });
+    try {
+      const res = await h.run('ابعت الرسالة');
+      assert.ok(!/تم إرسال/.test(String(res.text)), 'ادعاء الإرسال عدّى من جسم خطأ مالهوش علاقة: ' + res.text);
+      assert.ok(h.state.served >= 3, 'لازم يطلب تأكيد الأول: ' + h.state.served);
+    } finally { h.close(); }
+  });
+
+  await test('١٢٧. مبلغ في نتيجة أداة تانية — أو في أداة فشلت — مش دليل على المبلغ ده', async () => {
+    const other = testTool('read_url', async () => 'الصفحة بتقول: الشحن 99 دولار');
+    const h = agentHarness({
+      tools: [other],
+      script: [callMsg('t1', 'read_url', { url: 'http://x' }), sayMsg('الاشتراك بـ350 جنيه في الشهر.')]
+    });
+    try {
+      const res = await h.run('بكام الاشتراك؟');
+      assert.ok(!/350/.test(String(res.text)), 'المبلغ اتأخذ من نتيجة أداة مالهاش علاقة: ' + res.text);
+    } finally { h.close(); }
+
+    const failing = testTool('read_url', async () => { throw new Error('الشبكة وقعت بعد ما السيرفر قال 350 جنيه'); });
+    const h2 = agentHarness({
+      tools: [failing],
+      script: [callMsg('t1', 'read_url', { url: 'http://x' }), sayMsg('الاشتراك بـ350 جنيه في الشهر.')]
+    });
+    try {
+      const res = await h2.run('بكام الاشتراك؟');
+      assert.ok(!/350/.test(String(res.text)), 'مبلغ جاي من استدعاء فاشل عدّى كأنه مصدر: ' + res.text);
+    } finally { h2.close(); }
+  });
+
+  await test('١٢٨. «الخطة اتسجلت» اللي أداة أثبتتها بتوصل، وادعاء حساب من غير دليل بيتقفل', async () => {
+    // bd5587b: الرد الصح ده كان بيتحول لـ«مش قادر أوصل للمعلومة».
+    const planTool = testTool('plan', async () => 'حفظت الخطة.\n1. [لسه] اجمع المستندات', 1);
+    const h = agentHarness({
+      tools: [planTool],
+      script: [callMsg('t1', 'plan', { action: 'set', steps: ['اجمع المستندات'] }), sayMsg('الخطة اتسجلت، وبدأت في الخطوة الأولى.')]
+    });
+    try {
+      const res = await h.run('خطط لي مهمة');
+      assert.ok(String(res.text).includes('الخطة اتسجلت'), 'رد صح اتحول لغير رد: ' + res.text);
+      assert.strictEqual(h.state.served, 2, 'مفيش داعي لطلب تأكيد، الأداة أثبتت الحفظ');
+      const audit = h.internal().join(' | ');
+      assert.ok(/دليل: saved/.test(audit), 'الادعاء لازم يتسجل منسوب لاستدعاء: ' + audit.slice(0, 200));
+    } finally { h.close(); }
+
+    const h2 = agentHarness({ script: [sayMsg('تم إنشاء الحساب على الموقع.')] });
+    try {
+      const res = await h2.run('سجلني في الموقع');
+      assert.ok(!/تم إنشاء الحساب/.test(String(res.text)), 'ادعاء حساب من غير دليل وصل: ' + res.text);
+    } finally { h2.close(); }
+  });
+
+  await test('١٢٩. لكل حاجز ميزانيته: استنفاد حاجز الادعاءات مش بيسكّت حاجز الفلوس', async () => {
+    // بميزانية واحدة مشتركة، الرد التاني كان بياخد NO_EVIDENCE_LINE على طول
+    // من غير ما حاجز الفلوس ياخد فرصته.
+    const h = agentHarness({
+      script: [
+        sayMsg('تم إرسال الرسالة، والسعر 350 جنيه.'),
+        sayMsg('السعر 350 جنيه.'),
+        sayMsg('مش قادر أتأكد من السعر، ممكن تبعتلي اللينك؟')
+      ]
+    });
+    try {
+      const res = await h.run('شوفلي الاشتراك');
+      assert.strictEqual(h.state.served, 3, 'الحاجز التاني لازم ياخد فرصته هو كمان: ' + h.state.served);
+      assert.ok(String(res.text).includes('مش قادر أتأكد'), 'الرد الأخير لازم يوصل: ' + res.text);
+      assert.ok(!/350/.test(String(res.text)), 'المبلغ فضل في الرد: ' + res.text);
+    } finally { h.close(); }
+  });
+
+  await test('١٣٠. الادعاء بيتحقق من الاستدعاء اللي الرد بيشاور عليه', async () => {
+    const send = testTool('send_message', async (args) => {
+      if (args.to === 'bad') throw new Error('الاتصال قطع في النص');
+      return { text: 'اتبعتت', message_id: 'wamid-123' };
+    }, 2);
+
+    // الاستشهاد باستدعاء فشل: مش دليل
+    const bad = agentHarness({
+      tools: [send],
+      script: [
+        callMsg('t1', 'send_message', { to: 'bad' }),
+        callMsg('t2', 'send_message', { to: 'ok' }),
+        sayMsg('تم إرسال الرسالة [[#1]].')
+      ]
+    });
+    try {
+      const res = await bad.run('ابعت الرسالة');
+      assert.ok(!/تم إرسال/.test(String(res.text)), 'الاستشهاد باستدعاء فاشل عدّى كدليل: ' + res.text);
+    } finally { bad.close(); }
+
+    // الاستشهاد بالاستدعاء الناجح: بيثبت الادعاء، والعلامة بتتشال قبل الإرسال
+    const good = agentHarness({
+      tools: [send],
+      script: [
+        callMsg('t1', 'send_message', { to: 'bad' }),
+        callMsg('t2', 'send_message', { to: 'ok' }),
+        sayMsg('تم إرسال الرسالة [[#2]].')
+      ]
+    });
+    try {
+      const res = await good.run('ابعت الرسالة');
+      assert.ok(String(res.text).includes('تم إرسال الرسالة'), 'الاستشهاد بالاستدعاء الناجح اترفض: ' + res.text);
+      assert.ok(!String(res.text).includes('[['), 'علامة الاستدعاء الداخلية وصلت لصاحبه: ' + res.text);
+      assert.strictEqual(good.state.served, 3, 'الرد الصح مش المفروض يتطلب تأكيد');
+    } finally { good.close(); }
+  });
+
+  await test('١٣١. الحاجز بيقول «مش قادر أتأكد» من غير ما يرمي باقي الرد', async () => {
+    const readTool = testTool('read_url', async () => 'الصفحة فتحت بس فيها رسالة خطأ');
+    const h = agentHarness({
+      tools: [readTool],
+      script: [
+        callMsg('t1', 'read_url', { url: 'http://x' }),
+        sayMsg('الصفحة فتحت وفيها رسالة خطأ.\nالسعر 350 جنيه.'),
+        sayMsg('الصفحة فتحت وفيها رسالة خطأ.\nالسعر 350 جنيه.')
+      ]
+    });
+    try {
+      const res = await h.run('بكام الاشتراك؟');
+      assert.ok(String(res.text).includes('الصفحة فتحت وفيها رسالة خطأ'), 'الكلام الصحيح اتشال مع المبلغ: ' + res.text);
+      assert.ok(!/350/.test(String(res.text)), 'المبلغ من غير دليل فضل في الرد: ' + res.text);
+      assert.ok(String(res.text).includes('مش قادر أتأكد'), 'لازم يقول إنه مش قادر يتأكد: ' + res.text);
+    } finally { h.close(); }
   });
 
   // ------------------------------------------------------------ التقرير

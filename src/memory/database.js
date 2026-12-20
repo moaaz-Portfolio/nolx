@@ -160,6 +160,7 @@ CREATE TABLE IF NOT EXISTS tool_results (
   task_id INTEGER,
   content TEXT,
   truncated INTEGER DEFAULT 0,
+  evidence_json TEXT,
   created_at TEXT NOT NULL
 );
 
@@ -418,6 +419,8 @@ function migrate(db) {
   // كام مرة اتفتح للشغل ده عملية، وأول مرة بدأ امتى: السقف بيربط الصرف
   addColumn('jobs', 'spawns INTEGER NOT NULL DEFAULT 0');
   addColumn('jobs', 'first_started_at TEXT');
+  // حقول نتيجة الأداة بشكل منظم: التحقق من الادعاء بيتحقق منها مش من نص حر
+  addColumn('tool_results', 'evidence_json TEXT');
 }
 
 // فحص سريع للقاعدة قبل ما نشتغل عليها. quick_check بيرجع 'ok' لو كل حاجة

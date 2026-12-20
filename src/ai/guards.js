@@ -111,70 +111,9 @@ function looksLikeResearch(text) {
 
 const NO_SOURCE_LINE = copy.agent.noSource;
 
-// أرقام عربية -> لاتينية عشان نلاقي المبالغ بأي كتابة
-function toLatinDigits(text) {
-  return String(text == null ? '' : text).replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
-}
-
-// كل المبالغ اللي في نص: ١٢٥٠ جنيه، 150 EGP، 3.5 دولار
-// مبلغ بكلمة عملة، أو بمعامل (مليون/ألف)، أو رقم كبير لوحده.
-// الرقم الكبير لوحده اتضاف لأن اللي بيهمّه في الرد أرقام يتصرف عليها: سعر،
-// عدد، رقم طلب. «1300» و«ال 250» و«4 مليون» كانوا بيفوتوا الحارس لأن مفيش
-// كلمة عملة، والنتيجة رقم مخترع بيوصل له. التمني: عدد كبير جاي من نتيجة أداة
-// (زي «٣٠٠ نتيجة») بيتحسب مبلغ وبيتطلب مصدره مرة واحدة — الحارس بيزوّد سؤال
-// واحد بعد كده بيقول الحقيقة، مش بيسكت ومش بيخترع.
-const MONEY_RE = /(\d[\d.,]*)\s*(?:جنيه|ج\.م|جنية|ريال|درهم|دينار|دولار|يورو|EGP|USD|SAR|AED|EUR|مليون|مليار|ألف|الف|آلاف)/gi;
-// رقم من ٣ خانات أو أكتر، من غير كلمة عملة (بعد ما شيلنا اللي اتقروا فوق).
-const BIG_NUMBER_RE = /(?:^|[^\d.,])(\d[\d.,]{2,})(?![\d])/g;
-
-function moneyAmounts(text) {
-  // الروابط وعناوين الـIP بتتشال قبل العد: البورت و«127.0.0.1» أرقام، بس
-  // مش مبالغ ولا أرقام يتصرف عليها — كانت هتخلي كل رد فيه لينك يتطلب مصدر.
-  const t = toLatinDigits(text)
-    .replace(/https?:\/\/\S+/gi, ' ')
-    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, ' ');
-  const out = [];
-  let m;
-  MONEY_RE.lastIndex = 0;
-  while ((m = MONEY_RE.exec(t))) out.push(String(m[1]).replace(/[.,]+$/, ''));
-  BIG_NUMBER_RE.lastIndex = 0;
-  while ((m = BIG_NUMBER_RE.exec(t))) {
-    const n = String(m[1]).replace(/[.,]+$/, '');
-    if (!out.includes(n)) out.push(n);
-  }
-  return out;
-}
-
-// ادعاءات عن أحداث برّه البوت: "تم الإرسال"، "وصل الكود"، "تم التسجيل"، "مسحت".
-// كل واحدة ليها كلمات تدل عليها في نتيجة أداة حقيقية. الادعاء من غير أداة
-// رجّعت نفس المعنى = كلام من دماغ الموديل، مش حدث.
-const CLAIM_RULES = [
-  { kind: 'code', claim: /(تم\s*إرسال|اترسل|اتبعت|بعتنا|وصل)\s*(لك\s*)?(رمز|كود)|(رمز|كود)\s*(التحقق\s*)?(وصل|اترسل)/i, proof: /(code\s*(we\s*)?(sent|was sent|has been sent)|sent\s*(a\s*)?(code|verification)|verification\s*code|enter the code|رمز\s*التحقق|تم\s*إرسال\s*(رمز|كود)|اترسل\s*(رمز|كود)|otp)/i },
-  { kind: 'sent', claim: /(تم\s*(الإرسال|الارسال|إرسال|ارسال)|اتبعت(ت)?\s*(الرسالة|الرساله|الإيميل|الايميل)?|بعتت\s*(الرسالة|الرساله|الإيميل|الايميل)|الرسالة\s*اتبعتت)/i, proof: /(sent|message_id|تم الإرسال|delivered|ok:\s*true)/i },
-  // "اتسجلت" لوحدها مش ادعاء حساب: البوت بيقول "الخطة اتسجلت" و"الحلقة اتسجلت"
-  // وده كلام عن شغله هو، مش عن تسجيل في موقع. لازم يبقى فيه حساب في الكلام.
-  { kind: 'signup', claim: /(تم\s*(إنشاء|انشاء|عمل|تسجيل)\s*(الحساب|حساب)|(الحساب|حساب)\s*(اتعمل|اتسجل|اتنشأ)|سجلت\s*(حساب|في\s*الموقع)|(sign\s*up|signed\s*up|create[d]?\s+account))/i, proof: /(sign|register|welcome|dashboard|حساب)/i },
-  { kind: 'delete', claim: /(تم\s*(الحذف|حذف)|مسحت|اتحذف|حذفت)/i, proof: /(delet|remove|حذف|اتحذف|مسحت)/i },
-  // الشراء والدفع: أخطر ادعاء في الليستة. «تم الحجز» أو «دفعت» من غير أثر
-  // من أداة معناها إنه بيقول لصاحبه إن حاجة اتحجزت أو فلوسه اتصرفت، وهي
-  // محصلتش. الجرد لقى الحالة دي مش مغطاة خالص.
-  { kind: 'purchase', claim: /(تم\s*(الحجز|الشراء|الدفع|الخصم)|اشتريت(ه|ها)?(\s*لك)?|دفعت|اتدفع|حجزت|اتحجز|اتشرى)/i, proof: /(order|booking|receipt|paid|payment|confirmed|تم الحجز|تم الشراء|تم الدفع|رقم الطلب|تأكيد الحجز|فاتورة)/i }
-];
-
-function claimsWithoutProof(draftText, toolText, userText = '') {
-  const draft = String(draftText || '');
-  const tools = String(toolText || '');
-  const user = toLatinDigits(String(userText || ''));
-  return CLAIM_RULES
-    .filter((r) => {
-      const m = r.claim.exec(draft);
-      if (!m) return false;
-      // هو اللي قالها: «دفعت الفاتورة» في كلامه مش ادعاء من البوت.
-      if (user && user.includes(String(m[0]).trim())) return false;
-      return !r.proof.test(tools);
-    })
-    .map((r) => r.kind);
-}
+// المبالغ وقراءتها بقت في evidence.js مع باقي التحقق المنظم، وبنعيد تصديرها
+// من هنا عشان أي حد كان بياخدها من الحاجز يفضل شغال.
+const { moneyAmounts, toLatinDigits } = require('./evidence');
 
 // كل المحاولات فشلت والرد كان بيدّعي نتيجة برقم: ده اللي بيوصل لصاحبك بدالها.
 const NO_EVIDENCE_LINE = copy.agent.noEvidence;
@@ -211,5 +150,5 @@ const NEUTRAL = copy.agent.neutral;
 
 module.exports = {
   MARKERS, TASK_WORDS, NEUTRAL,
-  looksLikeInstructionDump, isCasual, sanitizeHistory, hasMarker, looksNumbered, sharedShingles, looksLikeStatusQuestion, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits, claimsWithoutProof, CLAIM_RULES, isMistake, PERSONA_DRIFT
+  looksLikeInstructionDump, isCasual, sanitizeHistory, hasMarker, looksNumbered, sharedShingles, looksLikeStatusQuestion, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits, isMistake, PERSONA_DRIFT
 };

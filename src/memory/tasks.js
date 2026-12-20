@@ -85,9 +85,15 @@ function createTasks(db) {
         [ok ? 1 : 0, error, errorClass, ms, Number(id)]);
     },
 
-    recordToolResult({ toolCallId, taskId, content, truncated = false }) {
-      db.run('INSERT INTO tool_results (tool_call_id, task_id, content, truncated, created_at) VALUES (?,?,?,?,?)',
-        [toolCallId, taskId, String(content == null ? '' : content), truncated ? 1 : 0, now()]);
+    // evidence: حقول نتيجة الأداة بشكل منظم. بتتحفظ مع النتيجة عشان الادعاء
+    // يتحقق من استدعاء بعينه وحقله المسمّى، حتى بعد قطع واستكمال.
+    recordToolResult({ toolCallId, taskId, content, truncated = false, evidence = null }) {
+      let evidenceJson = null;
+      if (evidence && typeof evidence === 'object') {
+        try { evidenceJson = JSON.stringify(evidence).slice(0, 4000); } catch (_) { evidenceJson = null; }
+      }
+      db.run('INSERT INTO tool_results (tool_call_id, task_id, content, truncated, evidence_json, created_at) VALUES (?,?,?,?,?,?)',
+        [toolCallId, taskId, String(content == null ? '' : content), truncated ? 1 : 0, evidenceJson, now()]);
     },
 
     recordError({ taskId, toolName, method, error, errorClass, attempts = 1, screenshot = null, options = null }) {

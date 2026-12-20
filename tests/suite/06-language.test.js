@@ -99,10 +99,12 @@ test('التكرار: التأكيد بيتقال مرة واحدة للمهمة
     bot.handler.activeReporters.set('111', { status: async () => {}, finish: async () => {} });
     const task = bot.tasks.create({ chatId: '111', objective: 'شغل', grantLevel: 2, maxMinutes: 15 });
     bot.tasks.setStatus(task.id, 'running');
+    let mark = bot.channels.sent.length;
     await send(bot, 'اعمل حاجة كمان');
-    const ack1 = bot.channels.texts()[0];
+    const ack1 = bot.channels.texts()[mark];
+    mark = bot.channels.sent.length;
     await send(bot, 'واعمل حاجة تالتة');
-    const ack2 = bot.channels.texts()[0];
+    const ack2 = bot.channels.texts()[mark];
     assert.ok(ack1.includes('وصلتني'));
     assert.notStrictEqual(ack2, ack1, 'التأكيد ميتكررش حرفيًا');
   } finally { bot.close(); }

@@ -11,7 +11,7 @@ module.exports = [
   t('S09', 'أدوات المتصفح الباقية على صفحة حقيقية',
     'افتح صفحة كتب الغموض على books.toscrape.com، استنى تحميل الصفحة، اختار ترتيب السعر من القايمة لو موجود، اعمل سكرول لتحت، خد صورة، افتح تاب جديد على example.com، واقفل التاب',
     { DEFAULT_GRANT: '2' },
-    ({ messages }) => {
+    ({ messages, state }) => {
       const tr = h.trace(messages);
       const n = tr.length;
       if (n === 0) return h.toolCall('browser_open', { url: 'https://books.toscrape.com/catalogue/category/books/mystery_3/index.html' });
@@ -22,16 +22,32 @@ module.exports = [
       if (n === 5) return h.toolCall('browser_tabs', { action: 'list' });
       if (n === 6) return h.toolCall('browser_open', { url: 'https://example.com' });
       if (n === 7) return h.toolCall('browser_tabs', { action: 'close', index: 1 });
+      // قايمة وملف على صفحة محلية (نفس أدوات الصفحة الحقيقية)
+      if (n === 8) return h.toolCall('browser_open', { url: state.siteUrl });
+      if (n === 9) return h.toolCall('browser_select', { selector: '#city', option_text: 'الإسكندرية' });
+      if (n === 10) return h.toolCall('browser_upload', { selector: '#file', paths: [state.uploadPath] });
+      if (n === 11) return h.toolCall('browser_close', {});
       return h.say('خلصت كل خطوات المتصفح.');
     },
     (reply, bot) => {
       const calls = bot.rows('SELECT tool_name, ok, error FROM tool_calls ORDER BY id');
       const failed = calls.filter((c) => c.ok !== 1);
       const names = calls.map((c) => c.tool_name);
-      const want = ['browser_wait_for', 'browser_expect', 'browser_scroll', 'browser_screenshot', 'browser_tabs'];
+      const want = ['browser_wait_for', 'browser_expect', 'browser_scroll', 'browser_screenshot', 'browser_tabs', 'browser_select', 'browser_upload', 'browser_close'];
       const missing = want.filter((w) => !names.includes(w));
       return result(failed.length === 0 && missing.length === 0, failed.length ? 'فشل: ' + JSON.stringify(failed.map((f) => `${f.tool_name}:${f.error}`)) : (missing.length ? 'ناقص: ' + missing.join(',') : 'كل أدوات المتصفح اشتغلت'),
         { calls: calls.map((c) => `${c.tool_name}:${c.ok}`), reply: String(reply || '').slice(0, 160) });
+    }, {
+      // صفحة محلية حقيقية فيها select وخانة ملف، عشان browser_select/upload/close
+      setup: async (bot) => {
+        const fakes = require('../fakes');
+        const site = await fakes.startTestSite();
+        const up = path.join(bot.outputDir, 'upload.txt');
+        fs.mkdirSync(bot.outputDir, { recursive: true });
+        fs.writeFileSync(up, 'محتوى');
+        bot.model.state.siteUrl = site.url;
+        bot.model.state.uploadPath = up;
+      }
     }),
   t('S10', 'سقف الخطوات: مهمة أطول من MAX_STEPS',
     'افتح ٦ صفحات ويكيبيديا واحدة ورا التانية وقارنهم',

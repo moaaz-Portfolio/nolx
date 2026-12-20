@@ -84,3 +84,13 @@ My current code that still decides meaning by matching words:
 - src/ai/guards.js CLAIM_RULES — decides whether a sentence is an unproven claim.
 - src/tools/search.js relevant()/matchCount() — decides whether a result is relevant.
 Both are fallbacks; plan: (a) after a draft, one model call that receives the tool results and judges whether each concrete claim is supported, regex only when that call fails; (b) relevance judged by the model from titles/snippets, tokens only as fallback. Tests ١٢١/١٢٢ assert the old word-list behaviour and must be rewritten to assert the model-based path. Harm rules (approval gate, risk, protected paths, secrets) stay untouched.
+
+## Tool coverage (35 tools in the registry, all exercised by the hard suite)
+ask_user T09 · browser_open T02/T10/R01.. · browser_click T02/T13 · browser_type T02 · browser_fill_form S07 · browser_screenshot S09/R15 · browser_read T02 · browser_snapshot S07 · browser_wait_for S09 · browser_expect S09 · browser_extract T17 · browser_select S09 · browser_upload S09 · browser_scroll S09 · browser_tabs S09 · browser_close S09 · read_url T01/T03/T04/R14 · write_file T12/S02 · read_file S02 · view_image S03 · list_files S02 · start_job T13 · job_status S08 · site_login T16 · note_loop S01 · close_loop S01 · remember T06 · recall T06 · plan S01 · run_python S04 · note_resume S01 · schedule_task T14 · web_search T11 · run_command S06 · sysinfo S05.
+(The brief said 36; the registry loads 35. Counted from registry.load(), not from docs.)
+
+## Standing rule follow-up (2026-12-20, second message)
+- src/ai/verify.js was removed: the evidence agent's branch fix/verified-claims already owns claim verification with a ledger, and two verifiers that disagree is worse than one.
+- Model relevance in search.js stays (unique to this branch; fixes short Arabic queries returning "مفيش مصادر").
+- Test ١٢٤ is SKIPPED with a reason pointing at the ledger, not deleted.
+- PERSONA_DRIFT / RESEARCH_ASK: pre-existing word lists that decide meaning; named and waiting for the intent layer, not touched here.

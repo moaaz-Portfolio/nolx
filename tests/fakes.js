@@ -201,17 +201,6 @@ async function startFakeModel(script = []) {
         usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
       }));
     }
-    if (sys && String(sys.content || '').startsWith('VERIFY_CLAIMS_V1')) {
-      state.verifyRequests = state.verifyRequests || [];
-      state.verifyRequests.push({ messages: json.messages, body: json });
-      const verdict = state.verifyReply || { unsupported: false, claims: [] };
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({
-        id: 'chatcmpl-verify', object: 'chat.completion', model: json.model || 'fake-model',
-        choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify(verdict) }, finish_reason: 'stop' }],
-        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
-      }));
-    }
 
     state.requests.push({ messages: json.messages, tools: json.tools, body: json });
 

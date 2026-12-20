@@ -3765,46 +3765,12 @@ module.exports = {
     }
   });
 
-  await test('١٢٤. الحكم على الادعاءات من الموديل، مش من قايمة كلمات', async () => {
-    // المدقق (verify.js) هو اللي يقول إن الرد بيدّعي حاجة مش في نتيجة الأدوات.
-    // القايمة القديمة (CLAIM_RULES) بقت احتياطي لما نداء المدقق يفشل.
-    const runWith = async (verifyReply, draft) => {
-      const tg = await fakes.startFakeTelegram();
-      const model = await fakes.startFakeModel([({ messages }) => {
-        const used = messages.some((m) => m.role === 'tool');
-        if (!used) return fakes.toolCall('r1', 'read_url', { url: 'https://example.com' });
-        return { role: 'assistant', content: draft };
-      }]);
-      model.state.verifyReply = verifyReply;
-      const dir = tmpdir('verify-');
-      const bot = spawnBot(baseEnv({
-        TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: path.join(dir, 'a.db'),
-        NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
-      }), tg);
-      await bot.ready;
-      try {
-        tg.pushMessage('افتح example.com وقولي إيه اللي حصل');
-        await tg.waitForSend((m) => String(m.text || '').length > 5, 30000);
-        await sleep(600);
-        return { sent: tg.state.sent.map((m) => String(m.text || '')), model };
-      } finally {
-        await bot.stop();
-        await tg.close();
-        await model.close();
-      }
-    };
-
-    // (أ) المدقق قال: الرد بيدّعي حاجة مش مدعومة → الرد مبيوصلش، بيتبدل بسطر صريح
-    const bad = await runWith({ unsupported: true, claims: ['قال إنه بعت رسالة'] }, 'بعتلك الرسالة على واتساب خلاص.');
-    const allBad = bad.sent.join('\n');
-    assert.ok(!allBad.includes('بعتلك الرسالة على واتساب'), 'الادعاء غير المدعوم وصل: ' + allBad.slice(0, 200));
-    assert.ok(/مش قادر أوصل|مش هبعتلك أرقام|مفيش دليل/.test(allBad), 'لازم سطر صريح بدل الادعاء: ' + allBad.slice(0, 200));
-    assert.ok(bad.model.state.verifyRequests && bad.model.state.verifyRequests.length >= 1, 'المدقق اتنادى');
-
-    // (ب) المدقق قال: مدعوم → الرد بيوصل زي ما هو
-    const good = await runWith({ unsupported: false, claims: [] }, 'الصفحة اللي فتحتها فيها مثال بسيط.');
-    assert.ok(good.sent.join('\n').includes('الصفحة اللي فتحتها فيها مثال بسيط'), 'الرد المدعوم اتمنع: ' + good.sent.join(' | ').slice(0, 200));
-  });
+  // التحقق من الادعاءات مش هنا: فرع fix/verified-claims فيه دفتر أدلة (ledger)
+  // بيحكم على كل ادعاء مقابل استدعاء ناجح بعينه. الاختبار ده بيتنقل على الدفتر
+  // لما ينزل، ومتعلّم skip بسبب واضح بدل ما يتمسح أو يعدّي على مدقق تاني.
+  await test('١٢٤. التحقق من ادعاءات الرد: بيتنقل على دفتر الأدلة (fix/verified-claims)', async () => {
+    throw new Error('غير مفعّل');
+  }, { skip: true, reason: 'مستني فرع fix/verified-claims (ledger). مدقق تاني على نفس الفرع مش مسموح — التحقق بيتنقل على الدفتر ويتأكد إن ادعاء غير مدعوم مبيوصلش لصاحبك.' });
 
   await test('١٢٥. ملاءمة نتايج البحث يحكمها الموديل، والكلمات احتياطي', async () => {
     const search = require('../src/tools/search');

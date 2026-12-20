@@ -33,7 +33,9 @@ const picked = only.length ? tasks.filter((t) => only.includes(t.id)) : tasks;
         bot.script(task.policy);
         const req = task.requestFor ? task.requestFor(bot) : task.request;
         rec.request = req;
-        const r = await bot.ask(req, { timeoutMs: task.timeoutMs || 90000 });
+        // رسالة الصورة/الملف مش هي الرد النهائي: بنستنى أول رد نصي.
+        const notMedia = (m) => !/^\[(sendPhoto|sendDocument)\]$/.test(String(m.text || '').trim());
+        const r = await bot.ask(req, { timeoutMs: task.timeoutMs || 90000, match: notMedia });
         reply = r.text;
         rec.sends = r.all.map((m) => String(m.text || '').slice(0, 200));
       }

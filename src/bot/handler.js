@@ -108,6 +108,13 @@ function createHandler({
       }
     }
 
+    // مفتاح الطوارئ بالكلام العادي كمان، مش بس الأمر
+    if (/^(\/unstick|افصل|فصل\s*الشغل|بطّل\s*الشغل|الغي\s*الشغل|الغى\s*الشغل)$/i.test(text)) {
+      const out = await commands.handle('/unstick', { chatId, db, userId: user.id });
+      if (out) await channels.sendMessage(chatId, out);
+      return { handled: 'unstick' };
+    }
+
     // رسالة بالغلط: بتقفل اللي مستني رد، وبتلغي أي شغل لسه ما بدأش، ومبتتحولش
     // لمهمة جديدة. قبل كده كانت بتدخل الطابور وتتعامل كأنها طلب.
     if (isMistake(text)) {

@@ -232,6 +232,18 @@ async function main() {
     // مش done: يا إما محتاج حاجة من صاحبك، يا إما وقع.
     const why = String((res && res.text) || 'الشغل وقف من غير سبب واضح').slice(0, 800);
     if (res && (res.status === 'blocked' || res.status === 'paused')) {
+      // موافقة انتهت أو اتلغت من غير تنفيذ: الشغل بيتقفل بدل ما يفضل واقف
+      // للأبد يستنى رد مش جاي.
+      const dead = db.get(
+        "SELECT id FROM approvals WHERE task_id = ? AND status IN ('expired','failed','cancelled') ORDER BY id DESC LIMIT 1",
+        [task.id]
+      );
+      if (dead) {
+        jobs.fail(job.id, 'الموافقة انتهت من غير رد — الشغل اتقفل. ابعت الطلب تاني لو لسه محتاجه.');
+        await notify(`⚠️ شغل #${job.id} اتقفل: الموافقة انتهت من غير رد.\nابعت الطلب تاني لو لسه محتاجه.`);
+        db.close();
+        return;
+      }
       jobs.waitForUser(job.id, why);
       loops.create({
         chatId, kind: 'question', summary: `شغل #${job.id} مستني منك: ${why.slice(0, 200)}`,

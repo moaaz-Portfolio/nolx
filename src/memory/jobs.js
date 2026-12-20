@@ -138,10 +138,30 @@ function createJobs({ db, config, logger }) {
   }
 
   // صاحبك كتب أي حاجة: أي شغل مستني رد في الشات ده بياخد رسالته ويرجع الطابور.
+  // الشغل الواقف بيسيب الشات لصاحبه: لو الشغل واقف أكتر من PARKED_MINUTES، أو
+  // الموافقة اللي كان مستنيها انتهت، بيتقفل ورسالة صاحبك بتتعامل كرسالة جديدة.
+  // قبل كده كان بيبلع كل رسالة ويجاوب عليها بحالته هو.
+  const PARKED_MINUTES = 10;
   function onOwnerMessage(chatId, text) {
-    const rows = db.all("SELECT * FROM jobs WHERE status IN ('waiting_on_user','blocked') AND chat_id = ? ORDER BY id DESC", [String(chatId)]);
-    for (const row of rows) answer(row.id, text);
-    return rows.length;
+    const chat = String(chatId);
+    const rows = db.all("SELECT * FROM jobs WHERE status IN ('waiting_on_user','blocked') AND chat_id = ? ORDER BY id DESC", [chat]);
+    let taken = 0;
+    for (const row of rows) {
+      const last = Date.parse(row.last_heartbeat || row.updated_at || row.created_at || '');
+      const parked = !Number.isFinite(last) || (Date.now() - last) > PARKED_MINUTES * 60000;
+      const deadApproval = db.get(
+        "SELECT id FROM approvals WHERE chat_id = ? AND status IN ('expired','failed','cancelled') AND requested_at >= ? ORDER BY id DESC LIMIT 1",
+        [chat, new Date(Number.isFinite(last) ? last : 0).toISOString()]
+      );
+      if (parked || deadApproval) {
+        cancel(row.id, 'الشغل كان واقف — اتقفل عشان رسالتك الجديدة تتنفذ');
+        if (logger) logger.warn(`jobs: شغل #${row.id} كان واقف — اتقفل ومش هياخد الرسالة الجديدة`);
+        continue;
+      }
+      answer(row.id, text);
+      taken++;
+    }
+    return taken;
   }
 
   // إعادة التشغيل: شغل كان شغال وقلبه وقف (التشغيل اللي قبله اتقطع) بيرجع

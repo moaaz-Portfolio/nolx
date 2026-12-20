@@ -2289,28 +2289,16 @@ module.exports = {
     await bot.ready;
     try {
       tg.pushMessage('اعمل تقرير عن السوق');
-      const stopped = await tg.waitForSend((m) => String(m.text || '').includes('وقفت في'), 45000);
-      assert.ok(String(stopped.text).includes('تقرير'), stopped.text);
+      // موافقة انتهت من غير رد = الشغل بيتقفل، مش يفضل واقف للأبد
+      const stopped = await tg.waitForSend((m) => String(m.text || '').includes('اتقفل'), 45000);
+      assert.ok(String(stopped.text).includes('الموافقة انتهت'), stopped.text);
       const store = openStore(dbFile);
       const job = store.db.get('SELECT * FROM jobs');
-      assert.strictEqual(job.status, 'waiting_on_user', 'حالة الشغل: ' + job.status);
-      const loop = store.db.get("SELECT * FROM open_loops WHERE kind = 'question' AND status = 'open'");
-      assert.ok(loop, 'لازم سؤال مفتوح يرجّع الشغل');
+      assert.strictEqual(job.status, 'failed', 'حالة الشغل بعد انتهاء الموافقة: ' + job.status);
+      assert.ok(String(job.last_error).includes('الموافقة انتهت'), String(job.last_error));
+      const openLoops = store.db.all("SELECT * FROM open_loops WHERE status = 'open' AND kind = 'question'");
+      assert.strictEqual(openLoops.length, 0, 'مفيش سؤال مفتوح لشغل مقفول: ' + JSON.stringify(openLoops));
       store.db.close();
-
-      tg.pushMessage('موافق، كمّل');
-      const done = await tg.waitForSend((m) => String(m.text || '').includes('خلصت'), 60000);
-      assert.ok(String(done.text).includes('التقرير جاهز'), done.text);
-      const store2 = openStore(dbFile);
-      const job2 = store2.db.get('SELECT * FROM jobs');
-      assert.strictEqual(job2.status, 'done', 'بعد الرد: ' + job2.status);
-      assert.strictEqual(job2.step_index, 2, 'لازم يخلص: ' + job2.step_index);
-      const openLoops = store2.db.all("SELECT * FROM open_loops WHERE status = 'open'");
-      assert.strictEqual(openLoops.length, 0, 'الحلقة لازم تتقفل بعد الرد: ' + JSON.stringify(openLoops));
-      assert.strictEqual(store2.db.all('SELECT * FROM jobs').length, 1, 'مفيش شغل تاني اتفتح بالغلط');
-      store2.db.close();
-      const results = tg.state.sent.filter((m) => String(m.text || '').includes('خلصت'));
-      assert.strictEqual(results.length, 1, `رسالة نتيجة واحدة بس، اتبعت ${results.length}`);
     } finally {
       debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 80))).slice(0, 1000));
       debugBag.push('step1=' + seen.step1 + ' step2=' + seen.step2);
@@ -3477,6 +3465,59 @@ module.exports = {
       await tg.close();
       await model.close();
     }
+  });
+
+  await test('١١٣. /unstick بيقفل الشغل العالق والموافقة المستنية والمهمة', async () => {
+    const store = openStore(path.join(tmpdir('unstick-'), 'u.db'));
+    const { createCommands } = require('../src/bot/commands');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const commands = createCommands({
+      config: { permissions: { defaultGrant: 1 }, limits: { maxMinutes: 5 } },
+      tasks: store.tasks, facts: store.facts, conversations: store.conversations,
+      cost: null, registry: null, recovery: store.recovery, approvals: null,
+      agent: { run: async () => ({ text: '' }) }, tg: null, logger: quiet, progress: null
+    });
+    const chatId = '111';
+    const ts = new Date().toISOString();
+    store.db.run("INSERT INTO jobs (chat_id, channel, goal, plan_json, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+      [chatId, 'telegram', 'شغل قديم', '[]', 'waiting_on_user', ts, ts]);
+    const jobId = store.db.get('SELECT id FROM jobs ORDER BY id DESC LIMIT 1').id;
+    store.db.run("INSERT INTO job_messages (job_id, chat_id, channel, text, status, created_at) VALUES (?,?,?,?,?,?)",
+      [jobId, chatId, 'telegram', 'رد عالق', 'pending', ts]);
+    store.db.run("INSERT INTO approvals (task_id, chat_id, tool_name, args_json, risk, status, requested_at) VALUES (?,?,?,?,?,?,?)",
+      [null, chatId, 'run_python', '{}', 2, 'pending', ts]);
+
+    const out = await commands.handle('/unstick', { chatId, db: store.db, userId: 1 });
+    assert.ok(/فصلت كل حاجة عالقة/.test(String(out)), 'الرد لازم يقول إنه فصل: ' + out);
+    assert.strictEqual(store.db.get('SELECT status FROM jobs WHERE id = ?', [jobId]).status, 'cancelled');
+    assert.strictEqual(store.db.get("SELECT count(*) AS n FROM approvals WHERE status = 'pending'").n, 0, 'الموافقة لسه مستنية');
+    assert.strictEqual(store.db.get('SELECT status FROM job_messages WHERE job_id = ?', [jobId]).status, 'failed');
+    const none = await commands.handle('/unstick', { chatId, db: store.db, userId: 1 });
+    assert.ok(/مفيش حاجة عالقة/.test(String(none)), 'لما مفيش حاجة يقول كده: ' + none);
+    store.db.close();
+  });
+
+  await test('١١٤. الشغل الواقف مش بيبلع رسالة صاحبك: بيتقفل ورسالته بتتعامل كجديدة', async () => {
+    const store = openStore(path.join(tmpdir('parked-'), 'p.db'));
+    const { createJobs } = require('../src/memory/jobs');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const jobs = createJobs({ db: store.db, config: {}, logger: quiet });
+    const chatId = '111';
+    const old = new Date(Date.now() - 40 * 60000).toISOString();
+    const fresh = new Date().toISOString();
+    store.db.run("INSERT INTO jobs (chat_id, channel, goal, plan_json, status, last_heartbeat, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+      [chatId, 'telegram', 'شغل قديم واقف', '[]', 'waiting_on_user', old, old, old]);
+    const parkedId = store.db.get('SELECT id FROM jobs ORDER BY id DESC LIMIT 1').id;
+    store.db.run("INSERT INTO jobs (chat_id, channel, goal, plan_json, status, last_heartbeat, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+      [chatId, 'telegram', 'شغل لسه بيسأل', '[]', 'waiting_on_user', fresh, fresh, fresh]);
+    const freshId = store.db.get('SELECT id FROM jobs ORDER BY id DESC LIMIT 1').id;
+
+    const taken = jobs.onOwnerMessage(chatId, 'رسالة جديدة');
+    assert.strictEqual(taken, 1, 'الشغل الواقف مش المفروض ياخد الرسالة');
+    assert.strictEqual(store.db.get('SELECT status FROM jobs WHERE id = ?', [parkedId]).status, 'cancelled', 'الواقف لازم يتقفل');
+    assert.strictEqual(store.db.get('SELECT status FROM jobs WHERE id = ?', [freshId]).status, 'queued', 'الشغل الطازج بيرجع الطابور بردّه');
+    assert.strictEqual(store.db.get('SELECT user_reply FROM jobs WHERE id = ?', [freshId]).user_reply, 'رسالة جديدة');
+    store.db.close();
   });
 
   // ------------------------------------------------------------ التقرير

@@ -10,6 +10,7 @@ const HELP = [
   '/status — المهمة الحالية ووصلت فين',
   '/new — مهمة جديدة من الأول',
   '/stop — وقف المهمة الحالية',
+  '/unstick — فصل أي شغل عالق أو موافقة مستنية (مفتاح الطوارئ)',
   '/resume — استكمال مهمة اتقطعت',
   '/history — آخر المهام',
   '/memory — الحقائق المحفوظة',
@@ -71,6 +72,36 @@ function createCommands({ config, tasks, facts, conversations, cost, registry, r
         tasks.setStatus(task.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' });
         approvals.audit(task.id, 'task.stopped', 'by owner', 'owner');
         return `وقفت المهمة #${task.id}.`;
+      }
+
+      case '/unstick': {
+        // مفتاح الطوارئ: بيقفل أي شغل عالق ويمسح أي موافقة مستنية، عشان
+        // رسايله الجديدة تتنفذ بدل ما تتاكل.
+        const chat = String(chatId);
+        const ts = new Date().toISOString();
+        const jobRows = ctx.db.all(
+          "SELECT id, task_id FROM jobs WHERE chat_id = ? AND status IN ('queued','running','waiting_on_user','blocked')", [chat]
+        );
+        for (const j of jobRows) {
+          ctx.db.run("UPDATE jobs SET status = 'cancelled', last_error = ?, ended_at = ?, updated_at = ? WHERE id = ?",
+            ['اتقفل بمفتاح الطوارئ', ts, ts, j.id]);
+          ctx.db.run("UPDATE job_messages SET status = 'failed', error = ? WHERE job_id = ? AND status = 'pending'", ['اتقفل', j.id]);
+          if (j.task_id) { try { control.cancel(Number(j.task_id)); } catch (_) {} }
+        }
+        const appr = ctx.db.run(
+          "UPDATE approvals SET status = 'cancelled', decided_at = ?, decided_by = 'owner' WHERE chat_id = ? AND status = 'pending'",
+          [ts, chat]
+        );
+        const taskRows = ctx.db.all(
+          "SELECT id FROM tasks WHERE chat_id = ? AND status IN ('running','queued','paused','blocked')", [chat]
+        );
+        for (const t of taskRows) {
+          try { control.cancel(Number(t.id)); } catch (_) {}
+          ctx.db.run("UPDATE tasks SET status = 'cancelled', ended_at = ?, updated_at = ? WHERE id = ?", [ts, ts, t.id]);
+        }
+        const n = jobRows.length + taskRows.length + Number(appr.changes || 0);
+        if (!n) return 'مفيش حاجة عالقة أصلاً. ابعت طلبك عادي.';
+        return `فصلت كل حاجة عالقة: ${jobRows.length} شغل، ${taskRows.length} مهمة، ${Number(appr.changes || 0)} موافقة مستنية.\nابعت طلبك من جديد.`;
       }
 
       case '/resume': {

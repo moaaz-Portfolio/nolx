@@ -106,6 +106,14 @@ function createJobs({ db, config, logger }) {
       [Number(index) + 1, now(), now(), Number(id)]);
   }
 
+  // إعادة الشغل للطابور من غير ما نضيع الخطوات اللي خلصت: العامل اللي قفل
+  // في النص بيرجع 'queued'، والتشغيل الجاي بيكمل من step_index.
+  function requeue(id, reason) {
+    const ts = now();
+    db.run("UPDATE jobs SET status = 'queued', last_error = ?, last_heartbeat = ?, updated_at = ? WHERE id = ? AND status = 'running'",
+      [String(reason == null ? '' : reason).slice(0, 500), ts, ts, Number(id)]);
+  }
+
   function finish(id, result) {
     const ts = now();
     db.run("UPDATE jobs SET status = 'done', result = ?, ended_at = ?, updated_at = ? WHERE id = ?",

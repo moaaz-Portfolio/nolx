@@ -3714,6 +3714,57 @@ module.exports = {
     assert.deepStrictEqual(g.claimsWithoutProof('تم إرسال كود التحقق', 'sent a verification code'), []);
   });
 
+  await test('١٢٣. سقف الشغل المتزامن بيتحترم: مفيش شغل زيادة على السقف', async () => {
+    // نداءين لـtick في نفس الوقت (المجدول + start_job) كانوا بيحسبوا الأماكن
+    // الفاضية قبل ما حد يفتح عملية، فبيتشغل ٤ شغل والسقف ٣.
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([async ({ messages }) => {
+      const isJob = messages.some((m) => m.role === 'user' && /بتشتغل على شغل في الخلفية/.test(String(m.content || '')));
+      const used = messages.some((m) => m.role === 'tool');
+      if (isJob) {
+        await sleep(600);
+        if (!used) return fakes.toolCall('j1', 'read_url', { url: 'https://example.com' });
+        return { role: 'assistant', content: 'خلصت.' };
+      }
+      const last = [...messages].reverse().find((m) => m.role === 'user');
+      if (/اعمل شغل/.test(String(last && last.content)) && !used) {
+        return fakes.toolCall('s1', 'start_job', { goal: 'شغل', steps: ['هات عنوان example.com', 'هات عنوان تاني'] });
+      }
+      return { role: 'assistant', content: 'تمام.' };
+    }]);
+    const dbFile = path.join(tmpdir('jobs-cap-'), 'a.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile,
+      NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0', JOBS_MAX_CONCURRENT: '2', JOBS_TICK_SEC: '1'
+    }), tg);
+    await bot.ready;
+    const store = openStore(dbFile);
+    let maxRunning = 0;
+    try {
+      for (const tag of ['a', 'b', 'c', 'd']) {
+        tg.pushMessage(`اعمل شغل ${tag} في الخلفية من خطوتين`);
+        await sleep(150);
+      }
+      const until = Date.now() + 25000;
+      while (Date.now() < until) {
+        await sleep(250);
+        const rows = store.db.all('SELECT status FROM jobs');
+        maxRunning = Math.max(maxRunning, rows.filter((r) => r.status === 'running').length);
+        if (rows.length === 4 && rows.every((r) => ['done', 'failed', 'cancelled'].includes(r.status))) break;
+      }
+      const jobs = store.db.all('SELECT id, status, step_index FROM jobs ORDER BY id');
+      assert.ok(maxRunning <= 2, `السقف ٢ واتشغل ${maxRunning} في نفس الوقت`);
+      assert.strictEqual(jobs.length, 4, 'لازم ٤ شغل');
+      assert.ok(jobs.every((j) => j.status === 'done'), 'مش كل الشغل خلص: ' + JSON.stringify(jobs));
+    } finally {
+      debugBag.push('maxRunning=' + maxRunning);
+      store.db.close();
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

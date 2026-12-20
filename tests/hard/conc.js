@@ -1,86 +1,104 @@
 'use strict';
-// مرحلة التزامن: كذا شغل في نفس الوقت، وفي النص بنبعت طلبات ونسأل ونوقف
-// ونعيد التشغيل. بنسجّل الخط الزمني وهو بيحصل، مش بعد ما يخلص.
+// مرحلة التزامن: شغل كتير في نفس الوقت، وبنعمل كل حاجة ممكنة وهو شغال.
+// بنسجّل كل انتقال حالة وكل رسالة، ونقارن آخر الأمر: مفيش رسالة اتوهت ولا اتكررت.
 const h = require('./harness');
 const fs = require('fs');
 
-const steps = (tag) => [
+const SLOW = 2200;   // كل خطوة شغل بتاخد وقت، عشان التزامن يبان فعلاً
+
+const stepsFor = (tag) => [
   `هات عنوان example.com للشغل ${tag}`,
   `هات عنوان ويكيبيديا القاهرة للشغل ${tag}`,
   `اكتب ملف ${tag}.txt فيه النتيجتين`
 ];
 
-function policy({ messages }) {
-  const t = h.trace(messages);
-  const users = messages.filter((m) => m.role === 'user').map((m) => String(m.content || ''));
-  const lastUser = users[users.length - 1] || '';
-  if (/بتشتغل على شغل في الخلفية/.test(lastUser)) {
-    if (t.length === 0) return h.toolCall('read_url', { url: 'https://example.com' });
-    return h.say('خلصت الخطوة.');
-  }
-  if (/اعمل شغل/.test(lastUser) && t.length === 0) {
-    const tag = (lastUser.match(/شغل\s+([a-z0-9]+)/i) || [])[1] || 'x';
-    return h.toolCall('start_job', { goal: `شغل ${tag}`, steps: steps(tag) });
-  }
-  return h.say('تمام، شفت رسالتك.');
+function makePolicy() {
+  return async ({ messages }) => {
+    const t = h.trace(messages);
+    const users = messages.filter((m) => m.role === 'user').map((m) => String(m.content || ''));
+    const lastUser = users[users.length - 1] || '';
+    if (/بتشتغل على شغل في الخلفية/.test(lastUser)) {
+      await h.sleep(SLOW);
+      if (t.length === 0) return h.toolCall('read_url', { url: 'https://example.com' });
+      if (t.length === 1) return h.toolCall('read_url', { url: 'https://en.wikipedia.org/wiki/Cairo' });
+      const tag = (lastUser.match(/شغل\s+([a-z0-9]+)/i) || [])[1] || 'x';
+      return h.toolCall('write_file', { filename: `${tag}.txt`, content: `ناتج ${tag}`, send_to_telegram: false });
+    }
+    if (/اعمل شغل/.test(lastUser) && t.length === 0) {
+      const tag = (lastUser.match(/شغل\s+([a-z0-9]+)/i) || [])[1] || 'x';
+      return h.toolCall('start_job', { goal: `شغل ${tag}`, steps: stepsFor(tag) });
+    }
+    return h.say('تمام، شفت رسالتك.');
+  };
 }
 
 async function main() {
-  const bot = await h.startBot({ env: { DEFAULT_GRANT: '2', JOBS_MAX_CONCURRENT: '3', JOBS_TICK_SEC: '5', NUDGE_ENABLED: '0' } });
-  bot.script(policy);
-  const timeline = [];
-  let sampling = true;
+  const env = { DEFAULT_GRANT: '2', JOBS_MAX_CONCURRENT: '3', JOBS_TICK_SEC: '3', NUDGE_ENABLED: '0' };
+  const bot = await h.startBot({ env });
+  bot.script(makePolicy());
+
   const t0 = Date.now();
+  const transitions = [];
+  const last = new Map();
+  let running = true;
   const sample = () => {
     try {
-      const jobs = bot.rows('SELECT id, chat_id, status, step_index, goal FROM jobs ORDER BY id');
-      timeline.push({ at: Date.now() - t0, jobs: jobs.map((j) => `${j.id}:${j.status}:${j.step_index}`), sent: bot.tg.state.sent.length });
-    } catch (err) {
-      timeline.push({ at: Date.now() - t0, error: String(err.message).slice(0, 120) });
-    }
+      const jobs = bot.rows('SELECT id, chat_id, status, step_index FROM jobs ORDER BY id');
+      for (const j of jobs) {
+        const key = `${j.status}:${j.step_index}`;
+        if (last.get(j.id) !== key) {
+          last.set(j.id, key);
+          transitions.push({ at: Date.now() - t0, job: j.id, chat: j.chat_id, state: key });
+        }
+      }
+    } catch (_) { /* القاعدة مقفولة لحظة الكتابة */ }
   };
-  const timer = setInterval(sample, 300);
-  const sent = [];
-  const say = async (chatId, text, waitMs = 1500) => {
+  const timer = setInterval(sample, 200);
+
+  const send = async (chatId, text, wait = 800) => {
     bot.tg.pushMessage(text, { chatId, fromId: '111' });
-    sent.push({ at: Date.now() - t0, chatId, text });
-    await h.sleep(waitMs);
+    await h.sleep(wait);
   };
 
-  await say('111', 'اعمل شغل aaa في الخلفية من ٣ خطوات');
-  await say('111', 'اعمل شغل bbb في الخلفية من ٣ خطوات');
-  await say('111', 'اعمل شغل ccc في الخلفية من ٣ خطوات');
-  await say('222', 'اعمل شغل ddd في الخلفية من ٣ خطوات');
-  await say('111', 'اعمل شغل eee في الخلفية من ٣ خطوات');   // فوق السقف (٣)
-  await say('111', 'إيه الأخبار؟ وصلت لفين؟', 2000);        // سؤال حالة أثناء الشغل
-  await say('111', 'اعمل شغل fff في الخلفية من ٣ خطوات');   // طلب جديد أثناء الشغل
-  await h.sleep(4000);
-  // إعادة تشغيل العملية في النص
+  await send('111', 'اعمل شغل aaa في الخلفية من ٣ خطوات', 600);
+  await send('111', 'اعمل شغل bbb في الخلفية من ٣ خطوات', 600);
+  await send('111', 'اعمل شغل ccc في الخلفية من ٣ خطوات', 600);
+  await send('222', 'اعمل شغل ddd في الخلفية من ٣ خطوات', 600);
+  await send('111', 'اعمل شغل eee في الخلفية من ٣ خطوات', 600);     // الخامس، فوق السقف
+  await send('111', 'إيه الأخبار؟ وصلت لفين؟', 1500);               // سؤال حالة وسط الشغل
+  await send('111', 'لخّصلي أهم حاجة في الشغل اللي شغال ده', 1500);  // طلب جديد وسط الشغل
+  await send('111', 'تصحيح: اسم الملف يبقى aaa-final.txt', 1500);    // تصحيح لشغل شغال
+  await h.sleep(2500);
+
+  // إعادة تشغيل العملية في نص الشغل
+  const beforeKill = bot.rows('SELECT id, status, step_index FROM jobs ORDER BY id');
   await bot.kill();
-  const restarted = await h.startBot({ dir: bot.dir, tg: bot.tg, model: bot.model, env: { DEFAULT_GRANT: '2', JOBS_MAX_CONCURRENT: '3', JOBS_TICK_SEC: '5', NUDGE_ENABLED: '0' } });
-  restarted.script(policy);
-  await h.sleep(15000);
+  const restarted = await h.startBot({ dir: bot.dir, tg: bot.tg, model: bot.model, env });
+  restarted.script(makePolicy());
+  await h.sleep(22000);
   clearInterval(timer);
-  sampling = false;
+  running = false;
 
   const jobs = restarted.rows('SELECT id, chat_id, goal, status, step_index, result, last_error FROM jobs ORDER BY id');
-  const msgs = restarted.tg.state.sent.map((m) => String(m.text || ''));
-  const outbox = restarted.rows('SELECT job_id, text, sent_at FROM job_messages ORDER BY id').map((r) => `${r.job_id}:${r.text.slice(0, 30)}:${r.sent_at ? 'sent' : 'pending'}`);
-  const calls = restarted.rows('SELECT tool_name, ok FROM tool_calls').reduce((acc, r) => { acc[r.tool_name] = (acc[r.tool_name] || 0) + 1; return acc; }, {});
-  const files = fs.existsSync(restarted.outputDir) ? fs.readdirSync(restarted.outputDir).filter((f) => /\.txt$/.test(f)) : [];
+  const msgs = restarted.tg.state.sent.map((m) => ({ text: String(m.text || ''), at: Date.now() }));
+  const files = fs.existsSync(restarted.outputDir) ? fs.readdirSync(restarted.outputDir).filter((f) => f.endsWith('.txt')) : [];
+  const modelCalls = restarted.model.state.served;
+  const dbSize = fs.existsSync(restarted.dbFile) ? fs.statSync(restarted.dbFile).size : 0;
 
   console.log('\n=== JOBS ===');
   for (const j of jobs) console.log(`#${j.id} chat=${j.chat_id} ${j.goal} → ${j.status} step=${j.step_index} ${j.last_error || ''}`);
+  console.log('\n=== TRANSITIONS ===');
+  transitions.forEach((x) => console.log(`${x.at}ms #${x.job} chat${x.chat} ${x.state}`));
   console.log('\n=== MESSAGES (' + msgs.length + ') ===');
-  msgs.forEach((m, i) => console.log(`${i}: ${m.replace(/\n/g, ' | ').slice(0, 120)}`));
-  console.log('\n=== OUTBOX ===\n' + outbox.join('\n'));
-  console.log('\n=== FILES ===\n' + files.join(', '));
-  console.log('\n=== TOOL COUNTS ===\n' + JSON.stringify(calls));
-  const dup = msgs.filter((m, i) => msgs.indexOf(m) !== i);
-  console.log('\n=== DUPLICATE MESSAGES ===\n' + (dup.length ? dup.map((d) => d.slice(0, 80)).join('\n') : 'none'));
-  console.log('\n=== TIMELINE (every 5th) ===');
-  timeline.filter((_, i) => i % 5 === 0).forEach((s) => console.log(`${s.at}ms ${s.jobs ? s.jobs.join(' ') : 'ERR ' + s.error}`));
-  fs.writeFileSync('/tmp/conc-timeline.json', JSON.stringify({ timeline, sent, jobs, msgs }, null, 2));
+  msgs.forEach((m, i) => console.log(`${i}: ${m.text.replace(/\n/g, ' | ').slice(0, 110)}`));
+  const texts = msgs.map((m) => m.text);
+  const dupes = texts.filter((t, i) => texts.indexOf(t) !== i && t.length > 10);
+  console.log('\n=== DUPLICATES ===\n' + (dupes.length ? [...new Set(dupes)].map((d) => d.slice(0, 90)).join('\n') : 'none'));
+  console.log('\n=== FILES ===\n' + (files.join(', ') || 'none'));
+  console.log('\n=== METRICS ===');
+  console.log('model calls:', modelCalls, '| db bytes:', dbSize, '| jobs done:', jobs.filter((j) => j.status === 'done').length, '/', jobs.length);
+  console.log('before kill:', JSON.stringify(beforeKill));
+  fs.writeFileSync('/tmp/conc-timeline.json', JSON.stringify({ transitions, jobs, msgs, files, modelCalls, dbSize, beforeKill }, null, 2));
   await restarted.stop();
 }
 main().catch((e) => { console.error('ERR', e); process.exit(1); });

@@ -11,7 +11,12 @@ function createRunner({ db, config, logger, jobs, channels }) {
   const cfg = config.jobs || {};
   const maxConcurrent = Math.max(1, Number(cfg.maxConcurrent) || 2);
   const children = new Map();
+  // كام مرة اتفتحت عملية للشغل ده — عشان شغل بيقع كل مرة ميفضلش يعيد للأبد
+  const spawns = new Map();
   let timer = null;
+  // tick واحد بس في نفس الوقت: نداءين متزامنين (من المجدول ومن start_job)
+  // كانوا بيحسبوا الأماكن الفاضية قبل ما حد يفتح عملية، فالسقف بيتعدى.
+  let inflight = null;
 
   function logFile() {
     const dir = config.storage.logs;
@@ -24,6 +29,7 @@ function createRunner({ db, config, logger, jobs, channels }) {
   }
 
   function spawnJob(job) {
+    spawns.set(job.id, (spawns.get(job.id) || 0) + 1);
     const out = fs.openSync(logFile(), 'a');
     let child;
     try {
@@ -45,6 +51,23 @@ function createRunner({ db, config, logger, jobs, channels }) {
       children.delete(job.id);
       try { fs.closeSync(out); } catch (_) {}
       logger.info(`jobs: عملية الشغل #${job.id} خلصت (code ${code}${signal ? ', ' + signal : ''})`);
+      // العملية قفلت والشغل لسه 'running'؟ يبقى الخطوة اللي كانت بتتنفذ ضاعت.
+      // بنرجعه الطابور من نفس الخطوة، ولو وقع كتير بنقوله فشل بدل ما يفضل معلّق.
+      try {
+        const row = jobs.get(job.id);
+        if (row && row.status === 'running') {
+          const tries = spawns.get(job.id) || 0;
+          if (tries < 2) {
+            jobs.requeue(job.id, `العملية قفلت قبل ما تخلص (code ${code}) — هنجرب تاني من نفس الخطوة`);
+            logger.warn(`jobs: شغل #${job.id} رجع الطابور بعد ما عمليته قفلت`);
+          } else {
+            jobs.fail(job.id, `العملية قفلت ${tries} مرات قبل ما تخلص (code ${code})`);
+            logger.error(`jobs: شغل #${job.id} فشل — عمليته قفلت ${tries} مرات`);
+          }
+        }
+      } catch (err) {
+        logger.warn(`jobs: مقدرتش أصلّح حالة الشغل #${job.id} بعد الخروج — ${err.message}`);
+      }
       // رسالة النتيجة اتكتبت في الجدول قبل الخروج — بنبعتها على طول.
       flushOutbox().catch((err) => logger.warn('jobs: إرسال رسايل الشغل فشل — ' + err.message));
     });

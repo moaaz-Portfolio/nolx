@@ -135,6 +135,11 @@ function floor({ text, state = {} } = {}) {
   // مهمة موجودة وواقفة (مش شغالة ومش خلصت): دي الحقيقة اللي بتخلي «استمر»
   // قرار، مش تخمين على الكلمة.
   const parked = !!state.parked;
+  // مهمة ملغية: مش «مفيش حاجة» — فيه حاجة، بس هو لغاها. القرار بتاعه هو،
+  // فالبوت بيقول الحقيقة ويعرض يرجّعها، ومش بيرجّعها لوحده.
+  const cancelled = !!state.cancelled;
+  // عرض مفتوح (رجّع الشغل اللي اتلغى؟): أيوه منه بتفتحه.
+  const offer = state.offer || null;
   const last = state.lastReaction || null;
 
   const make = (mode, kind, why, intent = 'chat', extra = {}) => ({
@@ -161,10 +166,13 @@ function floor({ text, state = {} } = {}) {
     // فيه مهمة واقفة فعلاً (الحقيقة البنيوية): «استمر» معناها كمّل من نفس
     // المكان. مفيش مهمة واقفة: مفيش حاجة تتكمل، فالحقيقة في سطر.
     if (parked) return make('text', 'continue_resume', 'continue_resume', 'continue');
+    if (cancelled) return make('text', 'continue_cancelled', 'continue_cancelled', 'continue');
     return make('text', 'continue_nothing', 'continue_nothing', 'continue');
   }
   if (s.emojiOnly) return make('silence', 'emoji_only', 'emoji_only', 'chat');
   if (s.thanks) return reactOnce('thanks', '🙏', copy.chat.thanksBack);
+  // عرض مفتوح + موافقة صريحة (مش شكر ولا مدح) = رجّع الشغل اللي اتلغى.
+  if (offer && s.fillerOnly) return make('text', 'continue_restore', 'continue_restore', 'continue');
   if (s.fillerOnly) return reactOnce('ack', '🫡');
   if (s.praise && s.words <= 2) return reactOnce('praise', '❤');
   if (s.greeting) return make('text', 'greeting', 'greeting', 'chat');
@@ -189,6 +197,7 @@ const SYSTEM = [
 
 function buildMessages(text, state = {}) {
   const lines = [`الرسالة: «${normalize(text).slice(0, 500)}»`];
+  if (state.offer) lines.push('فيه عرض مفتوح: شغل اتلغى وقولت له تحب أرجّعه. لو ردّه معناه أيوه، intent = continue.');
   if (state.waiting) lines.push(`الشات: فيه ${state.waiting === 'approval' ? 'موافقة' : 'سؤال'} مستني رد منه — دي مش تأكيد.`);
   if (state.running) lines.push('الشات: فيه شغل شغال دلوقتي.');
   if (state.lastReaction && state.lastReaction.kind) lines.push(`آخر رياكت: ${state.lastReaction.kind} (${Math.round((Date.now() - Number(state.lastReaction.at || 0)) / 60000)} دقيقة).`);
@@ -294,7 +303,11 @@ async function decideReply({ text, state = {}, provider = null, cost = null, log
 
   let res = null;
   try {
-    res = await withTimeout(provider.chat({ messages: buildMessages(text, state), maxTokens: 60, temperature: 0 }), timeoutMs);
+    // ٦٠ توكن مكانتش كفاية لموديل بيفكر الأول: التفكير بيطلع من نفس الميزانية،
+    // فالموديل بيرجع نص فاضي بـfinish_reason=length، والقرار بيقع للأرضية من
+    // غير ما حد ياخد باله. ٥١٢ بتسيب مساحة للتفكير + الـJSON الصغير (حوالي
+    // ٣٠ توكن). الرد الفاضي ليه سبب لوحده تحت، مش «كلام مش مفهوم».
+    res = await withTimeout(provider.chat({ messages: buildMessages(text, state), maxTokens: 512, temperature: 0 }), timeoutMs);
   } catch (err) {
     return failed(err && /اتأخر/.test(String(err.message)) ? 'timeout' : 'error', err);
   }
@@ -303,7 +316,11 @@ async function decideReply({ text, state = {}, provider = null, cost = null, log
     if (cost && res && res.usage) cost.record({ kind: 'reply_decision', model: provider.modelName || null, usage: res.usage });
   } catch (_) {}
 
-  const parsed = parseDecision(res && res.message && res.message.content);
+  // رد فاضي = مفيش قرار، بسبب واضح يتسجل بدل ما يبان زي رد مش مفهوم.
+  const content = res && res.message ? res.message.content : '';
+  if (!String(content == null ? '' : content).trim()) return failed('empty_reply', null);
+
+  const parsed = parseDecision(content);
   if (!parsed) return failed('invalid', null);
 
   // قاعدة أمان مش تفضيل: خبر وحش مبياخدش رياكت ولا سكوت، حتى لو الموديل قال كده.
@@ -319,6 +336,11 @@ async function decideReply({ text, state = {}, provider = null, cost = null, log
     const kind = parked ? 'continue_resume' : 'continue_nothing';
     if (logger) logger.warn(`قرار الرد: الموديل قال ${parsed.mode} على «استمر» — اتحول لكلام (${kind})`);
     return done({ mode: 'text', kind, why: `guarded:${parsed.mode}`, emoji: null, fallbackText: null }, 'model_guarded');
+  }
+
+  // عرض مفتوح وردّه معناه «أيوه»: بنرجّع الشغل بدل ما نبني مهمة جديدة.
+  if (state.offer && ['continue', 'correct'].includes(parsed.intent)) {
+    return done({ mode: 'text', kind: 'continue_restore', why: `offer:${parsed.intent}`, emoji: null, fallbackText: null }, 'model');
   }
 
   return done({ ...parsed, kind: parsed.mode === 'react' ? 'model' : parsed.mode, fallbackText: null }, 'model');

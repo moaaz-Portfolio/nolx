@@ -78,6 +78,27 @@ function createHandler({
       conversations.setSession(reactionKey(chatId), JSON.stringify({ kind, at: Date.now(), messageId }));
     } catch (_) {}
   }
+  // عرض «أرجّع الشغل اللي اتلغى؟»: بيتحفظ في الجلسة بعمر محدود، عشان لو
+  // ردّ بعد ساعة ميفتحش شغل قديم بالغلط.
+  const OFFER_TTL_MS = 30 * 60 * 1000;
+  const offerKey = (chatId) => `restore_offer:${chatId}`;
+  function saveOffer(chatId, taskId) {
+    try { conversations.setSession(offerKey(chatId), JSON.stringify({ taskId, at: Date.now() })); } catch (_) {}
+  }
+  function readOffer(chatId) {
+    try {
+      const raw = conversations.getSession(offerKey(chatId));
+      if (!raw) return null;
+      const row = JSON.parse(raw);
+      if (!row || !row.taskId) return null;
+      if (Date.now() - Number(row.at || 0) > OFFER_TTL_MS) { clearOffer(chatId); return null; }
+      return row.taskId;
+    } catch (_) { return null; }
+  }
+  function clearOffer(chatId) {
+    try { conversations.setSession(offerKey(chatId), ''); } catch (_) {}
+  }
+
   // الرياكت على الرسالة اللي هو بعتها. مفيش رقم رسالة = مفيش رياكت، مش كراش.
   async function sendReaction(chatId, messageId, emoji) {
     if (!messageId) throw new Error('مفيش رقم الرسالة اللي أرد عليها');
@@ -327,6 +348,15 @@ function createHandler({
     // الحقيقة اللي بتخلي «استمر» قرار: فيه مهمة موجودة وواقفة (اتوقفت أو
     // اتقطعت)، ولا مفيش حاجة تتكمل أصلاً.
     const parked = !!currentTask && RESUMABLE_STATUSES.includes(String(currentTask.status));
+    // المهمة الملغية مش بترجع من tasks.current (ده بيجيب اللي لسه قابلة للشغل)،
+    // فبنبص على آخر مهمة فعلاً في الشات.
+    const latestTask = (() => {
+      try { return db.get('SELECT id, status FROM tasks WHERE chat_id = ? ORDER BY id DESC LIMIT 1', [String(chatId)]) || null; }
+      catch (_) { return null; }
+    })();
+    const cancelledTask = !!latestTask && String(latestTask.status) === 'cancelled';
+    // عرض مفتوح (رجّع الشغل اللي اتلغى؟) — عمره نص ساعة، وبعده بيتنسي.
+    const offer = readOffer(chatId);
     const decision = await decideReply({
       text,
       provider,
@@ -337,6 +367,8 @@ function createHandler({
         waiting: busy === 'approval' ? 'approval' : null,
         running: busy === 'running' || activeReporters.has(chatId),
         parked,
+        cancelled: cancelledTask,
+        offer,
         reactions: typeof channels.supportsReactions === 'function' ? channels.supportsReactions(chatId) : false,
         lastReaction: lastReaction(chatId)
       }
@@ -360,6 +392,32 @@ function createHandler({
         await channels.sendMessage(chatId, decision.fallbackText || copy.chat.gotIt);
         return { handled: 'reaction_failed_text', why: decision.why };
       }
+    }
+
+    // «استمر» وفيه مهمة ملغية: بنقول الحقيقة (هو لغاها) ونعرض نرجّعها.
+    // مفيش استكمال تلقائي ومفيش مهمة جديدة — القرار قراره.
+    if (decision.kind === 'continue_cancelled') {
+      saveOffer(chatId, latestTask.id);
+      await channels.sendMessage(chatId, copy.chat.continueCancelled);
+      return { handled: 'continue_cancelled', taskId: latestTask.id };
+    }
+
+    // «أيوه» على عرض الرجوع: بنرجّع الشغل اللي اتلغى، والعرض بيتقفل.
+    if (decision.kind === 'continue_restore') {
+      const id = readOffer(chatId);
+      clearOffer(chatId);
+      let out = null;
+      if (id) {
+        try {
+          // المهمة الملغية لازم ترجع لطابور الشغل الأول (/resume بيبص على
+          // المهام القابلة للاستكمال بس)، وبعدين /resume بيكمّلها.
+          const row = db.get('SELECT id, status FROM tasks WHERE id = ?', [id]);
+          if (row && String(row.status) === 'cancelled') tasks.setStatus(id, 'paused');
+          out = await commands.handle('/resume', { chatId, db, userId: user.id });
+        } catch (err) { logger.error('restore failed', err.message); }
+      }
+      await channels.sendMessage(chatId, out || copy.chat.resumeNone);
+      return { handled: 'continue_restore', taskId: id };
     }
 
     // «استمر» وفيه مهمة واقفة فعلاً: بنكمّل من نفس المكان اللي وقفنا فيه،

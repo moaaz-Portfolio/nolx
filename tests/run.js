@@ -4477,6 +4477,58 @@ module.exports = {
     assert.strictEqual(fs.readFileSync(path.join(after, 'profiles', 'p1', 'x'), 'utf8'), 'prof', 'بروفايل المتصفح ضاع مع المسح');
   });
 
+  await test('١٣٥. «استمر» على شغل ملغي: بيقول إنه ملغي ويعرض يرجّعه، والرجوع بقراره هو', async () => {
+    const h = makeReplyHarness();
+    try {
+      const task = h.store.tasks.create({ chatId: '111', objective: 'تقرير عن السوق', grantLevel: 1 });
+      h.store.tasks.setStatus(task.id, 'cancelled');
+      const before = h.store.db.get('SELECT count(*) AS n FROM tasks').n;
+
+      // ١) استمر على شغل ملغي: مفيش استكمال، مفيش مهمة جديدة، وسطر بيقول الحقيقة.
+      const a = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'اوكي استمر', isOwner: true, messageId: 400 });
+      assert.strictEqual(a.handled, 'continue_cancelled', JSON.stringify(a));
+      assert.strictEqual(h.resumeCalls.length, 0, 'شغل ملغي اترجع لوحده: ' + JSON.stringify(h.resumeCalls));
+      assert.strictEqual(h.store.db.get('SELECT count(*) AS n FROM tasks').n, before, 'اتعملت مهمة جديدة');
+      const said = String(h.texts[0] && h.texts[0].text);
+      assert.ok(said.includes('لغيه') && said.includes('أرجّعه'), 'السطر مش بيقول إنه ملغي ويعرض الرجوع: ' + said);
+      assert.strictEqual(h.store.db.get('SELECT status FROM tasks WHERE id = ?', [task.id]).status, 'cancelled', 'المهمة اتغيرت من غير قراره');
+
+      // ٢) «أيوه» منه بترجّع الشغل — بمساره (/resume)، مش بمهمة جديدة.
+      const b = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'أيوه', isOwner: true, messageId: 401 });
+      assert.strictEqual(b.handled, 'continue_restore', 'الموافقة مرجعتش الشغل: ' + JSON.stringify(b));
+      assert.deepStrictEqual(h.resumeCalls, ['/resume'], JSON.stringify(h.resumeCalls));
+      assert.strictEqual(h.store.db.get('SELECT count(*) AS n FROM tasks').n, before, 'الرجوع عمل مهمة زيادة');
+      assert.notStrictEqual(String(h.store.db.get('SELECT status FROM tasks WHERE id = ?', [task.id]).status), 'cancelled', 'المهمة لسه ملغية بعد الرجوع');
+
+      // ٣) العرض بيتقفل بعد أول موافقة: «أيوه» تانية مش بترجّع حاجة تاني.
+      await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'أيوه', isOwner: true, messageId: 402 });
+      assert.strictEqual(h.resumeCalls.length, 1, 'العرض فضل مفتوح: ' + JSON.stringify(h.resumeCalls));
+    } finally { h.store.db.close(); }
+  });
+
+  await test('١٣٦. رد فاضي من موديل بيفكر: سبب واضح (empty_reply) وميزانية واسعة كفاية للقرار', async () => {
+    const seen = [];
+    const provider = {
+      modelName: 'stub',
+      chat: async (args) => {
+        seen.push(args);
+        // نفس اللي بيحصل مع موديل بيصرف الميزانية على التفكير: نص فاضي.
+        return { message: { role: 'assistant', content: '' }, finishReason: 'length', usage: { prompt_tokens: 200, completion_tokens: 0, total_tokens: 200 } };
+      }
+    };
+    const h = makeReplyHarness({ provider });
+    try {
+      const res = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'شكرا', isOwner: true, messageId: 500 });
+      assert.strictEqual(res.handled, 'say', 'الرد الفاضي لازم ينزل للأرضية بكلام: ' + JSON.stringify(res));
+      assert.deepStrictEqual(h.texts.map((t) => t.text), ['العفو.'], JSON.stringify(h.texts));
+      assert.ok(h.logs.some((l) => l.includes('empty_reply')), 'الرد الفاضي مش مسجل بسبب واضح: ' + JSON.stringify(h.logs));
+      const audit = h.audits().find((a) => a.action === 'reply.text');
+      assert.ok(audit && audit.detail.includes('empty_reply'), 'التدقيق مش بيقول empty_reply: ' + JSON.stringify(audit));
+      // الميزانية لازم تسيب مساحة للتفكير قبل الـJSON.
+      assert.ok(seen[0] && Number(seen[0].maxTokens) >= 512, 'ميزانية القرار ضيقة: ' + (seen[0] && seen[0].maxTokens));
+    } finally { h.store.db.close(); }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

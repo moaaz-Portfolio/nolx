@@ -68,11 +68,11 @@ function hasMarker(text) {
   return MARKERS.some((re) => re.test(String(text || '')));
 }
 
-// ترقيم القواعد: ٣ أسطر أو أكتر بتبدأ برقم أو رقم-حرف (زي "8-ب.")
-function looksNumbered(text) {
-  const lines = String(text || '').split(/\n+/).filter((l) => l.trim());
-  const numbered = lines.filter((l) => /^\s*\d+(\s*-\s*[ء-يa-z])?[.)\-]\s+/.test(l));
-  return numbered.length >= 3;
+// ملاحظة: الترقيم مش علامة تسريب. أي رد فيه قايمة مرقّمة (خطة، خطوات،
+// ترتيب شغل) طبيعي ومينفعش يتقفل. الحاجز بيقف على العلامات الصريحة وعلى
+// التطابق الحرفي مع البرومبت بس.
+function looksNumbered() {
+  return false;
 }
 
 // هل النص ده جزء من تعليمات البوت؟ بيرجع { leaked, reason }
@@ -80,11 +80,11 @@ function looksLikeInstructionDump(text, systemPrompt = '') {
   const t = String(text || '');
   if (!t.trim()) return { leaked: false, reason: null };
   if (hasMarker(t)) return { leaked: true, reason: 'marker' };
-  if (looksNumbered(t)) return { leaked: true, reason: 'numbered_rules' };
+  // التطابق الحرفي مع البرومبت: نص الرد لازم يكون أكتره من البرومبت نفسه
+  // عشان يتقفل. نص عادي فيه كلمة أو جملة مشتركة مش تسريب.
   if (systemPrompt) {
     const ratio = sharedShingles(t, systemPrompt, 6);
-    if (ratio >= 0.25) return { leaked: true, reason: 'overlap:' + ratio.toFixed(2) };
-    if (longestSharedRun(t, systemPrompt) >= 30 && ratio >= 0.1) return { leaked: true, reason: 'long_run' };
+    if (ratio >= 0.5) return { leaked: true, reason: 'overlap:' + ratio.toFixed(2) };
   }
   return { leaked: false, reason: null };
 }

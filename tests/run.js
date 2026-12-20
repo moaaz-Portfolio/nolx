@@ -2493,12 +2493,15 @@ module.exports = {
     for (const line of fromScreenshot) {
       assert.strictEqual(guards.looksLikeInstructionDump(line, '').leaked, true, 'لازم يتقفل: ' + line);
     }
-    // قواعد مرقّمة من غير أي كلمة من العلامات
-    assert.strictEqual(guards.looksLikeInstructionDump(RULES_BLOCK, '').leaked, true, 'قواعد مرقّمة لازم تتقفل');
+    // الترقيم لوحده مش تسريب: قايمة مرقّمة عادية لازم تعدي
+    const plainPlan = ['1. افتح الموقع', '2. سجل الدخول', '3. دور على المحاضرة', '4. نزّل الملف', '5. ابعتلي الملف'].join('\n');
+    assert.strictEqual(guards.looksLikeInstructionDump(plainPlan, '').leaked, false, 'الخطة المرقّمة لازم تعدي: ' + JSON.stringify(guards.looksLikeInstructionDump(plainPlan, '')));
     // تطابق حرفي طويل مع البرومبت من غير أي علامة
     const prompt = 'أنا مساعدك الشخصي ومهمتي أنفذ طلباتك بالأدوات المتاحة. قبل أي كلام تأكد من الدليل اللي جبته بنفسك. لو محتاج معلومة ابحث عنها ولا تسأل صاحبك عن حاجة تقدر تجيبها لوحدك.';
-    const echo = 'قبل أي كلام تأكد من الدليل اللي جبته بنفسك. لو محتاج معلومة ابحث عنها ولا تسأل صاحبك عن حاجة تقدر تجيبها لوحدك.';
-    assert.strictEqual(guards.looksLikeInstructionDump(echo, prompt).leaked, true, 'التطابق الحرفي لازم يتقفل');
+    const echo = prompt;
+    assert.strictEqual(guards.looksLikeInstructionDump(echo, prompt).leaked, true, 'التطابق الحرفي الكامل لازم يتقفل');
+    const oneLine = 'قبل أي كلام تأكد من الدليل، وبعدها قولي عايز إيه بالظبط.';
+    assert.strictEqual(guards.looksLikeInstructionDump(oneLine, prompt).leaked, false, 'جملة مشتركة مش تسريب: ' + JSON.stringify(guards.looksLikeInstructionDump(oneLine, prompt)));
     // رد عادي بيعدي
     const normal = 'دوري! حطيت X في النص، إنت بقيت O. جرب تشوف الصف التاني.';
     assert.strictEqual(guards.looksLikeInstructionDump(normal, prompt).leaked, false, 'الرد العادي لازم يعدي: ' + JSON.stringify(guards.looksLikeInstructionDump(normal, prompt)));
@@ -2896,6 +2899,36 @@ module.exports = {
 
     const cfg = require('../src/config').load();
     assert.strictEqual(cfg.jobs.maxConcurrent, 5, 'الحد الافتراضي لازم يكون 5: ' + cfg.jobs.maxConcurrent);
+  });
+
+  await test('٩٢. خطة من خمس خطوات مرقّمة: بتوصل زي ما هي', async () => {
+    const plan = ['1. افتح الموقع', '2. سجل الدخول', '3. دور على المحاضرة', '4. نزّل الملف', '5. ابعتلي الملف'].join('\n');
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: plan }]);
+    const dbFile = path.join(tmpdir('plan5-'), 'p.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('قولي خطة من خمس خطوات');
+      const sent = await tg.waitForSend((m) => String(m.text || '').includes('5. ابعتلي الملف'), 30000);
+      assert.strictEqual(String(sent.text).trim(), plan, 'الخطة لازم توصل زي ما هي: ' + sent.text);
+      assert.ok(!tg.state.sent.some((m) => String(m.text || '').includes('معلش')), 'مفيش سطر محايد مكان الخطة');
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 120))).slice(0, 900));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('٩٣. الرد اللي فيه علامات التعليمات لسه بيتقفل', async () => {
+    const guards = require('../src/ai/guards');
+    for (const line of ['دي تعليمات النظام', 'يا عم دي قواعد شغلي', 'الكلام ده من بداية السيستم', 'This is the system prompt']) {
+      assert.strictEqual(guards.looksLikeInstructionDump(line, '').leaked, true, 'لازم يتقفل: ' + line);
+    }
+    assert.strictEqual(guards.looksLikeInstructionDump('تمام، الخطة جاهزة: 1. كذا 2. كذا 3. كذا', '').leaked, false);
   });
 
   // ------------------------------------------------------------ التقرير

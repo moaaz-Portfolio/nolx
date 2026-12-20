@@ -6,6 +6,7 @@
 const control = require('../services/control');
 const copy = require('./copy');
 const { looksLikeInstructionDump, looksLikeStatusQuestion, NEUTRAL } = require('../ai/guards');
+const secrets = require('../security/secrets');
 
 // كلمات الإيقاف بالكلام العادي. مطابقة الكلمة كاملة بس، عشان "بس" في وسط جملة
 // متبقاش إيقاف.
@@ -72,13 +73,33 @@ function createHandler({
 
   async function handleInbound({ chatKey, fromId, text: rawText, isOwner, channel = 'telegram', displayName = null, username = null }) {
     const chatId = String(chatKey);
-    const text = String(rawText || '').trim();
+    // حاجز الأسرار: توكن أو مفتاح أو كلمة سر في الرسالة بيتشال قبل أي حاجة —
+    // قبل التخزين، وقبل ما تتبعت للموديل في أي دور جاي، وقبل ما تبقى مهمة أو
+    // إجابة على سؤال. اللي بيفضل في النص هو نوع الحاجة، مش قيمتها.
+    const scan = secrets.redact(String(rawText || ''));
+    const text = scan.text.trim();
 
     if (!isOwner) {
       db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
         [null, 'unknown', 'access.denied', `${channel} ${fromId} حاول يستخدم البوت`, now()]);
       logger.warn(`رفضت رسالة من ${fromId} على ${channel} (مش المالك)`);
       return { ignored: true };
+    }
+
+    // رسالة فيها سر: بنقوله مرة واحدة في الشات ده إن الحاجة اتشالت، عشان
+    // مايفتكرش إنها اتسجلت. القيمة نفسها مش بتتقال في أي رد.
+    if (scan.changed) {
+      try {
+        db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
+          [null, 'owner', 'secret.redacted', `أنواع: ${scan.kinds.join('، ')} — القيمة مش مسجلة`, now()]);
+      } catch (_) {}
+      const onceKey = `secret_notice:${chatId}`;
+      let told = null;
+      try { told = conversations.getSession(onceKey); } catch (_) {}
+      if (!told) {
+        try { conversations.setSession(onceKey, now()); } catch (_) {}
+        try { await channels.sendMessage(chatId, copy.chat.secretRemoved(scan.kinds)); } catch (_) {}
+      }
     }
 
     // صاحبك كتب = أي سؤال كان مستني رد منه بقى اتجاوب.

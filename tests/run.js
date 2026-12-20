@@ -3830,7 +3830,113 @@ module.exports = {
     assert.strictEqual(Number(open.n), 0, 'النيّة فضلت مفتوحة بعد نجاح الفعل');
     const done = store.db.get("SELECT count(*) AS n FROM tool_calls WHERE task_id = ? AND tool_name = 'pay_invoice' AND ok = 1", [task.id]);
     assert.strictEqual(Number(done.n), 1, 'سجل واحد ناجح لكل استدعاء');
+
     store.db.close();
+  });
+
+  await test('١٢٥. سر اتكتب في الشات مبيتخزنش ومبيتبعتش للموديل، وصاحبه بيتبلغ مرة واحدة', async () => {
+    const { redact } = require('../src/security/secrets');
+    const copy = require('../src/bot/copy');
+
+    // ١) الحاجز نفسه: كل شكل سر معروف بيتشال، والنص العادي مبيتلمسش
+    const TOKEN = '7123456789:AAHfakeTokenValueForTestOnly_1234567890';
+    const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';
+    const cases = [
+      [`التوكن بتاعي ${TOKEN} خليه`, 'telegram-token'],
+      [`المفتاح sk-proj-abcdefghijklmnopqrstuvwxyz123456`, 'api-key'],
+      [`ده توكن جيت هاب ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789`, 'github-token'],
+      [`التوكن ${JWT}`, 'jwt'],
+      [`كلمة السر بتاع الراوتر: hunter2secret`, 'labeled-secret'],
+      [`الباسورد = Pa55w0rd!x`, 'labeled-secret'],
+      [`الكارت 4111 1111 1111 1111 خلاص`, 'card-number'],
+      ['-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----', 'private-key']
+    ];
+    for (const [input, kind] of cases) {
+      const out = redact(input);
+      assert.ok(out.changed, `مش اتشال: ${kind}`);
+      assert.ok(out.kinds.includes(kind), `النوع غلط لـ ${kind}: ${out.kinds.join(',')}`);
+      assert.ok(!out.text.includes(TOKEN) && !out.text.includes('sk-proj-') && !out.text.includes('ghp_')
+        && !out.text.includes('hunter2secret') && !out.text.includes('Pa55w0rd') && !out.text.includes('4111')
+        && !out.text.includes('MIIEowIBAAKCAQEA'), `القيمة فضلت في النص: ${out.text.slice(0, 120)}`);
+    }
+    // الاسم بيفضل، القيمة بتتشال — الرسالة تفضل مفهومة
+    assert.ok(redact('كلمة السر بتاع الراوتر: hunter2secret').text.includes('كلمة السر'), 'الاسم لازم يفضل');
+    // النص العادي مبيتلمسش: رقم موبايل، تاريخ، رقم طلب
+    for (const safe of ['موبايلي 01012345678', 'ميعادنا 2026-12-20 الساعة 9', 'الأوردر رقم 1234567890123',
+      'الحساب 1002003004005', 'كلمني على 011156323742']) {
+      const out = redact(safe);
+      assert.strictEqual(out.changed, false, `اتشال بالغلط: ${safe} -> ${out.text}`);
+    }
+
+    // ٢) من أول الباب: رسالة فيها توكن
+    const { createHandler } = require('../src/bot/handler');
+    const store = openStore(path.join(tmpdir('secret-'), 'nolx.db'));
+    const sent = [];
+    const quiet2 = { info() {}, warn() {}, error() {}, debug() {} };
+    const channels = {
+      sendMessage: async (chat, text) => { sent.push(text); return { message_id: 1 }; },
+      sendChatAction: async () => {},
+      supportsButtons: () => true
+    };
+    let modelSaw = null;
+    const handler = createHandler({
+      config: { permissions: { defaultGrant: 2, approvalTimeoutSec: 60, askTimeoutSec: 60 }, limits: { maxMinutes: 5 }, progress: { minEditMs: 0 }, notifyProgress: false, telegram: { ownerId: '111' } },
+      logger: quiet2, db: store.db, tasks: store.tasks, conversations: store.conversations,
+      facts: store.facts, cost: {}, registry: {}, recovery: store.recovery, approvals: { audit() {}, gate: async () => ({ allowed: true }) },
+      agent: {
+        run: async ({ chatId }) => {
+          // ده اللي الموديل بيشوفه فعلاً في الدور اللي بعده
+          modelSaw = store.conversations.messages(chatId, 20).map((m) => m.content).join('\n');
+          return { text: 'تمام' };
+        }
+      },
+      channels, commands: { handle: async () => null, HELP: '' },
+      progress: { begin: () => ({ status: async () => {}, finish: async () => {}, fail: async () => {} }) },
+      human: { has: () => false, resolve() {} }
+    });
+
+    const chatId = '111';
+    await handler.handleInbound({ chatKey: chatId, fromId: '111', text: `ابحث عن التوكن ${TOKEN} وقولي ده بتاع إيه`, isOwner: true });
+    await sleep(80);
+    const stored = store.conversations.messages(chatId, 20);
+    const storedText = stored.map((m) => m.content).join('\n');
+    assert.ok(!storedText.includes(TOKEN), 'التوكن اتخزن في المحادثة: ' + storedText.slice(0, 120));
+    assert.ok(storedText.includes('[قيمة سرية اتشالت]'), 'لازم يبان إن فيه حاجة اتشالت');
+    const task = store.tasks.current(chatId);
+    assert.ok(task, 'الطلب المفروض يعمل مهمة');
+    assert.ok(!String(task.objective).includes(TOKEN), 'التوكن دخل هدف المهمة: ' + String(task.objective).slice(0, 120));
+    if (modelSaw !== null) assert.ok(!modelSaw.includes(TOKEN), 'التوكن وصل للموديل');
+    const notices = sent.filter((t) => t.includes('شيلت من رسالتك'));
+    assert.strictEqual(notices.length, 1, 'إشعار واحد بس: ' + JSON.stringify(sent));
+    assert.ok(!notices[0].includes(TOKEN), 'الإشعار نفسه فيه التوكن');
+
+    // ٣) رسالة تانية فيها سر تاني: مفيش إشعار تاني، بس سجل التدقيق بيزيد
+    await handler.handleInbound({ chatKey: chatId, fromId: '111', text: 'والجيت هاب ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 برضه', isOwner: true });
+    await sleep(80);
+    assert.strictEqual(sent.filter((t) => t.includes('شيلت من رسالتك')).length, 1, 'الإشعار اتكرر');
+    const audits = store.db.all("SELECT detail FROM audit_log WHERE action = 'secret.redacted'");
+    assert.strictEqual(audits.length, 2, 'كل مرة لازم تتسجل: ' + audits.length);
+    for (const a of audits) assert.ok(!String(a.detail).includes(TOKEN) && !String(a.detail).includes('ghp_'), 'السجل فيه قيمة: ' + a.detail);
+
+    // ٤) اللي اتخزن قبل الحاجز بيتنضف وقت فتح القاعدة
+    store.db.run("INSERT INTO messages (conversation_id, chat_id, role, content, created_at) VALUES (?,?,?,?,?)",
+      [1, chatId, 'user', `سر قديم ${TOKEN}`, new Date().toISOString()]);
+    store.db.close();
+    const dbFile = path.join(tmpdir('secret-scrub-'), 'nolx.db');
+    const first = openStore(dbFile);
+    first.db.run("INSERT INTO messages (conversation_id, chat_id, role, content, created_at) VALUES (?,?,?,?,?)",
+      [1, '111', 'user', `سر قديم ${TOKEN}`, new Date().toISOString()]);
+    first.db.run("INSERT INTO tasks (chat_id, objective, status, created_at, updated_at) VALUES (?,?,?,?,?)",
+      ['111', `اعمل حاجة بـ ${TOKEN}`, 'done', new Date().toISOString(), new Date().toISOString()]);
+    first.db.close();
+    const reopened = openStore(dbFile);
+    assert.ok(reopened.db.secretScrub && reopened.db.secretScrub.total >= 2, 'التنضيف ماجاش: ' + JSON.stringify(reopened.db.secretScrub));
+    const after = reopened.db.all('SELECT content FROM messages');
+    for (const r of after) assert.ok(!String(r.content).includes(TOKEN), 'سر قديم فضل في المحادثة: ' + r.content);
+    const obj = reopened.db.all('SELECT objective FROM tasks');
+    for (const r of obj) assert.ok(!String(r.objective).includes(TOKEN), 'سر قديم فضل في هدف مهمة: ' + r.objective);
+    assert.ok(copy.services.secretsScrubbed.includes('غيّره'), 'رسالة التنضيف لازم تقول له يغيّره');
+    reopened.db.close();
   });
 
   // ------------------------------------------------------------ التقرير

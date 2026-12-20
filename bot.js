@@ -114,6 +114,17 @@ async function main() {
   if (db.corruption) {
     logger.error(`قاعدة البيانات كانت تالفة (${db.corruption.reason}) — اتنقلت لـ ${db.corruption.movedTo}، وبدأنا قاعدة جديدة`);
   }
+  // أسرار اتخزنت قبل ما الحاجز يتعمل: اتنضفت وقت فتح القاعدة. بنسجل الأرقام
+  // بس — ولا قيمة ولا جزء منها بيدخل اللوج.
+  const scrub = db.secretScrub;
+  if (scrub && scrub.total) {
+    logger.warn(`شيلت أسرار من ${scrub.total} سطر قديم (رسايل ${scrub.messages}، مهام ${scrub.tasks}، شغل ${scrub.jobs})`);
+    try {
+      db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
+        [null, 'system', 'secret.scrubbed', `رسايل ${scrub.messages}، مهام ${scrub.tasks}، شغل ${scrub.jobs}`, new Date().toISOString()]);
+      conversations.setSession('secret_scrub_notice', String(scrub.total));
+    } catch (_) {}
+  }
 
   const tasks = createTasks(db);
   const conversations = createConversations(db);
@@ -262,6 +273,12 @@ async function main() {
   if (tg && conversations.getSession('db_corrupt_notice')) {
     await notifyOwner(copy.services.dbCorrupt);
     conversations.setSession('db_corrupt_notice', '');
+  }
+
+  // أسرار كانت متخزنة في رسايل قديمة: بنقوله مرة واحدة إنها اتشالت من السجل.
+  if (conversations.getSession('secret_scrub_notice')) {
+    await notifyOwner(copy.services.secretsScrubbed);
+    conversations.setSession('secret_scrub_notice', '');
   }
 
   // كود الربط بيتبعت نص على تليجرام. صاحب البوت بيكتبه على الموبايل، مش

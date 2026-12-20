@@ -83,7 +83,15 @@ module.exports = [
           : result.memories;
         const shaped = { ...result, memories: items, found: Boolean(items.length || result.history.length) };
         ctx.memory.touch(items.map((m) => m.id));
-        return ctx.recall.describe(shaped);
+        // نص للموديل، وبيانات للتحقق: الأرقام اللي اتقرت فعلًا في النداء ده،
+        // وحالة الإحلال بتاعتها. الحكم على أي ادعاء بيتاخد من دول، مش من نص.
+        const ids = ctx.recall.citedIds(shaped);
+        return {
+          text: ctx.recall.describe(shaped),
+          memory_ids: ids,
+          memory_ids_count: ids.length,
+          memory_superseded: ctx.memory.supersession(ids)
+        };
       }
       // مسار قديم
       const rows = ctx.facts.search(query, 10);

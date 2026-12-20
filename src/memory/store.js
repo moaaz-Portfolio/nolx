@@ -209,6 +209,20 @@ function createMemory({ db, config = {}, logger = null }) {
     return r.changes;
   }
 
+  // حالة الإحلال لأرقام اتقرت: رقم اتقري قبل كده وبقى له بديل. دي بيانات،
+  // مش حكم — اللي بيحكم على الادعاء هو دفتر الأدلة.
+  function supersession(ids = []) {
+    const list = (ids || []).map(Number).filter(Number.isFinite);
+    if (!list.length) return [];
+    const rows = db.all(
+      `SELECT id, status, superseded_by FROM memories WHERE id IN (${list.map(() => '?').join(',')})`,
+      list
+    );
+    return rows
+      .filter((r) => r.status !== 'active')
+      .map((r) => ({ id: Number(r.id), status: r.status, superseded_by: r.superseded_by == null ? null : Number(r.superseded_by) }));
+  }
+
   function bySubject(subject) {
     return db.all('SELECT * FROM memories WHERE subject = ? ORDER BY id DESC LIMIT 20', [clean(subject, MAX_SUBJECT)]);
   }
@@ -325,7 +339,7 @@ function createMemory({ db, config = {}, logger = null }) {
   }
 
   return {
-    remember, recall, standing, openItems, touch, retire, forget, bySubject, recentWork,
+    remember, recall, standing, openItems, touch, retire, forget, bySubject, recentWork, supersession,
     captureTask, prune, stats, markBoot, KINDS, STANDING_KINDS, confidentAt
   };
 }

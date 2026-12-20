@@ -4314,29 +4314,35 @@ module.exports = {
   });
 
 
-  await test('١٣٩. كل ذكرى ليها رقم: البرومبت وأداة recall بيحملوا نفس الرقم اللي بيتحقق منه', async () => {
+  await test('١٣٩. أداة recall بترجّع أرقام الذاكرة كحقل منظم، وحالة الإحلال كبيانات', async () => {
     const dir = tmpdir('mem-');
     const st = openMemoryStore(path.join(dir, 'm.db'));
     const saved = st.memory.remember({ subject: 'قرار_الدفع', body: 'هيدفع بفيزا الراجل', kind: 'decision' });
     const id = saved.row.id;
+
     const prompt = require('../src/ai/prompts').buildSystemPrompt({
       config: {}, facts: [], tools: [],
       memories: { standing: st.memory.standing(5), open: [], relevant: [], recent: [], history: [] }
     });
-    assert.ok(prompt.includes('(#' + id + ')'), 'البرومبت لازم يحمل رقم الذكرى: ' + prompt.slice(0, 400));
-    assert.ok(/ذكر رقمها/.test(prompt), 'البرومبت بيطلب إن الرد يذكر الرقم');
+    assert.ok(prompt.includes('(#' + id + ')'), 'البرومبت لازم يحمل رقم الذكرى للموديل: ' + prompt.slice(0, 400));
+    assert.ok(/relies_on_memory/.test(prompt), 'البرومبت بيطلب تحديد اللي ردّه قام عليه في الحقل المنظم');
+    assert.ok(/مينفعش الرقم يظهر في نص الرد/.test(prompt), 'وممنوع الرقم يظهر في الرد اللي بيوصله');
 
     const tool = require('../src/tools/memory').find((t) => t.name === 'recall');
-    const out = await tool.handler({ query: 'قرار الدفع' }, {
-      memory: st.memory, recall: st.recall, chatId: '111', facts: null
-    });
-    assert.ok(out.includes('(#' + id + ')'), 'نتيجة الأداة لازم تحمل نفس الرقم: ' + out.slice(0, 300));
+    const out = await tool.handler({ query: 'قرار الدفع' }, { memory: st.memory, recall: st.recall, chatId: '111', facts: null });
+    assert.ok(out && typeof out === 'object', 'الأداة بترجّع كائن مش نص بس');
+    assert.strictEqual(out.text.includes('(#' + id + ')'), true, 'النص فيه الرقم للموديل: ' + out.text.slice(0, 200));
+    assert.deepStrictEqual(out.memory_ids, [id], 'حقل منظم فيه الأرقام اللي اتقرت: ' + JSON.stringify(out.memory_ids));
+    assert.strictEqual(out.memory_ids_count, 1);
+    assert.deepStrictEqual(out.memory_superseded, [], 'الحالة الشغالة مش بتتحسب إحلال');
 
-    const gathered = st.recall.gather('قرار الدفع', { chatId: '111' });
-    assert.deepStrictEqual(st.recall.citedIds(gathered), [id], 'اللي اتقرا في الرسالة دي هو اللي بيتحقق منه');
+    // الذكرى بتتحل محل غيرها: الحالة بتظهر كبيانات على الصف
+    const newer = st.memory.remember({ subject: 'قرار_الدفع', body: 'رجع وقال هيدفع كاش', kind: 'decision' });
+    const after = st.memory.supersession([id, newer.row.id]);
+    assert.deepStrictEqual(after, [{ id, status: 'superseded', superseded_by: newer.row.id }],
+      'الرقم القديم لازم يرجع superseded: ' + JSON.stringify(after));
     st.db.close();
   });
-
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

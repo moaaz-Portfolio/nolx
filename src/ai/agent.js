@@ -60,7 +60,11 @@ function normalizeResult(res) {
       photos: res.photos || [],
       documents: res.documents || [],
       images: res.images || [],
-      status: res.status || null
+      status: res.status || null,
+      // حقول منظمة من الأداة (زي أرقام الذاكرة اللي اتقرت) — بتوصل للتحقق
+      // زي ما هي، ومش بتتحول نص.
+      memory_ids: Array.isArray(res.memory_ids) ? res.memory_ids : undefined,
+      memory_superseded: Array.isArray(res.memory_superseded) ? res.memory_superseded : undefined
     };
   }
   return { text: String(res) };

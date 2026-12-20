@@ -11,12 +11,15 @@
 //
 // النتيجة: سطر لكل رسالة (القرار، الردود، الوقت)، وفي الآخر ملخص.
 // ملف JSON فيه نفس الحاجة لو حبيت تحلله.
-//
-// المحرك نفسه في tests/bench/harness.js — نفس اللي بيشغّل المقياس، عشان
-// مايبقاش عندنا محركين بيقيسوا حاجتين مختلفتين.
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
-const { boot } = require('./bench/harness');
+const fakes = require('./fakes');
+
+const ROOT = path.resolve(__dirname, '..');
+const CHAT = '111';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const tmpdir = (p = 'replay-') => fs.mkdtempSync(path.join(os.tmpdir(), p));
 
 // ردود الموديل الوهمي. ثابتة بالقصد: إحنا بنحكم على قرار البوت وكلامه هو،
 // مش على صياغة موديل مش موجود.
@@ -37,6 +40,27 @@ function parseArgs(argv) {
   return out;
 }
 
+// قناة وهمية: نفس الواجهة اللي channels/progress/approvals بينادوا بيها.
+function makeChannel(log) {
+  let nextId = 1;
+  const push = (kind) => async (chatId, text, extra) => {
+    log.push({ kind, chatId, text: String(text == null ? '' : text), extra: extra || null, at: Date.now() });
+    return { message_id: nextId++, chat: { id: chatId } };
+  };
+  return {
+    channelOf: () => 'telegram',
+    supportsButtons: () => true,
+    isAvailable: () => true,
+    sendMessage: push('send'),
+    editMessage: async (chatId, id, text) => { log.push({ kind: 'edit', chatId, id, text: String(text), at: Date.now() }); return { ok: true }; },
+    deleteMessage: async (chatId, id) => { log.push({ kind: 'delete', chatId, id, at: Date.now() }); return { ok: true }; },
+    sendChatAction: async () => ({ ok: true }),
+    sendPhoto: async (chatId, file, caption) => { log.push({ kind: 'photo', chatId, text: String(caption || ''), at: Date.now() }); return { ok: true }; },
+    sendDocument: async (chatId, file, caption) => { log.push({ kind: 'document', chatId, text: String(caption || ''), at: Date.now() }); return { ok: true }; },
+    answerCallback: async () => ({ ok: true })
+  };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const fixturePath = args.fixture || path.join(__dirname, 'fixtures', 'replay', 'messages.json');
@@ -51,28 +75,138 @@ async function main() {
 
   // موديل وهمي متوافق مع OpenAI: بيرد بسطر ثابت، وبياخد وقت حقيقي عشان
   // الشات يتصرف زي ما بيتصرف مع موديل بطيء.
-  const modelScript = [async ({ messages }) => {
+  const model = await fakes.startFakeModel([async ({ messages }) => {
     const casual = (messages || []).some((m) => m.role === 'system' && String(m.content).includes('كلام عادي مش مهمة'));
-    await new Promise((r) => setTimeout(r, casual ? casualMs : taskMs));
+    await sleep(casual ? casualMs : taskMs);
     return { role: 'assistant', content: casual ? STUB.casual : STUB.task };
-  }];
+  }]);
 
-  const h = await boot({ modelScript, env: args.db ? { DB_PATH: args.db } : {} });
-  const { handler, db, model } = h;
-  const modelState = model.state;
+  const dbFile = args.db || path.join(tmpdir('replay-db-'), 'nolx.db');
+  const outDir = path.join(path.dirname(dbFile), 'out');
+  Object.assign(process.env, {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    MODEL_API_KEY: 'test-key',
+    MODEL_NAME: 'fake-model',
+    MODEL_BASE_URL: model.baseUrl,
+    DB_PATH: dbFile,
+    OUTPUT_DIR: outDir,
+    LOG_LEVEL: 'error',
+    NOTIFY_PROGRESS: '1',
+    PROGRESS_MIN_EDIT_MS: '0',
+    DEFAULT_GRANT: '2',
+    CHANNELS: 'telegram',
+    TELEGRAM_BOT_TOKEN: 'TEST:TOKEN',
+    OWNER_TELEGRAM_ID: CHAT,
+    TELEGRAM_API_BASE: 'http://127.0.0.1:1',
+    TELEGRAM_POLL_TIMEOUT_SEC: '1',
+    BROWSER_HEADLESS: '1'
+  });
+
+  const config = require('../src/config').load();
+  const logs = [];
+  const logger = {
+    info: (...a) => logs.push(['info', ...a]),
+    warn: (...a) => logs.push(['warn', ...a]),
+    error: (...a) => logs.push(['error', ...a]),
+    debug: () => {},
+    close: () => {}
+  };
+
+  const database = require('../src/memory/database');
+  const { createTasks } = require('../src/memory/tasks');
+  const { createConversations } = require('../src/memory/conversations');
+  const { createFacts } = require('../src/memory/facts');
+  const { createRecovery } = require('../src/memory/recovery');
+  const { createProvider } = require('../src/ai/provider');
+  const { createAgent } = require('../src/ai/agent');
+  const { createChannels } = require('../src/bot/channels');
+  const { createHandler } = require('../src/bot/handler');
+  const { createApprovals } = require('../src/bot/approvals');
+  const { createCommands } = require('../src/bot/commands');
+  const { createProgress } = require('../src/services/progress');
+  const { createCostTracker } = require('../src/services/cost_tracker');
+  const { createLoops } = require('../src/memory/loops');
+  const { createResume } = require('../src/memory/resume');
+  const { createAsks } = require('../src/bot/asks');
+  const { createJobs } = require('../src/memory/jobs');
+  const { createRunner } = require('../src/jobs/runner');
+  const registryLib = require('../src/tools');
+  const human = require('../src/bot/human');
+  const copy = require('../src/bot/copy');
+
+  const db = database.open(config.storage.db);
+  const tasks = createTasks(db);
+  const conversations = createConversations(db);
+  const facts = createFacts(db);
+  const recovery = createRecovery({ db, tasks });
+  const provider = createProvider(config, logger);
+  const cost = createCostTracker({ db, config, logger });
+
+  const sentLog = [];
+  const channels = createChannels({ logger, telegram: makeChannel(sentLog), whatsapp: null });
+  const progress = createProgress({ tg: channels, logger, config });
+  const approvals = createApprovals({ db, config, tg: channels, human, logger });
+
+  const loaded = registryLib.load(config.tools.dir, logger);
+  const registry = {
+    tools: loaded.tools,
+    get: (name) => loaded.tools.get(name),
+    schemas: () => registryLib.schemas(loaded.tools),
+    list: () => registryLib.list(loaded.tools)
+  };
+
+  const ask = async (chatId, question, timeoutMs) => {
+    await channels.sendMessage(chatId, copy.chat.askPrefix(question));
+    return human.waitFor(`ask:${chatId}`, timeoutMs);
+  };
+
+  const loops = createLoops({ db, config });
+  const resume = createResume({ db });
+  const asks = createAsks({ db });
+  const jobs = createJobs({ db, config, logger });
+  const jobsRunner = createRunner({ db, config, logger, jobs, channels });
+
+  const agent = createAgent({
+    config, logger, db, tasks, facts, recovery, provider, registry, approvals,
+    tg: channels, cost, ask, loops, resume, asks, jobs, jobsRunner
+  });
+
+  const commands = createCommands({
+    config, tasks, facts, conversations, cost, registry, recovery, approvals, agent,
+    tg: channels, logger, progress
+  });
+
+  const handler = createHandler({
+    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals,
+    agent, channels, commands, progress, human, loops, resume, deploy: null, jobs, jobsRunner
+  });
+
+  // الشات بيسكن لما مفيش مهمة شغالة ومفيش حاجة بتتبعت
+  async function settle(since) {
+    const started = Date.now();
+    let last = Date.now();
+    let lastSize = -1;
+    while (Date.now() - started < 25000) {
+      await sleep(15);
+      const size = sentLog.length + handler.activeReporters.size;
+      if (size !== lastSize) { lastSize = size; last = Date.now(); }
+      if (handler.activeReporters.size === 0 && Date.now() - last > quietMs) return;
+    }
+  }
 
   const records = [];
   for (let i = 0; i < slice.length; i++) {
     const msg = slice[i];
-    if (i > 0) await new Promise((r) => setTimeout(r, gapMs));
-    const modelBefore = modelState.requests.length;
-    const logBefore = h.sentLog.length;
+    if (i > 0) await sleep(gapMs);
+    const modelBefore = model.state.requests.length;
+    const logBefore = sentLog.length;
     const t0 = Date.now();
     let res = {};
     try {
       res = await handler.handleInbound({
-        chatKey: h.chat,
-        fromId: h.chat,
+        chatKey: CHAT,
+        fromId: CHAT,
         text: msg.text,
         isOwner: true,
         channel: 'telegram',
@@ -82,14 +216,14 @@ async function main() {
     } catch (err) {
       res = { handled: 'threw', error: String(err && err.message) };
     }
-    await h.idle({ quietMs, maxMs: 25000 });
+    await settle(t0);
 
-    const out = h.sentLog.slice(logBefore);
-    const modelCalls = modelState.requests.length - modelBefore;
-    const casualToModel = modelState.requests.slice(modelBefore).some((r) => (r.messages || []).some(
+    const out = sentLog.slice(logBefore);
+    const modelCalls = model.state.requests.length - modelBefore;
+    const casualToModel = model.state.requests.slice(modelBefore).some((r) => (r.messages || []).some(
       (m) => m.role === 'system' && String(m.content).includes('كلام عادي مش مهمة')
     ));
-    const lastTask = db.get('SELECT id, objective, status FROM tasks WHERE chat_id = ? ORDER BY id DESC LIMIT 1', [h.chat]);
+    const lastTask = db.get('SELECT id, objective, status FROM tasks WHERE chat_id = ? ORDER BY id DESC LIMIT 1', [CHAT]);
     const taskNow = lastTask && out.length && (res.handled === 'task' || res.handled === 'job_answer') ? lastTask : null;
 
     const replies = out.map((o) => {
@@ -102,7 +236,7 @@ async function main() {
     });
 
     // آخر رسايل من الشات اللي اتدييت للموديل في الطلب الأخير
-    const lastReq = modelState.requests[modelState.requests.length - 1];
+    const lastReq = model.state.requests[model.state.requests.length - 1];
     const history = lastReq ? (lastReq.messages || []).filter((m) => m.role !== 'system').length : 0;
 
     const rec = {
@@ -131,7 +265,6 @@ async function main() {
       console.log(`      ${r.kind} ${(r.ms / 1000).toFixed(1)}s: ${String(r.text).replace(/\n/g, ' ⏎ ').slice(0, 220)}`);
     }
     if (!replies.length) console.log('      (مفيش أي حاجة اتبعتت)');
-    void first;
   }
 
   // الملخص
@@ -141,8 +274,8 @@ async function main() {
   const silent = records.filter((r) => !r.replies.length).length;
   const times = records.filter((r) => r.ms !== null).map((r) => r.ms).sort((a, b) => a - b);
   const pct = (p) => (times.length ? times[Math.min(times.length - 1, Math.floor(times.length * p))] : 0);
-  const errors = h.logs.filter((l) => l[0] === 'error').length;
-  const warnings = h.logs.filter((l) => l[0] === 'warn').length;
+  const errors = logs.filter((l) => l[0] === 'error').length;
+  const warnings = logs.filter((l) => l[0] === 'warn').length;
 
   console.log('\n=== ملخص ===');
   console.log(`رسايل: ${records.length} — منها ${withTask} عملت مهمة، ${silent} مردّتش بحاجة.`);
@@ -154,7 +287,8 @@ async function main() {
     fs.writeFileSync(args.out, JSON.stringify({ records, summary: { byHandled, withTask, silent } }, null, 1));
     console.log(`اتكتب: ${args.out}`);
   }
-  await h.close();
+  db.close();
+  await model.close();
 }
 
 main().catch((err) => { console.error('الريبلاي وقع:', err && (err.stack || err)); process.exit(1); });

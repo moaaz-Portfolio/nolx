@@ -4425,6 +4425,71 @@ module.exports = {
     } finally { m.store.db.close(); }
   });
 
+  // ------------------------------------------------------------ رسايله الحقيقية
+  await test('١٣٥. الفرامل: "وقف" لوحدها توقف، وكلمة إيقاف جوه طلب ماتوقفش حاجة', async () => {
+    const { isEmergencyStop } = require('../src/bot/handler');
+    for (const t of ['وقف', 'بس', 'كفاية', 'وقف بس', 'بلاش', 'stop', 'سيبه', 'خلاص بقي']) {
+      assert.strictEqual(isEmergencyStop(t), true, `"${t}" لازم توقف`);
+    }
+    for (const t of ['توقف عن البحث عن الأسعار الغلط', 'بلاش تكمل البحث ده وقولي النتيجة', 'وقف البحث ده وابدأ من الأول', 'مش عايز بلاش']) {
+      assert.strictEqual(isEmergencyStop(t), false, `"${t}" طلب مش فرامل`);
+    }
+  });
+
+  await test('١٣٦. إجابة السؤال بتوصل للموديل، ورسالة مش إجابة مبتقفلش الحلقة', async () => {
+    const human = require('../src/bot/human');
+    const store = openStore(path.join(tmpdir('answer-'), 'nolx.db'));
+    const sent = [];
+    const ask = async (chatId, question, timeoutMs) => {
+      sent.push('❓ ' + question);
+      return human.waitFor(`ask:${chatId}`, timeoutMs || 5000);
+    };
+    const { createHandler } = require('../src/bot/handler');
+    const { createProgress } = require('../src/services/progress');
+    const { createApprovals } = require('../src/bot/approvals');
+    const { createLoops } = require('../src/memory/loops');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const channels = {
+      supportsButtons: () => true,
+      sendMessage: async (c, t) => { sent.push(String(t)); return { message_id: sent.length }; },
+      editMessage: async () => ({ ok: true }), deleteMessage: async () => ({ ok: true }),
+      sendChatAction: async () => ({ ok: true })
+    };
+    const config = { permissions: { defaultGrant: 1, approvalTimeoutSec: 60, askTimeoutSec: 60 }, limits: { maxMinutes: 5 }, progress: { minEditMs: 0 }, notifyProgress: true, telegram: { ownerId: OWNER }, replyMode: {} };
+    const progress = createProgress({ tg: channels, config, logger: quiet });
+    const approvals = createApprovals({ db: store.db, config, tg: channels, human, logger: quiet });
+    const loops = createLoops({ db: store.db, config: {} });
+    let asked = null;
+    const agent = {
+      run: async ({ chatId }) => {
+        const res = await ask(chatId, 'أي حساب أستخدم؟', 5000);
+        asked = res && res.value;
+        return { text: 'تمام، هكمّل بالحساب ده.' };
+      }
+    };
+    const handler = createHandler({
+      config, logger: quiet, db: store.db, tasks: store.tasks, conversations: store.conversations,
+      facts: store.facts, cost: { budgetStatus: () => ({ exceeded: false }), record() {} },
+      registry: { get: () => null, schemas: () => [], list: () => [] },
+      recovery: store.recovery, approvals, channels, commands: { handle: async () => null },
+      progress, human, loops, agent
+    });
+    const r1 = await handler.handleInbound({ chatKey: OWNER, fromId: OWNER, text: 'اعمل التقرير', isOwner: true, channel: 'telegram' });
+    assert.ok(r1.handled, 'الطلب لازم يتعامل معاه');
+    await fakes.waitUntil(() => human.has(`ask:${OWNER}`), 5000);
+    const r2 = await handler.handleInbound({ chatKey: OWNER, fromId: OWNER, text: 'الحساب الشخصي', isOwner: true, channel: 'telegram' });
+    assert.strictEqual(r2.handled, 'answer', 'الرسالة اللي هي إجابة لازم تتعرف كإجابة: ' + r2.handled);
+    await fakes.waitUntil(() => asked, 5000);
+    assert.strictEqual(asked, 'الحساب الشخصي', 'الإجابة مش وصلت للموديل: ' + JSON.stringify(asked));
+    loops.create({ chatId: OWNER, kind: 'question', summary: 'محتاج الباسورد', ask: 'ابعت الباسورد', dueInMinutes: 60 });
+    const openBefore = loops.open(OWNER).filter((l) => l.kind === 'question').length;
+    assert.ok(openBefore >= 1, 'الحلقة مفتوحة قبل الرسالة');
+    await handler.handleInbound({ chatKey: OWNER, fromId: OWNER, text: 'بتعمل ايه دلوقتي؟', isOwner: true, channel: 'telegram' });
+    const openAfter = loops.open(OWNER).filter((l) => l.kind === 'question').length;
+    assert.strictEqual(openAfter, openBefore, 'رسالة مش إجابة قفلت حلقة سؤال');
+    store.db.close();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

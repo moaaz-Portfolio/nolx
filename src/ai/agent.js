@@ -318,7 +318,7 @@ function createAgent(deps) {
     return { text: content, ok: true, photos: result.photos, images: result.images, status: result.status };
   }
 
-  async function run({ task, chatId, userText = null, resume = false, history = [], reporter = null, background = false, casual = false }) {
+  async function run({ task, chatId, userText = null, resume = false, history = [], reporter = null, background = false, casual = false, intentNote = null }) {
     const started = Date.now();
     const counters = { calls: new Map(), toolCalls: 0, toolOk: 0 };
     // حاجز التسريب: مرة واحدة نعيد التوليد، وبعدها سطر محايد.
@@ -360,6 +360,11 @@ function createAgent(deps) {
       }
     }
 
+    // نية الرسالة من قرار الرد (كمّل / صحّح / بيانات / مش فاهم): سطر واحد
+    // بيقول للموديل إيه اللي هو عايزه، بدل ما يبدأ من الصفر.
+    if (intentNote && copy.model.intentNote && copy.model.intentNote[intentNote]) {
+      messages.push({ role: 'system', content: copy.model.intentNote[intentNote] });
+    }
     // كلام عادي: مفيش أدوات ومفيش خطة — رد واحد قصير وبس
     if (casual) {
       messages.push({

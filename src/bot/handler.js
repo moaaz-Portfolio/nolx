@@ -29,6 +29,29 @@ const CLOSING_WORDS = /^(شكرا|شكراً|تمام|خلاص|ماشي|أوكي
 
 const now = () => new Date().toISOString();
 
+
+// ---------------------------------------------------------------- الفرامل
+// المكان الوحيد اللي فيه قايمة كلمات مقصودة للسلامة، ومستثنى من قاعدة
+// "مفيش قوايم بتقرر معنى" — لأن الإيقاف مش قراءة لنيته، ده فرامل.
+// الإيقاف رجعي (الشغل بيقف ورسالة واحدة بتكمّله)، والاستمرار مش رجعي (دفع أو
+// إرسال أو حذف اتنفذ مبيترجعش). لما التكلفتين مش متساويين، أرخص فعل آمن بيكسب.
+// شرطين: (١) الرسالة كلها إيقاف مش كلمة جوه طلب — "وقف" توقف، و"توقف عن البحث
+// عن الأسعار الغلط" طلب؛ (٢) الإيقاف الغلط ميكلفوش حاجة.
+// متوسّعش القايمة دي ومتشيلهاش وهي بتنضف: دي فرامل، مش فهم.
+const BRAKE_WORDS = new Set(['وقف', 'وقفي', 'بس', 'كفايه', 'كفاية', 'بلاش', 'الغاء', 'إلغاء',
+  'stop', 'enough', 'cancel', 'سيبه', 'سيبها', 'بطّل', 'بطل', 'خلاص', 'قفلها', 'الغيه', 'الغيها']);
+
+function isEmergencyStop(text) {
+  const words = String(text || '')
+    .replace(/[!؟?.,،…]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => w.toLowerCase());
+  if (!words.length) return false;
+  return words.some((w) => BRAKE_WORDS.has(w)) && words.every((w) => BRAKE_WORDS.has(w) || w === 'يا' || w === 'بقي' || w === 'بقى');
+}
+
 function createHandler({
   config, logger, db, tasks, conversations, facts, cost, registry, recovery,
   approvals, agent, channels, commands, progress, human, loops = null, resume = null, deploy = null,
@@ -120,8 +143,9 @@ function createHandler({
       try { await channels.sendMessage(chatId, copy.chat.secretRemoved(scan.kinds)); } catch (_) {}
     }
 
-    // صاحبك كتب = أي سؤال كان مستني رد منه بقى اتجاوب.
-    if (loops) { try { loops.closeQuestions(chatId, 'answered'); } catch (_) {} }
+    // سؤال كان مستني رد بيتقفل لما الرسالة تبقى هي الرد — مش لما أي رسالة تدخل.
+    // قبل كده كان بيتقفل مع أي كلمة، فسؤال حالة كان بيقفل سؤال الشغل، والشغل
+    // الواقف كان بيرجع الطابور ويكمل لوحده من غير رد.
     // رد على تشيك-إن النشر: بيقفل، ولو قال مش شغال بتتحول حلقة فوراً.
     if (deploy) { try { deploy.answered(chatId, text); } catch (_) {} }
     // شغل مستني رد في الشات ده: رسالته بترجع الطابور، والمشغّل بيكمّل من
@@ -149,9 +173,9 @@ function createHandler({
     // الشغل المستني رد: بس رسالة عادية (مش أمر، ومش سؤال حالة) بتتحسب رد.
     // ولو اتاخدت كرد، الرسالة بتخلص هنا — قبل كده كانت كمان بتعمل مهمة
     // جديدة بنفس النص، فيبقى فيه عمليتين شغالين على نفس الهدف.
-    if (jobs && !text.startsWith('/') && !STOP_WORDS.test(text) && !isMistake(text)
+    if (jobs && !text.startsWith('/') && !isEmergencyStop(text)
         && !/^(موافق|موافقة|موافقه|رفض)\s*#?\d{1,9}$/i.test(text)
-        && !(CANCEL_PHRASE.test(text) && text.split(/\s+/).length <= 5)) {
+        && !isEmergencyStop(text)) {
       try {
         const isQuestion = jobs.looksLikeJobQuestion(text);
         if (!isQuestion) {
@@ -193,7 +217,9 @@ function createHandler({
 
     // "وقف" بالكلام العادي وقت مهمة شغالة = وقف فورًا، مش مهمة جديدة.
     // من غير ده، الكلمة كانت بتدخل الطابور وتنفذ بعد ما المهمة تخلص.
-    if (STOP_WORDS.test(text) || (CANCEL_PHRASE.test(text) && text.split(/\s+/).length <= 5)) {
+    // الفرامل: قبل سؤال الشغل وقبل قرار الرد. مش معتمدة على الموديل — الإيقاف
+    // إجراء سلامة، مش قراءة لنيته (شوف BRAKE_WORDS فوق).
+    if (isEmergencyStop(text)) {
       const running = tasks.current(chatId);
       let stoppedJob = 0;
       // الشغل في الخلفية في عملية تانية: بنقفل صف الشغل كمان، مش بس المهمة
@@ -261,6 +287,7 @@ function createHandler({
     // رد على سؤال مستني. مفيش رسالة تأكيد منفصلة: ردك بيظهر في رسالة الحالة،
     // والرد النهائي للمهمة هو الرسالة الوحيدة اللي بتوصلك.
     if (human.has(`ask:${chatId}`)) {
+      try { if (loops) loops.closeQuestions(chatId, 'answered'); } catch (_) {}
       human.resolve(`ask:${chatId}`, text);
       const active = activeReporters.get(chatId);
       if (active) await active.status(copy.chat.answerAck);
@@ -334,7 +361,8 @@ function createHandler({
       logger,
       timeoutMs: (config.replyMode && config.replyMode.timeoutMs) || 3500,
       state: {
-        waiting: busy === 'approval' ? 'approval' : null,
+        // الحقيقة البنيوية: موافقة أو سؤال مستني — في الحالتين دي إجابة.
+        waiting: human.has(`ask:${chatId}`) ? 'question' : (busy === 'approval' ? 'approval' : null),
         running: busy === 'running' || activeReporters.has(chatId),
         parked,
         reactions: typeof channels.supportsReactions === 'function' ? channels.supportsReactions(chatId) : false,
@@ -378,6 +406,37 @@ function createHandler({
       return { handled: 'say', kind: decision.kind, source: decision.source };
     }
 
+    // النية جاية من نفس القرار (مفيش نداء تاني): سحب، حالة، كلام عادي، أو طلب.
+    if (decision.intent === 'withdraw') {
+      const open = tasks.current(chatId);
+      if (open && open.status === 'running') {
+        try { control.cancel(open.id); } catch (_) {}
+        try { tasks.setStatus(open.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' }); } catch (_) {}
+        approvals.audit(open.id, 'task.stopped', 'بطلب سحب', 'owner');
+        await channels.sendMessage(chatId, copy.chat.stopped);
+        return { handled: 'stopped', taskId: open.id, intent: decision.intent };
+      }
+      let cancelled = 0;
+      try {
+        if (open && open.status === 'queued') {
+          control.cancel(open.id);
+          tasks.setStatus(open.id, 'cancelled', { last_error: 'سحب الطلب من صاحبه' });
+          cancelled++;
+        }
+      } catch (_) {}
+      try { if (loops) loops.closeQuestions(chatId, 'mistake'); } catch (_) {}
+      approvals.audit(null, 'chat.withdraw', text.slice(0, 120), 'owner');
+      await channels.sendMessage(chatId, copy.chat.mistake);
+      return { handled: 'mistake', cancelled, intent: decision.intent };
+    }
+
+    // سؤال عن الحالة وشغل شغال: بيتجاوب من حالة المهمة على طول. ومفيش شغل:
+    // بيكمل عادي، والموديل هو اللي بيرد (زي ما كان).
+    if (decision.intent === 'status' && currentTask && ['running', 'queued', 'paused', 'blocked'].includes(String(currentTask.status))) {
+      await channels.sendMessage(chatId, busyReply(chatId, statusLine(currentTask)));
+      return { handled: 'status', taskId: currentTask.id, intent: decision.intent };
+    }
+
     // الشات مش بيتقفل وهو شغال: سؤال عن الحالة بيتجاوب على طول من حالة
     // المهمة، وأي طلب جديد بيتم استلامه وبيتقفل عليه، وبعدين بيتنفذ في دوره.
     if (activeReporters.has(chatId)) {
@@ -388,6 +447,9 @@ function createHandler({
       }
       // كلام عادي (سلام، هزار، رد قصير) وسط شغل: بيتجاوب عليه بكلام، ومش
       // بيتحول لمهمة في الطابور ورا الشغل الحالي.
+      // وسط الشغل: التحية بتقبل على الكلام العادي بس. ده لسه isCasual من main
+      // لأن أرضية reply-mode بتصنّف بعض الطلبات القصيرة chat (REQUEST فيها
+      // ضيقة) — لما الأرضية تتوسّع، السطر ده يبقى decision.intent === 'chat'.
       if (isCasual(text)) {
         const seen = (busyGreets.get(String(chatId)) || 0) + 1;
         busyGreets.set(String(chatId), seen);
@@ -407,8 +469,12 @@ function createHandler({
     }
 
     // مهمة جديدة: بتتحط في طابور عشان رسايل تانية (وموافقات) تتخدم وهي شغالة
-    const casual = isCasual(text);
-    taskQueue = taskQueue.then(() => runTask({ chatId, text, userId: user.id, conversationId: conversation.id, casual }))
+    // كلام عادي = قرار الموديل (chat)، مش قايمة كلمات. ولو القرار جاي من
+    // الأرضية (مفيش موديل)، الأرضية هي اللي قالت chat وده وضعها المعروف.
+    const casual = decision.intent === 'chat';
+    taskQueue = taskQueue.then(() => runTask({
+      chatId, text, userId: user.id, conversationId: conversation.id, casual, intentNote: decision.intent
+    }))
       .catch((err) => logger.error('task queue failed', err.stack || err.message));
     return { handled: 'task' };
   }
@@ -436,7 +502,7 @@ function createHandler({
     });
   }
 
-  async function runTask({ chatId, text, userId, conversationId, casual = false }) {
+  async function runTask({ chatId, text, userId, conversationId, casual = false, intentNote = null }) {
     // كل مهمة جديدة ليها تأكيدها الأول، بغض النظر عن اللي قبلها
     clearQueuedAck(chatId);
     await channels.sendChatAction(chatId, 'typing');
@@ -461,7 +527,7 @@ function createHandler({
 
     try {
       const taskStartedAt = now();
-      const res = await agent.run({ task, chatId, userText: text, history, reporter, casual });
+      const res = await agent.run({ task, chatId, userText: text, history, reporter, casual, intentNote });
       // لو الموديل ما كتبش نقطة الكلام بنفسه، بنكتب سطر محايد بيقول الحقيقة:
       // آخر حاجة صاحبك طلبها، منسوبة له. مش تخمين للي كان مهم.
       if (resume && text && !CLOSING_WORDS.test(text.trim())) {
@@ -510,4 +576,4 @@ function createHandler({
   return { handleInbound, runTask, activeReporters };
 }
 
-module.exports = { createHandler, STOP_WORDS };
+module.exports = { createHandler, STOP_WORDS, isEmergencyStop };

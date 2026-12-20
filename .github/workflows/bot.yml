@@ -80,8 +80,13 @@ jobs:
           # اختيار صاحبه: 3.5-flash-lite الأول (500/يوم). حصته خلصت النهاردة
           # (429 مقاس)، فالسلسلة بتحط 3.1-flash-lite بعديه على طول — نفس الفئة
           # ونفس الحصة — لحد ما حصته ترجع بكرة، ومن غير ما نغيّر اختياره.
-          MODEL_NAME: gemini-3.5-flash-lite
-          MODEL_FALLBACKS: gemini-3.1-flash-lite,gemini-3.8-flash,gemini-helium
+          # كل موديل على الطبقة المجانية له حصة يومية لوحده، فالسلسلة بتلف على
+          # كل اللي المفتاح بيوصله. القياس (رن 50675696867، 22:26): 3.8-flash
+          # 200، 3.1-flash-lite 200، helium 200، 3.5-flash-lite 429 (حصته خلصت).
+          # صاحبه عايز يجرّب 3.8 الأول عشان يحكم على الجودة بنفسه، وبعده
+          # flash-lite للحجم.
+          MODEL_NAME: gemini-3.8-flash
+          MODEL_FALLBACKS: gemini-3.1-flash-lite,gemini-helium,gemini-3.5-flash-lite
           REASONING_EFFORT: low
           MODEL_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai
           LOGIN_USERNAME: ${{ secrets.LOGIN_USERNAME }}

@@ -108,6 +108,18 @@ function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
     return { allowed, reason: allowed ? 'approved' : 'denied', approvalId, messageId: sent && sent.message_id };
   }
 
+  // تنضيف عند الإقلاع: صفوف منتهية أو معلقة لمهام مش شغالة بتتقفل
+  function sweep() {
+    const ts = now();
+    const expired = db.run("UPDATE approvals SET status = 'expired', decided_at = ? WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at < ?", [ts, ts]);
+    const orphan = db.run(
+      `UPDATE approvals SET status = 'cancelled', decided_at = ?
+       WHERE status = 'pending' AND task_id IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = approvals.task_id AND t.status = 'running')`, [ts]
+    );
+    return { expired: Number(expired.changes || 0), cancelled: Number(orphan.changes || 0) };
+  }
+
   async function gate({ task, tool, args, chatId, risk: riskOverride }) {
     const grant = Number(task.grant_level);
     const callRisk = Number.isInteger(riskOverride) ? riskOverride : Number(tool.risk || 0);
@@ -121,6 +133,21 @@ function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
   // القرار بيتكتب في الجدول على طول. ده اللي بيخلي العامل اللي في عملية
   // تانية يشوف الموافقة، واللي بيخلي الطلب ميتحسمش مرتين.
   function decide(approvalId, decision, by = 'owner') {
+    // صف منتهي أو تابع لمهمة مش شغالة مش بيتحسم: زر قديم أو "موافق" متأخرة
+    // مكانش المفروض تنفذ حاجة من تشغيل قديم.
+    const row = db.get('SELECT * FROM approvals WHERE id = ?', [Number(approvalId)]);
+    if (!row || row.status !== 'pending') return { ok: false, reason: 'not_pending' };
+    if (row.expires_at && Date.parse(row.expires_at) < Date.now()) {
+      db.run("UPDATE approvals SET status = 'expired', decided_at = ? WHERE id = ?", [now(), Number(approvalId)]);
+      return { ok: false, reason: 'expired' };
+    }
+    if (row.task_id) {
+      const task = db.get('SELECT status FROM tasks WHERE id = ?', [Number(row.task_id)]);
+      if (task && task.status !== 'running') {
+        db.run("UPDATE approvals SET status = 'cancelled', decided_at = ? WHERE id = ?", [now(), Number(approvalId)]);
+        return { ok: false, reason: 'task_not_running' };
+      }
+    }
     const allowed = decision === 'yes' || decision === 'approved';
     const r = db.run(
       `UPDATE approvals SET status = ?, decided_at = ?, decided_by = ?
@@ -150,7 +177,7 @@ function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
     const decision = m[2] === 'yes' ? 'yes' : 'no';
     decide(approvalId, decision, 'owner');
     human.resolve(`approval:${approvalId}`, decision);
-    return { handled: true, ok: true, text: decision === 'yes' ? 'اتنفذ' : 'اترفض', approvalId, decision };
+    return { handled: true, ok: true, text: decision === 'yes' ? 'ماشي، بنفذ' : 'اترفض، مش هنفذ', approvalId, decision };
   }
 
   return { gate, request, handleCallback, decide, audit };

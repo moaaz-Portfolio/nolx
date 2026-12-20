@@ -213,6 +213,30 @@ async function main() {
   const interrupted = recovery.markInterrupted();
   if (interrupted) logger.warn(`فيه ${interrupted} مهمة كانت شغالة وقت الإغلاق — اتحولت لـinterrupted. /resume بيكملها.`);
 
+  // موافقات من تشغيل قديم: بتتقفل عند الإقلاع بدل ما تفضل قابلة للضغط
+  try {
+    const swept = approvals.sweep();
+    if (swept.expired || swept.cancelled) logger.warn(`approvals: ${swept.expired} منتهية و${swept.cancelled} معلقة لمهمة مش شغالة — اتقفلوا`);
+  } catch (err) { logger.warn('approvals sweep failed: ' + err.message); }
+
+  // مهمة اتقطعت مع نهاية التشغيل: بيتبلغ عنها مرة واحدة، وبتتحول حلقة مفتوحة
+  if (interrupted) {
+    try {
+      const rows = db.all("SELECT id, chat_id, channel, objective FROM tasks WHERE status = 'interrupted' ORDER BY id DESC LIMIT 5");
+      for (const row of rows) {
+        try {
+          await notifyOwner(`كنت شغال على «${String(row.objective || '').slice(0, 80)}» واتقطعت مع نهاية التشغيل. اكتب /resume وأنا أكمل من نفس المكان.`);
+        } catch (_) {}
+        try {
+          if (loops) loops.create({
+            chatId: String(row.chat_id), kind: 'unfinished', summary: String(row.objective || '').slice(0, 200),
+            ask: 'أكمل؟ اكتب /resume.', dueInMinutes: 30, taskId: row.id
+          });
+        } catch (_) {}
+      }
+    } catch (err) { logger.warn('interrupted notice failed: ' + err.message); }
+  }
+
   // ---------------------------------------------------------------- واتساب
   const qrFile = path.join(config.storage.output, 'wa-qr.png');
   let qrIntroSent = false;

@@ -11,8 +11,10 @@ const { looksLikeInstructionDump, looksLikeStatusQuestion, NEUTRAL } = require('
 const STOP_WORDS = /^(وقف|وقفي|بس|كفاية|كفايه|بلاش|إلغاء|الغاء|stop|enough|cancel)$/i;
 const { isCasual, isMistake } = require('../ai/guards');
 
-const YES_WORDS = /^(موافق|موافقه|موافقة|أيوة|ايوه|yes|ok|تمام|انفذ|نفذ)$/i;
-const NO_WORDS = /^(رفض|لأ|لا|no|cancel|الغاء|إلغاء)$/i;
+// كلمات الموافقة ضيقة بالقصد: "تمام" و"ok" كلام حشو، ومينفعش يبقوا موافقة
+// على فلوس أو إرسال باسمه أو حذف. الموافقة كلمة واحدة صريحة + رقم الطلب.
+const YES_WORDS = /^(موافق|موافقة|موافقه)$/i;
+const NO_WORDS = /^(رفض)$/i;
 // كلام ختامي: مش موضوع نرجع نفتحه. لو الرسالة الأخيرة من النوع ده، مفيش
 // سطر متابعة تلقائي — وإلا بقى عندنا بينج مالوش لازمة.
 const CLOSING_WORDS = /^(شكرا|شكراً|تمام|خلاص|ماشي|أوكي|اوكي|اوك|تسلم|ربنا يكرمك|مفيش حاجة|ok|okay|thanks|thank you)[.!،, ]*$/i;
@@ -153,26 +155,27 @@ function createHandler({
 
     // موافقة بالنص (لو الأزرار مش متاحة — زي واتساب). الكلمة ممكن تيجي مع رقم
     // الطلب: "موافق 12". خطر 3 مش بيتنفذ بالكلمة لوحدها.
-    const approvalWord = /^(موافق|موافقه|موافقة|أيوة|ايوه|yes|ok|تمام|انفذ|نفذ|رفض|لأ|لا|no|cancel|الغاء|إلغاء)\s*#?(\d{1,9})?$/i.exec(text);
+    const approvalWord = /^(موافق|موافقه|موافقة|رفض)\s*#?(\d{1,9})?$/i.exec(text);
     if (approvalWord) {
       const pending = db.get(`SELECT * FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [chatId]);
       if (pending) {
         const decision = NO_WORDS.test(approvalWord[1]) ? 'no' : 'yes';
         const givenId = approvalWord[2] ? Number(approvalWord[2]) : null;
         const word = decision === 'no' ? 'رفض' : 'موافق';
-        if (Number(pending.risk) >= 3 && givenId !== pending.id) {
+        if (givenId !== pending.id) {
           await channels.sendMessage(chatId,
             `الطلب ده خطر ${pending.risk} (${pending.tool_name}). عشان أتأكد إنك بتوافق عليه هو بالظبط، اكتب:\n${word} ${pending.id}`);
           return { handled: 'approval_needs_id', approvalId: pending.id };
         }
-        if (givenId !== null && givenId !== pending.id) {
-          await channels.sendMessage(chatId, `مفيش طلب موافقة مستني بالرقم ${givenId}. آخر طلب مستني ردك: ${pending.id} (${pending.tool_name}).`);
-          return { handled: 'approval_unknown_id', approvalId: pending.id };
+        if (pending.expires_at && Date.parse(pending.expires_at) < Date.now()) {
+          db.run("UPDATE approvals SET status = 'expired', decided_at = ? WHERE id = ? AND status = 'pending'", [new Date().toISOString(), pending.id]);
+          await channels.sendMessage(chatId, 'الطلب ده انتهى وقته ومش هينفذ. لو لسه محتاجه، قولي وأنا هبعته تاني.');
+          return { handled: 'approval_expired', approvalId: pending.id };
         }
         // القرار في الجدول كمان، عشان أي عامل شغال في عملية تانية يشوفه
         try { approvals.decide(pending.id, decision, 'owner'); } catch (_) {}
         human.resolve(`approval:${pending.id}`, decision);
-        await channels.sendMessage(chatId, decision === 'yes' ? 'اتنفذ.' : 'اترفض.');
+        await channels.sendMessage(chatId, decision === 'yes' ? 'ماشي، بنفذ.' : 'اترفض، مش هنفذ.');
         return { handled: 'approval', approvalId: pending.id, decision };
       }
     }

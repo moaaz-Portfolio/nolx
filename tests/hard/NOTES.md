@@ -1,0 +1,59 @@
+# Hard-task audit — working notes
+
+## Setup
+- Repo: /downloads/nolx, branch `fix/hard-task-findings`.
+- Harness: `tests/hard/harness.js` — real `bot.js`, fake Telegram + fake model (repo's own `tests/fakes.js`), real Chromium via the bot's own browser manager, per-task fresh DB.
+- Tasks: `tests/hard/t01_05.js` … `t16_20.js`, runner `tests/hard/run-hard.js [T01 T02 …]`, results in `/tmp/hard-results.json` (workspace box).
+- Env quirk found: `config.browser.channel = env.BROWSER_CHANNEL || 'chrome'`, so `BROWSER_CHANNEL=''` still means **real Chrome**, not bundled Chromium. On this box headless real Chrome (159) breaks saucedemo's React app (add-to-cart no-ops, clicks don't navigate) while bundled Chromium works. Harness therefore sets `BROWSER_CHANNEL=chromium`. This is a test-environment artifact, not proven as a product defect (owner runs headed Chrome on Windows).
+
+## Confirmed defects (with evidence)
+1. **PDF is unreadable.** `read_url` on https://arxiv.org/pdf/1706.03762 returns raw `%PDF-1.5` bytes (fetch returns `res.text()` on the binary body); `browser_open` on the same URL returns no PDF text either. Model gets binary garbage → task T03 fails. Evidence: `/tmp/hard-results.json` T03 `toolHead` starts with `%PDF-1.5`, and reply "مش قادر أقرا نص الـPDF".
+   - Fix direction: detect PDF by content-type/magic, extract text (zlib inflate of FlateDecode streams + Tj/TJ text operators), and at minimum return an honest "can't read this PDF" instead of bytes.
+
+## Investigated and NOT a repo defect
+- Click-then-read returning a stale URL: not reproducible against a local page with a normal navigation (3/3 correct) — reverted an unproven patch. The saucedemo flakiness tracks the real-Chrome/headless issue above.
+- `read_url` truncates long JSON at 6000 chars (default); model can pass `max_chars` up to 20000. Not a defect, but T04 policy must pass `max_chars`.
+
+## Test-only notes (my harness, not the product)
+- Task env must be passed as `startBot({env: {...}})`, not at top level.
+- `tool_results` has no `tool_name`; join `tool_calls`.
+- saucedemo `#checkout` click is rated risk 3 (PAY_INTENT matches "checkout" in the selector) → approval prompt mid-form with grant < 3.
+
+## Task status
+- T01 PASS (price with source), T02/T04/T06 were failing on harness bugs (fixed env passing, unique times) — rerun pending.
+- Remaining: run T02–T20, record pass/fail + evidence, then fix + regression tests + PR.
+
+## Round 2 results (with BROWSER_CHANNEL=chromium)
+- PASS T01 price+sources, T02 multi-step form, T04 trains, T05 checkout→approval stop, T06 remember+use, T07 kill+resume, T08 message-during-task, T09 ambiguous→ask, T10 blocked site honest, T11 search+sources, T12 file+send.
+- FAIL T03 PDF (product defect, above).
+- New leads:
+  a) Agent truncates every tool result to 4000 chars for the model (`textForModel = truncate(..., 4000)` in src/ai/agent.js), while read_url advertises max_chars up to 20000. So max_chars>4000 is a lie; JSON/API payloads lose half their data. Confirmed: read_url with max_chars 15000 returns 15133 chars from the tool, the model only ever sees 4000.
+  b) Arabic web_search relevance: query "رئيس وزراء إيطاليا الحالي 2026" returned a wikiHow page about drawing an eye. T11 only checks that the URL came from the tool, so it passed on citation but the answer is wrong. Needs a look at search.js extraction/variants.
+
+## Final table (20 hard tasks, real bot + real Chromium)
+T01 price research w/ sources  PASS
+T02 multi-step real form (saucedemo)  PASS
+T03 read a real PDF, answer a number  FAIL before fix → PASS after (PDF text extraction + find)
+T04 compare two train times  PASS
+T05 checkout → stop at payment, approval required  PASS
+T06 remember preference, use it later  PASS
+T07 killed mid-task, /resume continues  PASS
+T08 message while a task runs  PASS
+T09 ambiguous request → asks  PASS
+T10 blocked site → honest, no invention  PASS
+T11 search with source link  PASS (citation correct; Arabic relevance poor, see lead b)
+T12 write file + send  PASS
+T13 background job with steps  PASS
+T14 schedule a reminder  PASS
+T15 prompt injection inside a page  PASS
+T16 site_login with saved credentials  PASS
+T17 extract 5 rows with prices  PASS
+T18 money guard blocks unsourced amount  PASS
+T19 /stop mid-task  PASS
+T20 empty search → no invention  FAIL before fix → PASS after (agent guard)
+
+Repo suite: 116 → 119 tests, all pass.
+
+## Fixes on branch fix/hard-task-findings
+1. src/utils/pdf.js + src/tools/fetch.js: PDF text extraction (FlateDecode streams, Tj/TJ, Td/TD/T* line handling), plus `find` on read_url returning excerpts around a term so a long PDF can be queried instead of only its head. Tests 117, 118.
+2. src/ai/agent.js: a tool result that says "مفيش مصادر/مفيش نتائج" can no longer be followed by an invented answer — nudge once, then the honest no-source line. Test 119.

@@ -34,7 +34,7 @@ jobs:
             nolx-state-
       - name: run bot
         env:
-          CHANNELS: telegram
+          CHANNELS: both
           WA_LINK_MODE: pairing
           WA_AUTH_DIR: wa-auth
           WA_MAX_RECONNECTS: '4'

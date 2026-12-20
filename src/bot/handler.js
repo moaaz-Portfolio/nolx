@@ -559,6 +559,14 @@ function createHandler({
       }
     }
 
+    // بوابة المهمة: القرار هو اللي بيقول الرسالة دي شغل ولا كلام. الكلام مالوش
+    // صف مهمة، ولا reporter، ولا أودت task.created. قبل كده كل رسالة بتوصل هنا
+    // كانت بتعمل صف مهمة — «تمام» و«ازيك» بقوا مهام، وهو ده اللي بيشتكي منه.
+    if (decision.intent === 'chat') {
+      await replyChat({ chatId, text, conversationId: conversation.id });
+      return { handled: 'chat', source: decision.source };
+    }
+
     // مهمة جديدة: بتشتغل على طول، جنب أي شغل شغال في الشات.
     // «كلام ولا شغل» ده قرار، والقرار اللي أخده فوق هو اللي بيقول: الوكيل بياخد
     // الأدوات إلا لما القرار يقول إن الرسالة مش محتاجة فعل (intent = chat).
@@ -585,6 +593,43 @@ function createHandler({
       last: task.last_success || '',
       waiting: busyState(task.chat_id || '', task) === 'approval'
     });
+  }
+
+  // رد على كلام: نداء واحد بالتاريخ، من غير أدوات ومن غير صف مهمة. الرد
+  // بيتسجل في المحادثة والتكلفة زي أي رد — اللي مش بيتعمل هو المهمة.
+  const CHAT_SYSTEM = [
+    'الرسالة دي كلام عادي مش مهمة. ردّ سطر أو سطرين بالمصري، من غير خطة، ومن غير أسئلة توضيحية، ومن غير أدوات.',
+    'لو مش فاهمها، قول إنك مش فاهم واسأله يقصد إيه في سطر واحد.'
+  ].join('\n');
+
+  async function replyChat({ chatId, text, conversationId }) {
+    let history = [];
+    try {
+      const recent = conversations.messages(chatId, 21);
+      history = recent.slice(0, Math.max(0, recent.length - 1))
+        .map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '').slice(0, 2000) }))
+        .filter((m) => m.content)
+        .slice(-20);
+    } catch (err) { logger.debug('chat history load failed', err.message); }
+    let said = '';
+    try {
+      if (provider && typeof provider.chat === 'function') {
+        const res = await provider.chat({
+          messages: [{ role: 'system', content: CHAT_SYSTEM }, ...history, { role: 'user', content: text }],
+          tools: [], maxTokens: 300, temperature: 0.4
+        });
+        if (cost && res && res.usage) cost.record({ usage: res.usage, model: config.model && config.model.name });
+        said = res && res.message ? String(res.message.content || '').trim() : '';
+      }
+    } catch (err) {
+      logger.warn('رد الكلام وقع — بنقول حقيقة إننا مش قادرين: ' + err.message);
+    }
+    const leaked = looksLikeInstructionDump(said || '');
+    if (leaked.leaked) logger.warn('handler: رد كلام فيه تعليمات داخلية — اتبدل بسطر محايد (' + leaked.reason + ')');
+    const reply = leaked.leaked ? NEUTRAL : (said || copy.chat.gotIt);
+    try { conversations.addMessage({ conversationId, chatId, role: 'assistant', content: reply }); } catch (_) {}
+    await channels.sendMessage(chatId, reply);
+    return reply;
   }
 
   async function runTask({ chatId, text, userId, conversationId, casual = false, decision = null }) {

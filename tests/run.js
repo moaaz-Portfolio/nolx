@@ -3556,6 +3556,13 @@ module.exports = {
   await test('١١٢. رسالة غلط مبتعملش مهمة، والكلام العادي بيرد عليه من غير شغل، وكلام الصحبة بيتشال', async () => {
     const tg = await fakes.startFakeTelegram();
     const model = await fakes.startFakeModel([{ role: 'assistant', content: 'مش فاهم، تقصد إيه؟' }]);
+    // التيست ده بيقيس المسار العادي (قرار الموديل)، مش الأرضية: القرار هو اللي
+    // بيقول «كلام» أو «طلب». الأرضية ليها تيستاتها (١٥٢/١٥٥/١٥٦) وافتراضيها بقى
+    // «طلب» بالقصد، فلو سيبنا القرار فاضي هنا التيست هيقيس الأرضية بالغلط.
+    model.state.decisionReply = async (messages) => {
+      const line = String(((messages || []).find((m) => m.role === 'user') || {}).content || '');
+      return { role: 'assistant', content: line.includes('zxcvbn') ? '{"mode":"text","intent":"chat"}' : '{"mode":"text","intent":"request"}' };
+    };
     const dbFile = path.join(tmpdir('intent-'), 'i.db');
     const bot = spawnBot(baseEnv({ TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NUDGE_ENABLED: '0' }), tg);
     await bot.ready;
@@ -5632,6 +5639,71 @@ module.exports = {
       await fakes.waitUntil(() => worker.texts.length >= 1, 8000);
       assert.strictEqual(worker.resumeLines.length, 1, 'سطر المتابعة ما اتكتبش على طلب: ' + JSON.stringify(worker.resumeLines));
     } finally { worker.store.db.close(); }
+  });
+
+  await test('١٦٨. بوابة المهمة: كلامه الحقيقي مبيعملش مهمة، وطلباته الحقيقية بتعمل واحدة', async () => {
+    // العيب: مفيش بوابة. كل رسالة بتوصل لـrunTask كانت بتعمل tasks.create،
+    // فقرار الرد (اللي بيقول كلام ولا شغل) مكانش بيأثر غير في الأدوات.
+    // الأرقام من الفيكستشر بتاعه: ٢٣٣ رسالة عملت ٢٣٣ صف مهمة.
+    const talk = ['تمام', 'اه', 'تم'];                    // ٣٨ و١٥٣ و٢٠٦ في messages.json
+    const work = [
+      'ابحث في كل المصادر والطرق معيش الا 500 جنيه اتصرف',   // ٣١
+      'لا شوفلي اتاكد وشوف المواقع',                        // ٤٠
+      'عايز اعمل موديل زيك بالظبط'                          // ٥٥
+    ];
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([
+      { role: 'assistant', content: 'تمام، معاك.' },
+      { role: 'assistant', content: 'استلمت، هبدأ.' },
+      { role: 'assistant', content: 'استلمت، هبدأ.' },
+      { role: 'assistant', content: 'استلمت، هبدأ.' }
+    ]);
+    model.state.decisionReply = async (messages) => {
+      const line = String(((messages || []).find((m) => m.role === 'user') || {}).content || '');
+      const isTalk = talk.some((t) => line.includes(`«${t}»`));
+      return { role: 'assistant', content: isTalk ? '{"mode":"text","intent":"chat"}' : '{"mode":"text","intent":"request"}' };
+    };
+    const dbFile = path.join(tmpdir('task-gate-'), 'g.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      const sentBefore = () => tg.state.sent.length;
+      for (const text of [...talk, ...work]) {
+        const before = sentBefore();
+        tg.pushMessage(text);
+        await tg.waitForSend(() => sentBefore() > before, 25000);
+      }
+      // المهام بتشتغل في الخلفية: بنستنى لحد ما عددها يستقر
+      const store = openStore(dbFile);
+      const counts = () => ({
+        tasks: Number(store.db.get('SELECT count(*) AS n FROM tasks').n),
+        jobs: Number(store.db.get('SELECT count(*) AS n FROM jobs').n)
+      });
+      for (let i = 0; i < 40 && counts().tasks < work.length; i++) await sleep(250);
+      const after = counts();
+      // كل رسالة اتجاوبت: ٦ رسايل داخلة، ٦ ردود خارجة
+      assert.strictEqual(tg.state.sent.length, talk.length + work.length,
+        'كل رسالة لازم يوصّلها رد: ' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 40))));
+      assert.strictEqual(after.tasks, work.length,
+        `المفروض ${work.length} صف مهمة للطلبات بس، وفيه ${after.tasks} — الكلام عمل صفوف`);
+      assert.strictEqual(after.jobs, 0, `مفيش شغل خلفية مطلوب، وفيه ${after.jobs}`);
+      // ولا واحدة من رسايل الكلام بقت هدف مهمة
+      const objectives = store.db.all('SELECT objective FROM tasks').map((r) => String(r.objective));
+      for (const t of talk) {
+        assert.ok(!objectives.includes(t), `رسالة كلام بقت مهمة: «${t}» — ${JSON.stringify(objectives)}`);
+      }
+      for (const w of work) {
+        assert.ok(objectives.includes(w), `طلب حقيقي مبقاش مهمة: «${w.slice(0, 30)}» — ${JSON.stringify(objectives)}`);
+      }
+      store.db.close();
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 60))).slice(0, 900));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
   });
 
   // ------------------------------------------------------------ التقرير

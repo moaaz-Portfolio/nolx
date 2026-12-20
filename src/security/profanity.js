@@ -25,6 +25,9 @@ const path = require('path');
 // اللي بيحدد الكلمات اللي محتاجة توجيه.
 const DEFAULT_FILE = 'config/profanity.txt';
 const AMBIGUOUS_SECTION = /ملتبس/;
+// قسم الكلمات العادية: بتمنع المطابقة التقريبية، عشان غلطة حرف في شتيمة متبقاش
+// كلمة عادية تتمسح.
+const GUARD_SECTION = /عادي/;
 
 const DIGIT_LETTERS = { '2': 'ء', '3': 'ع', '4': 'ذ', '5': 'خ', '6': 'ط', '7': 'ح', '8': 'ق', '9': 'ص' };
 // الإنجليزي بيتكتب في الجروب بليت سبيك وبحروف مكررة وملزوق: نفس المعالجة،
@@ -79,6 +82,35 @@ function stripEvasion(text) {
     .replace(/[*._\-+\u00B7]+/g, '');
 }
 
+// الغلطة الإملائية: مسافة تعديل واحدة أو اتنين حسب طول الكلمة، زي مفردات
+// الجرس. الكلمات القصيرة (٣ حروف أو أقل) بتتقري بالحرف: «عرض» مش «عرص».
+// والتقريب على الكلمات الواضحة بس — الكلمة الملتبسة اللي فيها غلطة مش بتتمسح.
+function allowedDistance(word) {
+  const n = [...word].length;
+  if (n <= 3) return 0;
+  if (n <= 5) return 1;
+  return 2;
+}
+
+function withinDistance(a, b, max) {
+  if (!max) return false;
+  const x = [...a];
+  const y = [...b];
+  if (Math.abs(x.length - y.length) > max) return false;
+  let prev = new Array(y.length + 1);
+  let cur = new Array(y.length + 1);
+  for (let j = 0; j <= y.length; j += 1) prev[j] = j;
+  for (let i = 1; i <= x.length; i += 1) {
+    cur[0] = i;
+    for (let j = 1; j <= y.length; j += 1) {
+      const cost = x[i - 1] === y[j - 1] ? 0 : 1;
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+    }
+    const t = prev; prev = cur; cur = t;
+  }
+  return prev[y.length] <= max;
+}
+
 // «f*ck» مش حروف متشالة، دي حرف متغطي بنجمة. بنقارن الطول والحروف الظاهرة،
 // والنجمة بتعدي في أي مكان. عشان كده f*ck و f**k و f***k كلهم على fuck.
 function maskedHit(token, word) {
@@ -121,17 +153,21 @@ function loadList(file) {
     const raw = fs.readFileSync(file, 'utf8');
     const words = [];
     const ambiguous = [];
+    const guard = [];
     let section = '';
     for (const line of raw.split(/\r?\n/)) {
       const t = line.trim();
       if (!t || t.startsWith('#')) continue;
       const head = t.match(/^\[(.+)\]$/);
       if (head) { section = head[1]; continue; }
-      (AMBIGUOUS_SECTION.test(section) ? ambiguous : words).push(t);
+      // الملتبسة الأول: عنوانها فيه «عادية» فممكن يتلخبط مع قسم الكلمات العادية.
+      if (AMBIGUOUS_SECTION.test(section)) ambiguous.push(t);
+      else if (GUARD_SECTION.test(section)) guard.push(t);
+      else words.push(t);
     }
-    return { words, ambiguous, source: file };
+    return { words, ambiguous, guard, source: file };
   } catch (_) {
-    return { words: [], ambiguous: [], source: null };
+    return { words: [], ambiguous: [], guard: [], source: null };
   }
 }
 
@@ -143,7 +179,12 @@ function createProfanityFilter({ config, root, logger }) {
   const isLatin = (w) => /[a-z]/i.test(w);
   const words = new Set(list.words.filter((w) => !isLatin(w)).map(normalize).filter(Boolean));
   const ambiguous = new Set(list.ambiguous.filter((w) => !isLatin(w)).map(normalize).filter(Boolean));
-  const latinWords = new Set(list.words.filter(isLatin).map((w) => normalizeLatin(w).replace(/\s+/g, ' ').trim()).filter(Boolean));
+  const latinRaw = new Set(list.words.filter(isLatin).map((w) => String(w).toLowerCase().trim()).filter(Boolean));
+  const latinWords = new Set(list.words.filter(isLatin)
+    .map((w) => normalizeLatin(w).replace(/\s+/g, ' ').trim())
+    // «xxx» لو اتردت لـ«x» بتبقى حرف واحد يطابق أي حاجة، فبنحتفظ بالأصل لها.
+    .filter((w) => w && [...w].length >= 3));
+  const guard = new Set((list.guard || []).flatMap((w) => [normalize(w), normalizeLatin(w)]).filter(Boolean));
   const latinAmbiguous = new Set(list.ambiguous.filter(isLatin).map((w) => normalizeLatin(w).replace(/\s+/g, ' ').trim()).filter(Boolean));
   // الملتبسة بتتحط في القايمة الكبيرة كمان: هي كلمة في القايمة، بس محتاجة
   // إن الرسالة تكون موجهة لحد عشان تتحذف.
@@ -204,9 +245,15 @@ function createProfanityFilter({ config, root, logger }) {
     for (const w of latinWords) {
       const flat = w.replace(/\s+/g, '');
       const tokenHit = latinTokens.includes(w) || (w.includes(' ') && latinSpaced.includes(` ${w} `))
+        || (latinRaw.has(w) && (latinTokens.includes(w) || maskedLatin.includes(w)))
         || maskedLatin.some((t) => maskedHit(t, w));
       const joinedHit = flat.length >= 4 && latinJoined.includes(flat);
-      if (!tokenHit && !joinedHit) continue;
+      let fuzzyHit = false;
+      if (!tokenHit && !joinedHit && !latinAmbiguous.has(w)) {
+        const max = allowedDistance(w);
+        fuzzyHit = latinTokens.some((t) => !guard.has(t) && withinDistance(t, w, max));
+      }
+      if (!tokenHit && !joinedHit && !fuzzyHit) continue;
       if (latinAmbiguous.has(w) && !directed) continue;
       return { hit: true, word: w, ambiguous: latinAmbiguous.has(w) };
     }
@@ -219,7 +266,12 @@ function createProfanityFilter({ config, root, logger }) {
         || letterJoins.includes(word);
       const joinedHit = (word.length >= 4 && joined.includes(word))
         || (franco && word.length >= 4 && francoJoined.includes(word));
-      if (!tokenHit && !joinedHit) continue;
+      let fuzzyHit = false;
+      if (!tokenHit && !joinedHit && !ambiguous.has(word)) {
+        const max = allowedDistance(word);
+        fuzzyHit = tokens.some((t) => !guard.has(t) && withinDistance(t, word, max));
+      }
+      if (!tokenHit && !joinedHit && !fuzzyHit) continue;
       if (ambiguous.has(word) && !directed) continue;
       return { hit: true, word, ambiguous: ambiguous.has(word) };
     }
@@ -229,4 +281,4 @@ function createProfanityFilter({ config, root, logger }) {
   return { check, enabled, size: all.size + latinWords.size + latinAmbiguous.size, ambiguousSize: ambiguous.size, source: list.source };
 }
 
-module.exports = { createProfanityFilter, normalize, normalizeLatin, francoFold, stripEvasion, compactShortRuns, maskedHit, tokenize, loadList, VOCATIVE };
+module.exports = { createProfanityFilter, allowedDistance, withinDistance, normalize, normalizeLatin, francoFold, stripEvasion, compactShortRuns, maskedHit, tokenize, loadList, VOCATIVE };

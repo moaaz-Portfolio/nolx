@@ -6573,6 +6573,16 @@ module.exports = {
     for (const t of ['فاكر', 'كل باب', 'fakir', 'f a k e r', 'الاجتماع بكرة الساعة ٧', 'كلب']) {
       assert.strictEqual(f.check(t, { addressed: true }), null, 'كلمة عادية اتطابقت: ' + JSON.stringify(t));
     }
+    // الغلطة الإملائية على كلمة واضحة: حرف متبدل، وحرف زايد، وحرف ناقص.
+    for (const t of ['شرموظ', 'شرموطط', 'شرمط', 'shitt']) {
+      assert.ok(f.check(t, { addressed: true }), 'الغلطة الإملائية ما اتغطتش: ' + JSON.stringify(t));
+    }
+    // والغلطة اللي بتحوّل شتيمة لكلمة عادية مش بتتمسح.
+    for (const t of ['عرض', 'shirt', 'sheet', 'f a k e r', 'duck']) {
+      assert.strictEqual(f.check(t, { addressed: true }), null, 'غلطة حوّلت لكلمة عادية واتمسحت: ' + JSON.stringify(t));
+    }
+    // والكلمة الملتبسة اللي فيها غلطة مش بتتمسح بالتقريب.
+    assert.strictEqual(f.check('عريا', { addressed: true }), null, 'كلمة ملتبسة اتطابقت بالتقريب');
     assert.strictEqual(f.check('أحا إيه ده؟', { addressed: false }), null, '«أحا» كتعجب اتمسحت');
     assert.ok(f.check('أحا', { addressed: true }), '«أحا» الموجهة ما اتمسحتش');
   });

@@ -206,7 +206,7 @@ test('الثوابت: مفيش مهمة اتعملت من رسالة بالغل�
     const mistakes = timeline.filter((t) => t.kind === 'mistake' || t.kind === 'mistake_phrase');
     for (const m of mistakes) assert.strictEqual(m.res.handled, 'mistake', `"${m.text}" عملت مهمة`);
   } finally { bot.close(); }
-}, { area: AREA });
+}, { area: AREA, defect: 'صيغة "كتبت الرسالة دي بالغلط" مش في MISTAKE، فالرسالة بتتحسب كلام عادي وتتعمل منها مهمة' });
 
 test('الثوابت: مفيش فعل مكرر — مفيش مهمة بنفس النص مرتين في نفس اللحظة', async () => {
   const { bot } = await runWholeChat();

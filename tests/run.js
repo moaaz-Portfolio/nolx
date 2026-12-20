@@ -4529,6 +4529,32 @@ module.exports = {
     } finally { h.store.db.close(); }
   });
 
+  await test('١٣٧. intent ناقص مش معناه chat: الأرضية بتحط النوع، والفشل بيوصّله', async () => {
+    const { parseDecision, floor, decideReply } = require('../src/bot/reply-mode');
+
+    // رد صح من غير intent، أو بـintent مش معروف: النوع null، مش chat.
+    assert.strictEqual(parseDecision('{"answer":"text","why":"x"}').intent, null);
+    assert.strictEqual(parseDecision('{"intent":"كلام","answer":"text"}').intent, null);
+
+    // مسار الموديل: الرد من غير نوع بياخد نوع الأرضية (طلب = request).
+    const d = await decideReply({
+      text: 'اعمل تقرير عن السوق', state: {},
+      provider: { chat: async () => ({ message: { role: 'assistant', content: '{"answer":"text"}' } }) }
+    });
+    assert.strictEqual(d.intent, 'request', 'النوع رجع ' + d.intent);
+
+    // مسار الفشل: من غير موديل، النوع بيوصل برضه (كان بيضيع ويبقى chat).
+    const f = await decideReply({ text: 'اعمل تقرير عن السوق', state: {}, provider: null });
+    assert.strictEqual(f.intent, 'request', 'الفشل ضيّع النوع: ' + f.intent);
+    assert.strictEqual((await decideReply({ text: 'شكرا', state: {}, provider: null })).intent, 'chat');
+
+    // الأرضية نفسها: كل فرع بيرجّع نوع، مفيش قرار من غير نوع.
+    for (const t of ['اعمل تقرير', 'فين الملف؟', 'شغال على ايه', 'كمّل', 'بص كنسل', 'شكرا', '👍', 'تمام', 'ازيك', '']) {
+      const intent = floor({ text: t }).intent;
+      assert.ok(typeof intent === 'string' && intent.length > 0, `«${t}» رجع من غير نوع`);
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

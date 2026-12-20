@@ -222,9 +222,10 @@ function parseDecision(content) {
   // راوتر النوع)، عشان نداء واحد يخدم الاتنين.
   const answer = { text: 'text', react: 'react', reaction: 'react', silence: 'silence', silent: 'silence' }[answerRaw];
   if (!answer) return null;
-  const intent = INTENTS.includes(String(obj.intent || '').trim().toLowerCase())
-    ? String(obj.intent).trim().toLowerCase()
-    : 'chat';
+  // مفيش intent ≠ chat: النوع الغايب بيرجع null، والقرار بياخد نوع الأرضية.
+  // «الموديل قال chat» و«الموديل مقالش» مش نفس الحاجة.
+  const rawIntent = String(obj.intent || '').trim().toLowerCase();
+  const intent = INTENTS.includes(rawIntent) ? rawIntent : null;
   const why = String(obj.why || '').replace(/\s+/g, ' ').trim().slice(0, 120);
   if (answer !== 'react') return { intent, mode: answer, emoji: null, why };
   const emoji = String(obj.emoji || '').trim();
@@ -257,6 +258,7 @@ function speakOnFailure(decision, text) {
   if (decision && decision.mode === 'text') {
     return {
       mode: 'text', kind: decision.kind, why: `${decision.why}+failure`,
+      intent: decision.intent || (s.request || s.question ? 'request' : 'chat'),
       emoji: null, fallbackText: null, say: null
     };
   }
@@ -266,6 +268,7 @@ function speakOnFailure(decision, text) {
     : (s.thanks ? copy.chat.thanksBack : copy.chat.gotIt);
   return {
     mode: 'text', kind: decision ? decision.kind : 'other', why: `${decision ? decision.why : 'no_floor'}+failure`,
+    intent: (decision && decision.intent) || (s.request || s.question ? 'request' : 'chat'),
     emoji: null, fallbackText: line, say: line
   };
 }
@@ -277,7 +280,10 @@ async function decideReply({ text, state = {}, provider = null, cost = null, log
   const base = floor({ text, state });
   // كل قرار بيعدي من هنا: القدرة، وسطر الكلام لو القرار كلام.
   const finish = (d, source) => {
-    let out = { intent: d.intent || 'chat', ...applyCapability(d, text, state) };
+    let out = { ...applyCapability(d, text, state) };
+    // مفيش نوع من اللي قرر = نوع الأرضية، مش chat بالافتراضي. (الترتيب مهم:
+    // نوع null جاي من القرار مينفعش يمسح نوع الأرضية.)
+    out = { ...out, intent: out.intent || base.intent || null };
     // answer هو نفس mode — الاسم المشترك مع راوتر النوع (نداء واحد للاتنين).
     out = { ...out, answer: out.mode };
     if (out.mode === 'text' && !out.say) {
@@ -333,7 +339,7 @@ async function decideReply({ text, state = {}, provider = null, cost = null, log
   // فيه مهمة واقفة = كمّل. مفيش = مفيش حاجة تتكمل، فكلام. وفي الحالتين
   // رياكت أو سكوت بيسيبوا المهمة واقفة، فبيتحولوا كلام.
   if (isContinueDirective(text) && !state.running && parsed.mode !== 'text') {
-    const kind = parked ? 'continue_resume' : 'continue_nothing';
+    const kind = state.parked ? 'continue_resume' : 'continue_nothing';
     if (logger) logger.warn(`قرار الرد: الموديل قال ${parsed.mode} على «استمر» — اتحول لكلام (${kind})`);
     return done({ mode: 'text', kind, why: `guarded:${parsed.mode}`, emoji: null, fallbackText: null }, 'model_guarded');
   }

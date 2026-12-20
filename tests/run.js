@@ -767,8 +767,9 @@ module.exports = {
       tg.pushMessage('مهمة طويلة');
       await fakes.waitUntil(() => model.state.served >= 2, 10000);
       tg.pushMessage('/stop');
-      const stopped = await tg.waitForSend((m) => String(m.text || '').includes('وقفت المهمة'), 10000);
-      assert.ok(stopped.text.includes('وقفت المهمة'));
+      // الصياغة اتغيرت لما /stop بقى يوقف شغل الخلفية كمان: "وقفت: المهمة #N، الشغل #M"
+      const stopped = await tg.waitForSend((m) => /وقفت[:\s]/.test(String(m.text || '')) && String(m.text || '').includes('#1'), 10000);
+      assert.ok(/وقفت/.test(stopped.text) && stopped.text.includes('المهمة #1'));
       await sleep(1200); // لو الحلقة كانت بتكمّل، هتبان هنا
 
       const served = model.state.served;
@@ -809,8 +810,9 @@ module.exports = {
       tg.pushMessage('مهمة طويلة');
       await fakes.waitUntil(() => model.state.served >= 2, 10000);
       tg.pushMessage('بس');
-      const stopped = await tg.waitForSend((m) => String(m.text || '').includes('وقفت المهمة'), 10000);
-      assert.ok(stopped.text.includes('وقفت المهمة'));
+      // الصياغة اتغيرت لما /stop بقى يوقف شغل الخلفية كمان: "وقفت: المهمة #N، الشغل #M"
+      const stopped = await tg.waitForSend((m) => /وقفت[:\s]/.test(String(m.text || '')) && String(m.text || '').includes('#1'), 10000);
+      assert.ok(/وقفت/.test(stopped.text) && stopped.text.includes('المهمة #1'));
       await sleep(1000);
       assert.ok(model.state.served < 5, `الموديل اتنادى ${model.state.served} مرات بعد "بس"`);
 
@@ -3862,6 +3864,53 @@ module.exports = {
       store.db.close();
     } finally {
       debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 80))).slice(0, 700));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('١٢٨. /stop بيوقف شغل الخلفية كمان، عند حدوة خطوة، برسالة واحدة', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([async ({ messages }) => {
+      const users = messages.filter((m) => m.role === 'user').map((m) => String(m.content || ''));
+      const last = users[users.length - 1] || '';
+      const used = messages.some((m) => m.role === 'tool');
+      if (/بتشتغل على شغل في الخلفية/.test(last)) {
+        await sleep(700);
+        if (!used) return fakes.toolCall('s1', 'read_url', { url: 'https://example.com' });
+        return { role: 'assistant', content: 'خلصت.' };
+      }
+      if (/اعمل شغل/.test(last) && !used) {
+        return fakes.toolCall('j1', 'start_job', { goal: 'شغل طويل', steps: ['هات عنوان example.com', 'هات عنوان ويكيبيديا', 'هات عنوان تالت'] });
+      }
+      return { role: 'assistant', content: 'تمام.' };
+    }]);
+    const dbFile = path.join(tmpdir('job-stop-'), 'a.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile,
+      NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0', JOBS_TICK_SEC: '1'
+    }), tg);
+    await bot.ready;
+    const store = openStore(dbFile);
+    try {
+      tg.pushMessage('اعمل شغل طويل في الخلفية من ٣ خطوات');
+      await fakes.waitUntil(() => store.db.get("SELECT status FROM jobs WHERE id = 1 AND status = 'running'"), 20000);
+      const before = tg.state.sent.length;
+      tg.pushMessage('/stop');
+      const reply = await tg.waitForSend((m) => /وقفت/.test(String(m.text || '')), 20000);
+      assert.ok(/الشغل #1/.test(String(reply.text)), 'الرسالة لازم تقول إن الشغل وقف: ' + String(reply.text).slice(0, 200));
+      assert.ok(/بتخلص الأول|حدوة|نص كتابة/.test(String(reply.text)), 'لازم تقول إن الخطوة الحالية بتخلص الأول: ' + String(reply.text).slice(0, 200));
+      await sleep(2500);
+      const job = store.db.get('SELECT status, last_error, step_index FROM jobs WHERE id = 1');
+      assert.strictEqual(job.status, 'cancelled', 'حالة الشغل: ' + JSON.stringify(job));
+      assert.ok(/صاحبه|الشات/.test(String(job.last_error || '')), 'السبب لازم ينسب الإلغاء لصاحبه: ' + job.last_error);
+      // رسالة واحدة بس عن الإيقاف
+      const stops = tg.state.sent.slice(before).filter((m) => /وقفت/.test(String(m.text || '')));
+      assert.strictEqual(stops.length, 1, 'رسايل الإيقاف: ' + stops.length);
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 70))).slice(0, 700));
+      store.db.close();
       await bot.stop();
       await tg.close();
       await model.close();

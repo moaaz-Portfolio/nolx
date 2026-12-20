@@ -182,7 +182,7 @@ async function main() {
   scheduler.start(30000);
 
   const commands = createCommands({
-    config, tasks, facts, conversations, cost, registry, recovery, approvals, agent, tg: channels, logger, progress
+    config, tasks, facts, conversations, cost, registry, recovery, approvals, agent, tg: channels, logger, progress, jobs
   });
 
   // المتابعة: رسالة واحدة أول التشغيل لو فيه حلقة مستحقة، وبعدها مؤقّت بيسكت لو مفيش حاجة.

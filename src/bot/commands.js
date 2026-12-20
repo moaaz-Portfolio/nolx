@@ -12,6 +12,7 @@ const HELP = [
   '/stop — وقف المهمة الحالية',
   '/unstick — فصل أي شغل عالق أو موافقة مستنية (مفتاح الطوارئ)',
   '/resume — استكمال مهمة اتقطعت',
+  '/jobs — الشغل اللي شغال في الخلفية دلوقتي',
   '/history — آخر المهام',
   '/memory — الحقائق المحفوظة',
   '/clear — مسح سياق المحادثة',
@@ -21,7 +22,7 @@ const HELP = [
   'ابعت أي طلب عادي وأنا هنفذه بالأدوات. لو محتاج موافقة، هتوصلك أزرار.'
 ].join('\n');
 
-function createCommands({ config, tasks, facts, conversations, cost, registry, recovery, approvals, agent, tg, logger, progress }) {
+function createCommands({ config, tasks, facts, conversations, cost, registry, recovery, approvals, agent, tg, logger, progress, jobs = null }) {
   async function handle(command, ctx) {
     const { chatId } = ctx;
     switch (command) {
@@ -65,13 +66,37 @@ function createCommands({ config, tasks, facts, conversations, cost, registry, r
 
       case '/stop': {
         const task = tasks.current(chatId);
-        if (!task) return 'مفيش مهمة شغالة عشان أوقفها.';
-        // العلم ده هو اللي الحلقة بتقراه. من غيره المهمة كانت بتكمّل شغل
-        // والحالة في قاعدة البيانات بس هي اللي بتتغير.
-        control.cancel(task.id);
-        tasks.setStatus(task.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' });
-        approvals.audit(task.id, 'task.stopped', 'by owner', 'owner');
-        return `وقفت المهمة #${task.id}.`;
+        const stopped = [];
+        if (task) {
+          // العلم ده هو اللي الحلقة بتقراه. من غيره المهمة كانت بتكمّل شغل
+          // والحالة في قاعدة البيانات بس هي اللي بتتغير.
+          control.cancel(task.id);
+          tasks.setStatus(task.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' });
+          approvals.audit(task.id, 'task.stopped', 'by owner', 'owner');
+          stopped.push(`المهمة #${task.id}`);
+        }
+        // شغل في الخلفية في الشات ده بيتوقف كمان. الخطوة اللي شغالة دلوقتي
+        // بتخلص عند أول أداة (مفيش قطع في نص كتابة)، وبعدها الشغل بيقف.
+        if (jobs) {
+          for (const job of jobs.active().filter((j) => String(j.chat_id) === String(chatId))) {
+            if (job.task_id) control.cancel(job.task_id);
+            jobs.cancel(job.id, 'اتلغى بأمر صاحبها من الشات');
+            approvals.audit(job.task_id || null, 'job.cancelled', { jobId: job.id }, 'owner');
+            stopped.push(`الشغل #${job.id}`);
+          }
+        }
+        if (!stopped.length) return 'مفيش مهمة أو شغل شغال عشان أوقفه.';
+        const tail = jobs && stopped.some((x) => x.startsWith('الشغل'))
+          ? '\nالخطوة اللي كانت شغالة بتخلص الأول (مفيش قطع في نص كتابة)، وبعدها الشغل بيقف خلاص.'
+          : '';
+        return `وقفت: ${stopped.join('، ')}.${tail}`;
+      }
+
+      case '/jobs': {
+        if (!jobs) return 'مفيش مدير شغل في التشغيل ده.';
+        const rows = jobs.active().filter((j) => String(j.chat_id) === String(chatId));
+        if (!rows.length) return 'مفيش شغل شغال في الشات ده.';
+        return rows.map((j) => `#${j.id} [${j.status}] ${String(j.goal).slice(0, 80)} — خطوة ${Number(j.step_index) + 1}`).join('\n');
       }
 
       case '/unstick': {

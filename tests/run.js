@@ -123,7 +123,7 @@ async function main() {
     const expected = ['ask_user', 'browser_click', 'browser_close', 'browser_expect', 'browser_extract',
       'browser_fill_form', 'browser_open', 'browser_read', 'browser_screenshot', 'browser_scroll',
       'browser_select', 'browser_snapshot', 'browser_tabs', 'browser_type', 'browser_upload',
-      'browser_wait_for', 'list_files', 'view_image', 'plan', 'read_file', 'read_url', 'recall', 'remember',
+      'browser_wait_for', 'list_files', 'view_image', 'read_document', 'plan', 'read_file', 'read_url', 'recall', 'remember',
       'run_command', 'run_python', 'schedule_task', 'site_login', 'web_search', 'write_file',
       'note_loop', 'close_loop', 'note_resume', 'start_job', 'job_status', 'sysinfo'];
     for (const name of expected) assert.ok(tools.has(name), `ناقصة أداة: ${name}`);
@@ -3128,7 +3128,7 @@ module.exports = {
     assert.ok(botSec < jobSec, `مهلة البوت ${botSec} لازم تكون أقل من مهلة الـjob ${jobSec}`);
     // لازم يفضل وقت كافي لـstop browser + encrypt + save + verify
     assert.ok(jobSec - botSec >= 300, `الفارق ${jobSec - botSec} ثانية مش كفاية لخطوات الحفظ`);
-    assert.strictEqual(botSec, 18000, 'المهلة لازم تكون 18000 زي ما اتحدد');
+    assert.strictEqual(botSec, 21000, 'المهلة 21000 عشان ساعة الموت في آخر كل تشغيل تبقى أصغر');
   });
 
   await test('١٠١. صورة QR: بتتمسح بعد الإرسال، ومبتطلعش غير لما الربط يفشل فعلاً', async () => {
@@ -3583,6 +3583,48 @@ module.exports = {
     const ctxList = { config: { security: { allowedHosts: ['example.com'] }, search: {}, model: {} }, task: { id: 1 }, cost: null };
     const other = await readUrl.handler({ url: 'https://not-example.org/x' }, ctxList);
     assert.ok(/مش في القايمة المسموحة/.test(String(other)), 'بره القايمة لازم يترفض: ' + String(other).slice(0, 120));
+  });
+
+  await test('١١٨. قراءة مستندات: PDF وWord ونص، واللي مش مدعوم بيقول كده', async () => {
+    const tool = require('../src/tools/documents')[0];
+    const dir = tmpdir('docs-');
+    const ctx = { config: { storage: { output: dir } } };
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'مرحبا، ده نص عادي');
+    const txt = await tool.handler({ filename: 'a.txt' }, ctx);
+    assert.ok(String(txt).includes('مرحبا'), String(txt).slice(0, 100));
+
+    const content = 'BT /F1 18 Tf 30 150 Td (Invoice 1250 EGP total) Tj ET';
+    const objs = [
+      '<</Type/Catalog/Pages 2 0 R>>',
+      '<</Type/Pages/Kids[3 0 R]/Count 1>>',
+      '<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 300]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>',
+      '<</Length ' + Buffer.byteLength(content) + '>>stream\n' + content + '\nendstream',
+      '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>'
+    ];
+    let pdf = '%PDF-1.4\n';
+    const offs = [];
+    objs.forEach((o, i) => { offs.push(pdf.length); pdf += (i + 1) + ' 0 obj\n' + o + '\nendobj\n'; });
+    const xref = pdf.length;
+    pdf += 'xref\n0 ' + (objs.length + 1) + '\n0000000000 65535 f \n' + offs.map((o) => String(o).padStart(10, '0') + ' 00000 n \n').join('');
+    pdf += 'trailer\n<</Size ' + (objs.length + 1) + '/Root 1 0 R>>\nstartxref\n' + xref + '\n%%EOF\n';
+    fs.writeFileSync(path.join(dir, 'b.pdf'), pdf);
+    const pdfOut = await tool.handler({ filename: 'b.pdf' }, ctx);
+    assert.ok(/Invoice 1250 EGP/.test(String(pdfOut)), 'نص الـPDF لازم يطلع: ' + String(pdfOut).slice(0, 160));
+
+    assert.ok(/مش موجود/.test(String(await tool.handler({ filename: 'nope.pdf' }, ctx))));
+    fs.writeFileSync(path.join(dir, 'x.zip'), 'PK');
+    assert.ok(/مش عارف أقرا/.test(String(await tool.handler({ filename: 'x.zip' }, ctx))));
+    assert.ok(/خارج المجلد/.test(String(await tool.handler({ filename: '../etc/passwd' }, ctx))));
+  });
+
+  await test('١١٩. الكلام العادي مبيبلعش فلوس ولا لينكات ولا أسئلة', async () => {
+    const g = require('../src/ai/guards');
+    assert.strictEqual(g.isCasual('شوف الفلوس اللي في حسابي'), false, 'سؤال فلوس مش كلام عادي');
+    assert.strictEqual(g.isCasual('https://example.com/x'), false, 'لينك لوحده مش كلام عادي');
+    assert.strictEqual(g.isCasual('شوف اللينك ده'), false);
+    assert.strictEqual(g.isCasual('بكام؟'), false);
+    assert.strictEqual(g.isCasual('zxcvbn'), true);
+    assert.strictEqual(g.isCasual('تمام'), true);
   });
 
   // ------------------------------------------------------------ التقرير

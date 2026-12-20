@@ -155,8 +155,14 @@ function looksLikeStatusQuestion(text) {
 }
 
 // كلام عادي مش محتاج أدوات: قصير ومفيهوش كلمة شغل.
+// حاجات مينفعش تكون "كلام عادي" حتى لو قصيرة: فلوس، لينك، سؤال، وقت/موعد.
+// الكلام العادي بيشتغل من غير أدوات، فلو دخل فيه سؤال عن فلوس الإجابة تبقى
+// تخمين من غير ما أي أداة تشتغل.
+const NOT_CASUAL = /(جنيه|ج\.م|دولار|ريال|درهم|دينار|يورو|egp|usd|sar|aed|eur|https?:\/\/|www\.|\?|؟|بكام|سعر|رصيد|حسابي|فلوس|امتى|إمتى|فين|ازاي|إزاي|كام)/i;
+
 function isCasual(text) {
   const t = normalize(text);
+  if (NOT_CASUAL.test(t)) return false;
   if (!t) return true;
   if (CASUAL.test(t)) return true;
   const w = words(t);

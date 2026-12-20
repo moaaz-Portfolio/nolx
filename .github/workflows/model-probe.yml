@@ -69,4 +69,5 @@ jobs:
           MODEL_NAME: ${{ inputs.client_model || vars.BENCH_MODEL_NAME || 'gemini-helium' }}
           MODEL_BASE_URL: ${{ vars.BENCH_MODEL_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
           REASONING_EFFORT: low
+          DECISION_TIMEOUT_MS: ${{ inputs.decision_timeout_ms || '3500' }}
         run: node scripts/probe-decision.js

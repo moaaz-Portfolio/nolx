@@ -20,10 +20,12 @@ async function main() {
   const config = load();
   const logger = { info() {}, warn() {}, error() {}, debug() {} };
   const provider = createProvider(config, logger);
+  const timeoutMs = Number(process.env.DECISION_TIMEOUT_MS || 3500);
+  console.log(`مهلة القرار: ${timeoutMs}ms`);
   let fromModel = 0;
   const sources = [];
   for (const s of SAMPLES) {
-    const d = await decideReply({ text: s.text, state: s.state, provider, logger });
+    const d = await decideReply({ text: s.text, state: s.state, provider, logger, timeoutMs });
     if (String(d.source).startsWith('model')) fromModel++;
     sources.push(d.source);
     console.log(JSON.stringify({ text: s.text, intent: d.intent, answer: d.answer, source: d.source, why: d.why || null, ms: d.ms }));

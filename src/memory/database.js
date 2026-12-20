@@ -324,6 +324,42 @@ CREATE TABLE IF NOT EXISTS job_messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_job_messages_pending ON job_messages(status, id);
+
+-- دروس البوت عن نفسه: إيه اللي فشل وإيه اللي نفع. بتتقرا قبل أي شغل جديد
+-- على كوده، والكتابة فيها خطر 3 (تغيير في الحالة المحفوظة).
+CREATE TABLE IF NOT EXISTS dev_lessons (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER,
+  topic TEXT NOT NULL,
+  lesson TEXT NOT NULL,
+  evidence TEXT,
+  tags TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_dev_lessons_topic ON dev_lessons(topic, id);
+
+-- فجوات القدرة: مهمة البوت مش قادر يعملها، وإيه القدرة الناقصة، وإيه الأداة
+-- اللي اتبنت عشانها، والنتيجة قبل وبعد. ده سجل الحلقة اللي بيشتغل بيها على نفسه.
+CREATE TABLE IF NOT EXISTS dev_gaps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER,
+  task_text TEXT NOT NULL,
+  capability TEXT NOT NULL,
+  detail TEXT,
+  probe_tool TEXT,
+  probe_args TEXT,
+  before_result TEXT,
+  after_result TEXT,
+  tool_built TEXT,
+  status TEXT NOT NULL DEFAULT 'open',
+  notes TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_dev_gaps_status ON dev_gaps(status, id);
 `;
 
 function initSchema(db) {

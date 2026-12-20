@@ -5706,6 +5706,22 @@ module.exports = {
     }
   });
 
+  await test('١٦٩. حارس المبالغ بيشوف الرقم من غير كلمة عملة: ١٣٠٠ و«ال ٢٥٠» و«٤ مليون»', async () => {
+    // الجرد لقى ٣ مبالغ من رسايله الحقيقية (٢٤، ٨٢، ٢٢٠) بتعدي الحارس لأن
+    // مفيش كلمة جنيه/دولار جنبها. الرقم اللي بيتصرف عليه رقم مهم زي السعر.
+    const g = require('../src/ai/guards');
+    assert.deepStrictEqual(g.moneyAmounts('ليهههه المطبوعه 1300'), ['1300'], 'رقم كبير من غير عملة');
+    assert.deepStrictEqual(g.moneyAmounts('يعني ال 250 هيكفوا؟'), ['250'], '«ال ٢٥٠»');
+    assert.deepStrictEqual(g.moneyAmounts('4 مليون دي كام اوضه'), ['4'], '«٤ مليون»');
+    assert.deepStrictEqual(g.moneyAmounts('المطبوعه بـ1300 جنيه'), ['1300'], 'مبلغ بعملة');
+    assert.deepStrictEqual(g.moneyAmounts('1500 جنيه و 200 دولار'), ['1500', '200'], 'مبلغين بعملتين');
+    // أرقام صغيرة مش مبالغ: العدد والخطوات مش فلوس
+    assert.deepStrictEqual(g.moneyAmounts('3 خطوات و 5 نتائج'), [], 'أرقام صغيرة');
+    assert.deepStrictEqual(g.moneyAmounts('تمام، معاك.'), [], 'مفيش أرقام');
+    // رقم قاله هو بنفسه مش ادعاء — ده بيتحسب في الوكيل بمقارنة كلامه، مش هنا
+    assert.deepStrictEqual(g.moneyAmounts('ابحث معيش الا 500 جنيه'), ['500'], 'مبلغ قاله هو');
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

@@ -4,6 +4,7 @@
 // بينادوا نفس الدالة، فالنتيجة: نفس إنشاء المهمة، نفس حلقة الأدوات، نفس
 // بوابة الموافقة، ونفس قاعدة "رسالة داخلة = رد واحد خارج".
 const control = require('../services/control');
+const copy = require('./copy');
 const { looksLikeInstructionDump, looksLikeStatusQuestion, NEUTRAL } = require('../ai/guards');
 
 // كلمات الإيقاف بالكلام العادي. مطابقة الكلمة كاملة بس، عشان "بس" في وسط جملة
@@ -34,14 +35,34 @@ function createHandler({
   const queuedAcks = new Map();
   // آخر رد اتبعت في مسار "الشغل شغال": نفس الجملة مرتين ورا بعض ممنوعة
   const lastBusyReply = new Map();
+  // كام مرة ردينا على كلام عادي وهو شغال، عشان الصيغة تتغير مش تتكرر
+  const busyGreets = new Map();
+  // نفس الجملة مرتين ورا بعض ممنوعة: التانية بتقول الحقيقة في سطر واحد.
   function busyReply(chatId, text) {
     const key = String(chatId);
     const prev = lastBusyReply.get(key);
-    const out = text === prev
-      ? 'مفيش جديد من آخر مرة سألت — لسه على نفس الحاجة. هبعتلك أول ما يبقى فيه نتيجة.'
-      : text;
+    const out = text === prev ? copy.chat.noNews : text;
     lastBusyReply.set(key, out);
     return out;
+  }
+
+  // إيه اللي بيحصل دلوقتي فعلاً: شغال، واقف مستني موافقة، واقف مش شغال، أو مفيش حاجة.
+  function busyState(chatId, task) {
+    const pending = db.get(
+      `SELECT id FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [String(chatId)]
+    );
+    if (pending) return 'approval';
+    if (task && task.status === 'running') return 'running';
+    if (task) return 'paused';
+    return 'idle';
+  }
+
+  // وصف الفعل اللي مستني موافقة، بكلام عادي بدل اسم الأداة
+  function actionOf(toolName, argsJson) {
+    let args = {};
+    try { args = JSON.parse(argsJson || '{}'); } catch (_) {}
+    const tool = registry && typeof registry.get === 'function' ? registry.get(toolName) : null;
+    return copy.approvals.actionFor({ name: toolName, args, description: tool && tool.description });
   }
 
   async function handleInbound({ chatKey, fromId, text: rawText, isOwner, channel = 'telegram', displayName = null, username = null }) {
@@ -84,7 +105,7 @@ function createHandler({
     if (text) incomingId = conversations.addMessage({ conversationId: conversation.id, chatId, role: 'user', content: text });
 
     if (!text) {
-      await channels.sendMessage(chatId, 'ابعت نص. الصور والملفات مش مدعومة كمدخل لسه.');
+      await channels.sendMessage(chatId, copy.chat.emptyMessage);
       return { handled: 'empty' };
     }
 
@@ -98,11 +119,11 @@ function createHandler({
           conversations.addMessage({ conversationId: conversation.id, chatId, role: 'assistant', content: out });
           await channels.sendMessage(chatId, out);
         } else {
-          await channels.sendMessage(chatId, `أمر مش معروف: ${cmd}\n${commands.HELP}`);
+          await channels.sendMessage(chatId, copy.chat.unknownCommand(cmd));
         }
       } catch (err) {
         logger.error('command failed', cmd, err.message);
-        await channels.sendMessage(chatId, `حصل خطأ في تنفيذ الأمر: ${err.message}`);
+        await channels.sendMessage(chatId, copy.chat.commandFailed);
       }
       return { handled: 'command', command: cmd };
     }
@@ -115,7 +136,7 @@ function createHandler({
         control.cancel(running.id);
         tasks.setStatus(running.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' });
         approvals.audit(running.id, 'task.stopped', 'بالكلام: ' + text.slice(0, 40), 'owner');
-        await channels.sendMessage(chatId, `وقفت المهمة #${running.id}.`);
+        await channels.sendMessage(chatId, copy.chat.stopped);
         return { handled: 'stopped', taskId: running.id };
       }
     }
@@ -142,7 +163,7 @@ function createHandler({
       } catch (_) {}
       try { if (loops) loops.closeQuestions(chatId, 'mistake'); } catch (_) {}
       approvals.audit(null, 'chat.mistake', text.slice(0, 120), 'owner');
-      await channels.sendMessage(chatId, 'تمام، مشيت عليها. مفيش حاجة مستنية منك دلوقتي.');
+      await channels.sendMessage(chatId, copy.chat.mistake);
       return { handled: 'mistake', cancelled };
     }
 
@@ -151,7 +172,7 @@ function createHandler({
     if (human.has(`ask:${chatId}`)) {
       human.resolve(`ask:${chatId}`, text);
       const active = activeReporters.get(chatId);
-      if (active) await active.status('وصلني ردك، بكمّل…');
+      if (active) await active.status(copy.chat.answerAck);
       else await channels.sendChatAction(chatId, 'typing');
       return { handled: 'answer' };
     }
@@ -182,20 +203,29 @@ function createHandler({
         const word = decision === 'no' ? 'رفض' : 'موافق';
         if (givenId !== pending.id) {
           await channels.sendMessage(chatId,
-            `الطلب ده خطر ${pending.risk} (${pending.tool_name}). عشان أتأكد إنك بتوافق عليه هو بالظبط، اكتب:\n${word} ${pending.id}`);
+            copy.chat.approvalNeedsId({ action: actionOf(pending.tool_name, pending.args_json), id: pending.id }));
           return { handled: 'approval_needs_id', approvalId: pending.id };
         }
         if (pending.expires_at && Date.parse(pending.expires_at) < Date.now()) {
           db.run("UPDATE approvals SET status = 'expired', decided_at = ? WHERE id = ? AND status = 'pending'", [new Date().toISOString(), pending.id]);
-          await channels.sendMessage(chatId, 'الطلب ده انتهى وقته ومش هينفذ. لو لسه محتاجه، قولي وأنا هبعته تاني.');
+          await channels.sendMessage(chatId, copy.chat.approvalExpired || 'الطلب ده انتهى وقته ومش هينفذ. لو لسه محتاجه، قولي وأنا هبعته تاني.');
           return { handled: 'approval_expired', approvalId: pending.id };
+        }
+        if (givenId !== null && givenId !== pending.id) {
+          await channels.sendMessage(chatId,
+            copy.chat.approvalUnknownId({ given: givenId, action: actionOf(pending.tool_name, pending.args_json), id: pending.id }));
+          return { handled: 'approval_unknown_id', approvalId: pending.id };
         }
         // القرار في الجدول كمان، عشان أي عامل شغال في عملية تانية يشوفه
         try { approvals.decide(pending.id, decision, 'owner'); } catch (_) {}
         human.resolve(`approval:${pending.id}`, decision);
-        await channels.sendMessage(chatId, decision === 'yes' ? 'ماشي، بنفذ.' : 'اترفض، مش هنفذ.');
+        await channels.sendMessage(chatId, decision === 'yes' ? copy.chat.approvalAccepted : copy.chat.approvalRefused);
         return { handled: 'approval', approvalId: pending.id, decision };
       }
+      // قال كلمة موافقة ومفيش طلب مستني: بنقولها له صريح بدل ما نسيبها
+      // تتفسر على إنها رسالة عادية أو تتجاهل.
+      await channels.sendMessage(chatId, copy.chat.noPendingApproval);
+      return { handled: 'approval_none' };
     }
 
     // الشات مش بيتقفل وهو شغال: سؤال عن الحالة بيتجاوب على طول من حالة
@@ -206,14 +236,21 @@ function createHandler({
         await channels.sendMessage(chatId, busyReply(chatId, statusLine(running)));
         return { handled: 'status', taskId: running ? running.id : null };
       }
+      // كلام عادي (سلام، هزار، رد قصير) وسط شغل: بيتجاوب عليه بكلام، ومش
+      // بيتحول لمهمة في الطابور ورا الشغل الحالي.
+      if (isCasual(text)) {
+        const seen = (busyGreets.get(String(chatId)) || 0) + 1;
+        busyGreets.set(String(chatId), seen);
+        const greeting = copy.chat.greetingWhileBusy({ objective: running ? running.objective : '', again: seen > 1 });
+        await channels.sendMessage(chatId, busyReply(chatId, greeting));
+        return { handled: 'casual_while_busy' };
+      }
       // تأكيد واحد للمهمة الشغالة. أي رسالة تانية بتاخد حالة حقيقية من الشغل
       // الحالي بدل ما تسمع نفس الجملة تاني — ده اللي كان بيقفل عليه الباب.
       // اسم المهمة الحقيقية بس، ومن غير أقواس فيها كلامه هو. ولو مفيش شغل
       // شغال فعلاً، مبنقولش إننا مشغولين.
-      const isBusy = !!(running && running.status === 'running');
-      const queuedAckText = isBusy
-        ? 'وصلتني. هبدأ فيها أول ما أخلص اللي في إيدي.'
-        : 'وصلتني. مفيش حاجة شغالة دلوقتي، فهبدأ فيها على طول.';
+      const state = busyState(chatId, running);
+      const queuedAckText = copy.chat.queuedAck({ request: text, state });
       const alreadyAcked = running && queuedAcks.get(chatId) === running.id;
       if (!alreadyAcked && running) queuedAcks.set(chatId, running.id);
       await channels.sendMessage(chatId, busyReply(chatId, alreadyAcked ? statusLine(running) : queuedAckText));
@@ -230,17 +267,23 @@ function createHandler({
   // خلصت المهمة: العلم بيتشال، فأول رسالة في المهمة الجديدة ليها تأكيدها
   function clearQueuedAck(chatId) {
     queuedAcks.delete(String(chatId));
+    busyGreets.delete(String(chatId));
+    lastBusyReply.delete(String(chatId));
   }
 
   function statusLine(task) {
-    if (!task) return 'مفيش حاجة شغالة دلوقتي.';
+    if (!task) return copy.chat.statusNothing;
     let p = { steps: 0, toolCalls: 0 };
     try { p = tasks.progress(task.id); } catch (_) {}
     const started = Date.parse(task.created_at);
     const mins = Number.isFinite(started) ? Math.max(0, Math.round((Date.now() - started) / 60000)) : null;
-    const last = task.last_success ? `\nآخر حاجة خلصتها: ${String(task.last_success).slice(0, 140)}` : '';
-    return `شغال دلوقتي على: ${String(task.objective).slice(0, 120)}\n` +
-      `${p.steps} خطوة مسجلة، ${p.toolCalls} أداة اتنفذت${mins === null ? '' : `، بقالي ${mins} دقيقة`}${last}`;
+    return copy.chat.statusLine({
+      objective: task.objective,
+      steps: p.steps,
+      minutes: mins,
+      last: task.last_success || '',
+      waiting: busyState(task.chat_id || '', task) === 'approval'
+    });
   }
 
   async function runTask({ chatId, text, userId, conversationId, casual = false, channel = null, messageId = null }) {
@@ -321,7 +364,7 @@ function createHandler({
       logger.error('task failed', task.id, err.stack || err.message);
       tasks.recordError({ taskId: task.id, toolName: 'agent', method: 'run', error: err.message, errorClass: 'unknown' });
       tasks.setStatus(task.id, 'failed', { last_error: String(err.message).slice(0, 300) });
-      await reporter.finish(`حصل خطأ غير متوقع وأنا بنفذ: ${err.message}\nالمهمة محفوظة، ولو حبيت نكمل اكتب /resume.`);
+      await reporter.finish(copy.chat.taskFailed(err.message));
     } finally {
       activeReporters.delete(chatId);
       control.clear(task.id);

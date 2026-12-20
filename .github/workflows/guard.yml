@@ -22,3 +22,33 @@ jobs:
             exit 1
           fi
           echo "مفيش حالة خاصة في جيت"
+
+  no-conflict-markers:
+    # commit فيه علامات تعارض = ملف Node مش هيتقرا أصلاً. ده حصل فعلاً على main
+    # واتقال إن السويت أخضر وهو مش شغال.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: no conflict markers
+        run: |
+          set -euo pipefail
+          bad=$(grep -rln -E '^(<<<<<<< |=======$|>>>>>>> )' --include='*.js' --include='*.json' --include='*.yml' --include='*.md' --include='*.sh' . | grep -v node_modules || true)
+          if [ -n "$bad" ]; then
+            echo "::error::علامات تعارض في الملفات دي:"
+            echo "$bad"
+            exit 1
+          fi
+          echo "مفيش علامات تعارض"
+
+  tests:
+    # السويت لازم يشتغل على main وعلى أي PR. قبل كده كان أي دمج مكسور يبان أخضر.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: install deps
+        run: npm install --no-audit --no-fund --omit=optional
+      - name: run suite
+        run: node tests/run.js

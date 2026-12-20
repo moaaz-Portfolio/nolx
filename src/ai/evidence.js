@@ -147,11 +147,12 @@ function createLedger() {
   const entries = [];
   let seq = 0;
 
-  function push({ callId = null, tool, args = {}, ok = false, raw = null, text = '', error = null, fields = null }) {
+  function push({ callId = null, tool, args = {}, ok = false, raw = null, text = '', error = null, fields = null, step = null }) {
     seq += 1;
     const entry = {
       ordinal: seq,
       callId: callId == null ? null : Number(callId),
+      step: step == null ? null : Number(step),
       tool: String(tool || '?'),
       args: args || {},
       ok: !!ok,
@@ -178,6 +179,7 @@ function createLedger() {
         }
         push({
           callId: row.id == null ? row.tool_call_id : row.id,
+          step: row.step_id == null ? null : row.step_id,
           tool: row.tool_name,
           args: (() => { try { return JSON.parse(row.args_json || '{}'); } catch (_) { return {}; } })(),
           ok: Number(row.ok) === 1,

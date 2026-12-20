@@ -401,10 +401,14 @@ function createAgent(deps) {
     // الاستدعاءات الناجحة اللي اتسجلت قبل القطع بتترجع للسجل.
     const evidence = createLedger();
     counters.evidence = evidence;
-    if (resume) {
+    // نطاق السجل هو الشغل، مش الخطوة: خطوة في شغل في الخلفية ليها حق تعتمد
+    // على اللي خطوة قبلها أثبتته. الصفوف دي مش استنتاج — دي استدعاءات نجحت
+    // في نفس المهمة، بنفس اسم الأداة وحقولها اللي رجّعتها، ومعاها رقم الخطوة
+    // اللي جابت منها عشان سجل التدقيق يقول "من الخطوة ١" مش "حصل دلوقتي".
+    if (resume || background) {
       try {
         evidence.seed(db.all(
-          `SELECT c.id, c.tool_name, c.args_json, c.ok, c.error, r.content, r.evidence_json
+          `SELECT c.id, c.step_id, c.tool_name, c.args_json, c.ok, c.error, r.content, r.evidence_json
              FROM tool_calls c LEFT JOIN tool_results r ON r.tool_call_id = c.id
             WHERE c.task_id = ? AND c.ok = 1 ORDER BY c.id`, [task.id]));
       } catch (_) {}

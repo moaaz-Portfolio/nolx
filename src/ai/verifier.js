@@ -37,7 +37,8 @@ function ledgerDigest(ledger, limit = 12) {
       .map(([k, v]) => `${k}=${String(v).slice(0, 80)}`)
       .join(' ');
     const error = e.error ? ` error=${String(e.error).slice(0, 80)}` : '';
-    return `#${e.ordinal} ${e.tool} ok=${e.ok ? 1 : 0}${fields ? ' ' + fields : ''}${error}`;
+    const step = e.step == null ? '' : ` step=${e.step}`;
+    return `#${e.ordinal} ${e.tool} ok=${e.ok ? 1 : 0}${step}${fields ? ' ' + fields : ''}${error}`;
   }).join('\n');
 }
 

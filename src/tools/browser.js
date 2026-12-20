@@ -1,0 +1,757 @@
+'use strict';
+// أدوات المتصفح. كلها بتستخدم نفس المدير (browser/manager.js) وبتشتغل بجلسات
+// مستقلة بالاسم. مفيش أي طريقة ترجّع كوكيز أو توكنات للموديل أو لتليجرام.
+const fs = require('fs');
+const path = require('path');
+const manager = require('../browser/manager');
+const nav = require('../browser/navigation');
+const imageLib = require('../browser/image');
+const dom = require('../browser/dom');
+const hosts = require('../security/hosts');
+const { resolveSafe } = require('../security/sandbox');
+const { truncate } = require('../utils/text');
+
+function browserMissingMessage(err) {
+  if (err && err.code === 'BROWSER_MISSING') {
+    return 'المتصفح مش مثبت. على جهازك شغّل: npm i patchright && npx patchright install chrome';
+  }
+  return String((err && err.message) || err);
+}
+
+async function openUrl(args, ctx) {
+  // الرابط جاي من الموديل، والموديل بيقرا من صفحات. فبنتحقق منه قبل أي تنقل:
+  // http/https بس، والنطاق لازم يكون مسموح لو صاحبك حدد قايمة.
+  const verdict = hosts.checkUrl(args.url, { allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || [] });
+  if (!verdict.ok) return `مش هفتح الرابط: ${verdict.reason}`;
+  try {
+    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const page = session.page;
+    const status = await nav.goto(page, args.url, ctx.config.browser.timeoutMs);
+    if (args.wait_ms) await page.waitForTimeout(Math.min(15000, args.wait_ms));
+
+    // لو الصفحة فورم باسورد وبيانات صاحبك محفوظة، بندخل لوحدنا بدل ما نستنى
+    // الموديل يفتكر يستخدم site_login (وغالبا بينسى).
+    let loginNote = '';
+    try {
+      const { autoLogin } = require('./login');
+      if (typeof autoLogin === 'function') {
+        const r = await autoLogin(page, ctx);
+        if (r.attempted) {
+          loginNote = r.ok
+            ? `\nسجلت دخول تلقائي بحساب صاحبك. انت دلوقتي جوه: ${r.after}`
+            : '\nحاولت أسجل دخول تلقائي بس الصفحة رجعت زي ما هي. البيانات ممكن تكون غلط.';
+        }
+      }
+    } catch (_) {}
+
+    const block = await nav.detectBlock(page);
+    const summary = await nav.pageSummary(page);
+    const head = [
+      `المتصفح: ${session.engine} (${ctx.config.browser.headless ? 'مخفي' : 'ظاهر'})`,
+      `الرابط: ${summary.url}`,
+      `العنوان: ${summary.title}`,
+      `الحالة: ${status}`
+    ].join('\n') + loginNote;
+
+    if (block.blocked) {
+      return `${head}\n\n⛔ ${block.reason}\nالموقع رافض الدخول الآلي. ممنوع تحاول تكسر الحماية أو الكابتشا. استخدم ask_user واطلب من صاحبك يتدخل (يسجّل دخول أو يعدّي التحقق بإيده)، وبعدها كمّل.`;
+    }
+    let tree = [];
+    try { tree = await nav.snapshot(page); } catch (_) {}
+    return `${head}\n\n${nav.navBlock(summary.nav)}\n\n${nav.linksBlock(summary.links)}\n\n${nav.treeBlock(tree, 45)}\n\n${nav.fieldsBlock(summary.fields)}\n\n${truncate(summary.text.trim(), args.max_chars || 4000)}`;
+  } catch (err) {
+    return `فشل فتح الصفحة: ${browserMissingMessage(err)}`;
+  }
+}
+
+async function click(args, ctx) {
+  try {
+    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const page = session.page;
+    const found = await nav.findLocator(page, args, ctx.config.browser.timeoutMs);
+    if (!found.locator) {
+      let tree = [];
+      try { tree = await nav.snapshot(page); } catch (_) {}
+      return `مقدرتش ألاقي العنصر. المحاولات: ${(found.errors || []).join(' | ')}\n\n${nav.treeBlock(tree, 30)}\n\nجرّب واحد من الأرقام دي مع ref، أو خد screenshot.`;
+    }
+    await found.locator.click({ timeout: ctx.config.browser.timeoutMs });
+    if (args.wait_ms) await page.waitForTimeout(Math.min(15000, args.wait_ms));
+    const summary = await nav.pageSummary(page);
+    const block = await nav.detectBlock(page);
+    if (block.blocked) return `ضغطت (${found.via}) لكن الصفحة طلعت حماية: ${block.reason}. استخدم ask_user.`;
+    return `ضغطت على العنصر (عن طريق ${found.via}).\nالرابط الحالي: ${summary.url}\nالعنوان: ${summary.title}\n\n${nav.fieldsBlock(summary.fields)}\n\n${truncate(summary.text.trim(), 1500)}`;
+  } catch (err) {
+    return `فشل الضغط: ${browserMissingMessage(err)}`;
+  }
+}
+
+async function type(args, ctx) {
+  try {
+    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const page = session.page;
+    const found = await nav.findLocator(page, args, ctx.config.browser.timeoutMs);
+    if (!found.locator) {
+      return `مقدرتش ألاقي خانة الكتابة. المحاولات: ${(found.errors || []).join(' | ')}`;
+    }
+    await found.locator.fill(String(args.value), { timeout: ctx.config.browser.timeoutMs });
+    if (args.submit) {
+      await found.locator.press('Enter');
+      await nav.settle(page);
+    }
+    const summary = await nav.pageSummary(page);
+    return `كتبت في الخانة (${found.via})${args.submit ? ' ودست Enter' : ''}.\nالرابط الحالي: ${summary.url}\n\n${nav.fieldsBlock(summary.fields)}\n\n${truncate(summary.text.trim(), 1200)}`;
+  } catch (err) {
+    return `فشل الكتابة: ${browserMissingMessage(err)}`;
+  }
+}
+
+// لقطة الشاشة الحالية للموديل: من غير full_page (الصفحة كلها بتاكل توكنات)،
+// ومصغّرة. بترجع null بهدوء لو حصلت مشكلة — الصورة للموديل رفاهية، مش شرط.
+async function captureForModel(session, ctx) {
+  const vision = ctx.config.vision || {};
+  if (vision.enabled === false) return null;
+  try {
+    const buffer = await session.page.screenshot({ fullPage: false });
+    const shot = await imageLib.toModelDataUri(session.context, buffer, vision);
+    if (!shot) return null;
+    return { dataUri: shot.uri, mediaType: 'image/jpeg', width: shot.width, height: shot.height };
+  } catch (err) {
+    if (ctx.logger) ctx.logger.debug('browser: صورة الموديل فشلت — ' + ((err && err.message) || err));
+    return null;
+  }
+}
+
+async function screenshot(args, ctx) {
+  try {
+    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const file = path.join(ctx.config.storage.output, `screenshot-${Date.now()}.png`);
+    await session.page.screenshot({ path: file, fullPage: !!args.full_page });
+    const summary = await nav.pageSummary(session.page);
+    const out = { text: `أخدت صورة للصفحة: ${summary.title} (${summary.url})`, photos: [file] };
+    // نفس الصفحة، لقطة تانية مصغّرة، بتروح للموديل مع النص
+    if (args.send_to_model !== false) {
+      const img = await captureForModel(session, ctx);
+      if (img) {
+        out.images = [img];
+        out.text += '\nصورة الصفحة الحالية مرفقة ليك، شوفها مع شجرة العناصر قبل ما تقرر.';
+      }
+    }
+    return out;
+  } catch (err) {
+    return `فشل التصوير: ${browserMissingMessage(err)}`;
+  }
+}
+
+async function readPage(args, ctx) {
+  try {
+    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const summary = await nav.pageSummary(session.page);
+    const block = await nav.detectBlock(session.page);
+    const head = `الرابط: ${summary.url}\nالعنوان: ${summary.title}`;
+    if (block.blocked) return `${head}\n\n⛔ ${block.reason}. استخدم ask_user.`;
+    let tree = [];
+    try { tree = await nav.snapshot(session.page); } catch (_) {}
+    const body = `${head}\n\n${nav.treeBlock(tree, 60)}\n\n${nav.fieldsBlock(summary.fields)}\n\n${truncate(summary.text.trim(), args.max_chars || 5000)}`;
+    if (!args.image) return body;
+    const img = await captureForModel(session, ctx);
+    if (!img) return body + '\n\n(الصورة مش مرفقة، اشتغل على النص والشجرة)';
+    return { text: body + '\n\nصورة الصفحة الحالية مرفقة ليك.', images: [img] };
+  } catch (err) {
+    return `فشل القراءة: ${browserMissingMessage(err)}`;
+  }
+}
+
+// بتملا فورم كامل (زي تسجيل الدخول) في خطوة واحدة، وبتدوس الزرار اللي انت تحدده.
+// أحسن من سلسلة browser_type واحدة ورا التانية لأن كل خطوة بتعيد قراءة الصفحة
+// والترقيم بيتغير لو الصفحة اتحدثت في النص.
+async function fillForm(args, ctx) {
+  try {
+    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const page = session.page;
+    await nav.listFields(page); // بيرقّم الخانات من جديد قبل ما نكتب
+
+    const notes = [];
+    let lastLocator = null;
+    for (const f of args.fields || []) {
+      const found = await nav.findLocator(page, {
+        fieldIndex: f.index,
+        placeholder: f.placeholder,
+        selector: f.selector
+      }, ctx.config.browser.timeoutMs);
+      if (!found.locator) {
+        notes.push('خانة ' + (f.index !== undefined ? f.index : '?') + ': مش لاقيتها (' + ((found.errors || []).join(' | ')) + ')');
+        continue;
+      }
+      await found.locator.fill(String(f.value == null ? '' : f.value), { timeout: ctx.config.browser.timeoutMs });
+      notes.push('خانة ' + (f.index !== undefined ? f.index : '?') + ': اتكتبت (' + found.via + ')');
+      lastLocator = found.locator;
+    }
+
+    let submitted = false;
+    if (args.submit_text || args.submit_role || args.submit_selector) {
+      const btn = await nav.findLocator(page, {
+        text: args.submit_text,
+        role: args.submit_role,
+        selector: args.submit_selector
+      }, ctx.config.browser.timeoutMs);
+      if (btn.locator) {
+        await btn.locator.click({ timeout: ctx.config.browser.timeoutMs });
+        submitted = true;
+        notes.push('دست على ' + (args.submit_text || args.submit_role || args.submit_selector));
+      } else {
+        notes.push('مقدرتش ألاقي زرار الإرسال: ' + ((btn.errors || []).join(' | ')));
+      }
+    }
+    if (!submitted && args.submit && lastLocator) {
+      await lastLocator.press('Enter');
+      submitted = true;
+      notes.push('دست Enter في آخر خانة');
+    }
+    if (submitted) await nav.settle(page, 1500);
+
+    const summary = await nav.pageSummary(page);
+    const block = await nav.detectBlock(page);
+    if (block.blocked) return notes.join('\n') + '\n\n⛔ ' + block.reason + '. استخدم ask_user.';
+    return notes.join('\n') + '\n\nالرابط الحالي: ' + summary.url + '\nالعنوان: ' + summary.title +
+      '\n\n' + nav.fieldsBlock(summary.fields) + '\n\n' + truncate(summary.text.trim(), 1500);
+  } catch (err) {
+    return 'فشل تعبئة الفورم: ' + browserMissingMessage(err);
+  }
+}
+
+async function closeBrowser(args, ctx) {
+  const done = await manager.closeSession(args.session || ctx.config.browser.defaultSession);
+  return done ? 'قفلت جلسة المتصفح.' : 'مفيش جلسة مفتوحة بالاسم ده.';
+}
+
+// استنى لحد ما حاجة تحصل في الصفحة. بيمنع فشل "قريت الصفحة قبل ما تترسم".
+async function waitFor(args, ctx) {
+  try {
+    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const page = session.page;
+    const timeoutMs = Math.min(60000, Math.max(500, Number(args.timeout_ms) || 15000));
+    const cond = {
+      text: args.text,
+      text_absent: args.text_absent,
+      selector: args.selector,
+      url_contains: args.url_contains,
+      load: args.load
+    };
+    if (!cond.text && !cond.text_absent && !cond.selector && !cond.url_contains && !cond.load) {
+      return 'لازم تحدد تستنى إيه: text أو text_absent أو selector أو url_contains أو load.';
+    }
+    const res = await dom.waitFor(page, cond, timeoutMs);
+    const ev = await dom.evidence(page, 400);
+    if (res.ok) {
+      return `وصل بعد ${res.elapsedMs} مللي. الشرط اتحقق:\n` +
+        res.checks.map((c) => `- ✅ ${c.name}`).join('\n') +
+        `\nالرابط: ${ev.url}\nالعنوان: ${ev.title}`;
+    }
+    return `استنيت ${res.elapsedMs} مللي ومحصلش:\n` +
+      (res.checks.length ? res.checks.map((c) => `- ❌ ${c.name}`).join('\n') : `- ${res.reason || 'مفيش شرط'}`) +
+      `\nاللي في الصفحة دلوقتي: ${ev.title} (${ev.url})\n${ev.text}\n` +
+      'متقولش إن العملية نجحت. جرّب browser_read أو browser_snapshot، أو اسأل صاحبك.';
+  } catch (err) {
+    return `فشل الانتظار: ${browserMissingMessage(err)}`;
+  }
+}
+
+// تحقق من حالة الصفحة. ده اللي بيتبني عليه "نجح" — مش إحساس الموديل.
+async function expect(args, ctx) {
+  try {
+    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const page = session.page;
+    const timeoutMs = Math.min(15000, Math.max(0, Number(args.timeout_ms) || 0));
+    const cond = {
+      text: args.text,
+      text_absent: args.text_absent,
+      selector: args.selector,
+      selector_absent: args.selector_absent,
+      url_contains: args.url_contains,
+      url_matches: args.url_matches,
+      input_value: args.input_value
+    };
+    if (!Object.values(cond).some((v) => v !== undefined && v !== null)) {
+      return 'لازم تحدد تتحقق من إيه: text أو text_absent أو selector أو selector_absent أو url_contains أو url_matches أو input_value.';
+    }
+    if (timeoutMs > 0) await dom.waitFor(page, cond, timeoutMs);
+    const res = await dom.checkCondition(page, cond);
+    const ev = await dom.evidence(page, 400);
+    const head = res.pass ? '✅ اتحقق' : '❌ مش متحقق';
+    const lines = res.checks.map((c) => `- ${c.ok ? '✅' : '❌'} ${c.name}${c.actual !== undefined ? ` (القيمة الفعلية: "${c.actual}")` : ''}`);
+    const tail = res.pass
+      ? 'الدليل ده هو اللي تبنى عليه كلامك. اقتبس منه في ردك.'
+      : 'متقولش إن العملية نجحت. اقرا الصفحة تاني، استنى شوية، أو اسأل صاحبك.';
+    return `${head}:\n${lines.join('\n')}\n\nالدليل: الرابط ${ev.url} — العنوان "${ev.title}"\n${ev.text}\n\n${tail}`;
+  } catch (err) {
+    return `فشل التحقق: ${browserMissingMessage(err)}`;
+  }
+}
+
+// استخراج منظم: صفوف من حاوية متكررة، أو قيم محددة من الصفحة
+async function extractRows(args, ctx) {
+  try {
+    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const page = session.page;
+    if (!Array.isArray(args.fields) || !args.fields.length) {
+      return 'لازم تحدد fields: قايمة فيها name و selector لكل حاجة عايزها.';
+    }
+    if (args.wait_ms) await page.waitForTimeout(Math.min(15000, args.wait_ms));
+    const rows = await dom.extract(page, {
+      container: args.container || null,
+      fields: args.fields.map((f) => ({ name: String(f.name), selector: f.selector, attribute: f.attribute || 'text' })),
+      limit: Math.min(50, Math.max(1, Number(args.limit) || 20))
+    });
+    if (!rows.length) {
+      const ev = await dom.evidence(page, 300);
+      return `مفيش صفوف. الحاوية "${args.container || '(الصفحة كلها)'}" مش موجودة أو فاضية.\nالرابط: ${ev.url}\n${ev.text}`;
+    }
+    const lines = rows.map((row, i) => {
+      const bits = Object.entries(row).map(([k, v]) => `${k}=${v == null ? '' : v}`);
+      return `${i + 1}. ${bits.join(' | ')}`;
+    });
+    return `استخرجت ${rows.length} صف من ${args.container || 'الصفحة'}:\n${lines.join('\n')}`;
+  } catch (err) {
+    return `فشل الاستخراج: ${browserMissingMessage(err)}`;
+  }
+}
+
+// اختيار قيمة من قائمة منسدلة (select حقيقي أو قائمة مخصصة)
+async function selectOption(args, ctx) {
+  try {
+    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const page = session.page;
+    const found = await nav.findLocator(page, {
+      selector: args.selector,
+      fieldIndex: args.field_index,
+      placeholder: args.placeholder,
+      ref: args.ref,
+      role: args.role,
+      name: args.name,
+      text: args.text
+    }, ctx.config.browser.timeoutMs);
+    if (!found.locator) {
+      let tree = [];
+      try { tree = await nav.snapshot(page); } catch (_) {}
+      return `مقدرتش ألاقي القائمة. المحاولات: ${(found.errors || []).join(' | ')}\n\n${nav.treeBlock(tree, 30)}`;
+    }
+    if (!args.value && !args.option_text) return 'لازم تحدد value أو option_text.';
+    const res = await dom.choose(page, found, { value: args.value, optionText: args.option_text }, ctx.config.browser.timeoutMs);
+    if (!res.ok) return `فشل الاختيار: ${res.error}`;
+    await nav.settle(page, 800);
+    const ev = await dom.evidence(page, 300);
+    return `اخترت "${args.option_text || args.value}" (عن طريق ${res.via}).\n` +
+      `القيمة اللي في القائمة دلوقتي: ${res.readback == null ? '(مش مقروءة)' : res.readback}\n` +
+      `الرابط: ${ev.url}\n\n${ev.text}`;
+  } catch (err) {
+    return `فشل الاختيار: ${browserMissingMessage(err)}`;
+  }
+}
+
+// رفع ملف على خانة ملفات. الملفات من مجلد المخرجات بس.
+async function uploadFile(args, ctx) {
+  try {
+    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const page = session.page;
+    const paths = Array.isArray(args.paths) ? args.paths : [];
+    if (!paths.length) return 'لازم تحدد paths: مسار ملف واحد على الأقل من مجلد المخرجات.';
+    const fs = require('fs');
+    const path = require('path');
+    const safe = [];
+    for (const p of paths) {
+      let full;
+      try {
+        // resolveSafe بيمنع أي مسار برّه مجلد المخرجات
+        const rel = path.isAbsolute(String(p)) ? path.relative(ctx.config.storage.output, String(p)) : String(p);
+        full = resolveSafe(ctx.config.storage.output, rel);
+      } catch (err) {
+        return `مرفوض: ${p} — ${err.message}. الرفع مسموح بملفات مجلد المخرجات بس.`;
+      }
+      if (!fs.existsSync(full)) return `الملف مش موجود في مجلد المخرجات: ${p}`;
+      safe.push(full);
+    }
+    const found = await nav.findLocator(page, {
+      selector: args.selector,
+      fieldIndex: args.field_index,
+      placeholder: args.placeholder,
+      ref: args.ref
+    }, ctx.config.browser.timeoutMs);
+    if (!found.locator) return `مقدرتش ألاقي خانة الملفات. المحاولات: ${(found.errors || []).join(' | ')}`;
+    await dom.upload(found.locator, safe, ctx.config.browser.timeoutMs);
+    const ev = await dom.evidence(page, 200);
+    return `رفعت ${safe.length} ملف: ${safe.map((p) => path.basename(p)).join(', ')}.\nالرابط: ${ev.url}\n${ev.text}`;
+  } catch (err) {
+    return `فشل الرفع: ${browserMissingMessage(err)}`;
+  }
+}
+
+// سكرول: لتحت/لفوق، أو لحد عنصر. الصفحات اللي بتحمّل وهي بتنزل محتاجة ده.
+async function scrollPage(args, ctx) {
+  try {
+    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const page = session.page;
+    const res = await dom.scroll(page, {
+      direction: args.direction || 'down',
+      amount: Number(args.amount) || 0,
+      toSelector: args.selector || null,
+      times: Number(args.times) || 1
+    });
+    if (!res.ok) return `فشل السكرول: ${res.error}`;
+    const ev = await dom.evidence(page, 400);
+    const grew = res.after.height > res.before.height;
+    return `سكرول ${args.direction || 'down'}${args.selector ? ` لحد ${args.selector}` : ''}.\n` +
+      `الموضع: ${res.after.y} من ${res.after.height} (شاشة ${res.after.viewport})${res.atBottom ? ' — وصلت آخر الصفحة' : ''}` +
+      `${grew ? `\nالصفحة طالت (${res.before.height} → ${res.after.height}) يعني حمّلت محتوى جديد` : ''}\n` +
+      `الرابط: ${ev.url}\n\n${ev.text}`;
+  } catch (err) {
+    return `فشل السكرول: ${browserMissingMessage(err)}`;
+  }
+}
+
+// التابات: تسجيل الدخول والدفع بيفتحوا تاب جديد
+async function tabs(args, ctx) {
+  try {
+    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const list = session.context.pages();
+    const action = args.action || 'list';
+    const activeIndex = Math.max(0, list.indexOf(session.page));
+
+    if (action === 'list') {
+      const lines = [];
+      for (let i = 0; i < list.length; i++) {
+        let title = '';
+        try { title = await list[i].title(); } catch (_) {}
+        lines.push(`${i === activeIndex ? '▶' : ' '} [${i}] ${list[i].url()} — ${title}`);
+      }
+      return `التابات (${list.length}):\n${lines.join('\n')}\n\nالتاب النشط هو اللي عليه ▶. استخدم browser_tabs مع action=switch و index.`;
+    }
+
+    if (action === 'switch') {
+      const idx = Number(args.index);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= list.length) {
+        return `رقم التاب غلط. المتاح من 0 لـ${list.length - 1}.`;
+      }
+      session.page = list[idx];
+      try { await session.page.bringToFront(); } catch (_) {}
+      const ev = await dom.evidence(session.page, 300);
+      return `بقيت على التاب [${idx}]: ${ev.title} (${ev.url})\n\n${ev.text}`;
+    }
+
+    if (action === 'close') {
+      const idx = Number(args.index);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= list.length) {
+        return `رقم التاب غلط. المتاح من 0 لـ${list.length - 1}.`;
+      }
+      if (list.length === 1) return 'مينفعش أقفل آخر تاب. لو عايز تقفل المتصفح استخدم browser_close.';
+      try { await list[idx].close(); } catch (err) { return `مقدرتش أقفل التاب: ${err.message}`; }
+      const left = session.context.pages();
+      if (!left.includes(session.page)) session.page = left[left.length - 1];
+      const ev = await dom.evidence(session.page, 200);
+      return `قفلت التاب [${idx}]. فاضل ${left.length} تاب. النشط دلوقتي: ${ev.url}`;
+    }
+
+    return 'action لازم تكون list أو switch أو close.';
+  } catch (err) {
+    return `فشل التعامل مع التابات: ${browserMissingMessage(err)}`;
+  }
+}
+
+const baseProps = {
+  session: { type: 'string', description: 'اسم جلسة المتصفح (اختياري، افتراضي default)', maxLength: 30 }
+};
+
+module.exports = [
+  {
+    name: 'browser_open',
+    description: 'فتح رابط في متصفح حقيقي ظاهر (patchright + كروم) والحصول على نص الصفحة. استخدمه لما read_url يفشل أو لما الصفحة محتاجة جافاسكريبت. بيحتفظ بجلسة تسجيل الدخول.',
+    risk: 1,
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', minLength: 8, maxLength: 2000, description: 'الرابط' },
+        session: baseProps.session,
+        wait_ms: { type: 'integer', minimum: 0, maximum: 15000, description: 'انتظار إضافي بعد التحميل' },
+        max_chars: { type: 'integer', minimum: 500, maximum: 12000, description: 'أقصى حروف من نص الصفحة' }
+      },
+      required: ['url']
+    },
+    handler: openUrl
+  },
+  {
+    name: 'browser_click',
+    description: 'ضغط على عنصر في الصفحة المفتوحة. بيحاول بالـrole، بعدها بالنص الظاهر، بعدها بالـCSS.',
+    risk: 1,
+    parameters: {
+      type: 'object',
+      properties: {
+        ref: { type: 'integer', minimum: 0, maximum: 500, description: 'رقم العنصر من browser_snapshot أو من قائمة العناصر في browser_open' },
+        selector: { type: 'string', maxLength: 300, description: 'CSS selector (اختياري)' },
+        role: { type: 'string', maxLength: 40, description: 'دور العنصر: button, link, textbox…' },
+        name: { type: 'string', maxLength: 200, description: 'الاسم المرئي للعنصر مع role' },
+        text: { type: 'string', maxLength: 200, description: 'النص الظاهر على العنصر' },
+        session: baseProps.session,
+        wait_ms: { type: 'integer', minimum: 0, maximum: 15000 }
+      },
+      required: []
+    },
+    handler: click
+  },
+  {
+    name: 'browser_type',
+    description: 'كتابة نص في خانة إدخال في الصفحة المفتوحة، مع إمكانية الضغط على Enter.',
+    risk: 1,
+    parameters: {
+      type: 'object',
+      properties: {
+        value: { type: 'string', maxLength: 2000, description: 'النص اللي هيتكتب' },
+        ref: { type: 'integer', minimum: 0, maximum: 500, description: 'رقم العنصر من الشجرة' },
+        field_index: { type: 'integer', minimum: 0, maximum: 200, description: 'رقم خانة الإدخال من قائمة الخانات' },
+        placeholder: { type: 'string', maxLength: 200 },
+        selector: { type: 'string', maxLength: 300 },
+        role: { type: 'string', maxLength: 40 },
+        name: { type: 'string', maxLength: 200 },
+        text: { type: 'string', maxLength: 200 },
+        submit: { type: 'boolean', description: 'يدوس Enter بعد الكتابة' },
+        session: baseProps.session
+      },
+      required: ['value']
+    },
+    handler: type
+  },
+  {
+    name: 'browser_fill_form',
+    description: 'تعبئة فورم كامل مرة واحدة (تسجيل دخول، بحث متقدم، أي فورم). بتاخد قائمة خانات بالرقم اللي شفته في browser_read، وبتدوس زرار الإرسال. استخدمها بدل سلسلة browser_type متكررة.',
+    risk: 2,
+    parameters: {
+      type: 'object',
+      properties: {
+        fields: {
+          type: 'array',
+          description: 'الخانات والقيم',
+          items: {
+            type: 'object',
+            properties: {
+              index: { type: 'integer', minimum: 0, maximum: 200, description: 'رقم الخانة من browser_read' },
+              value: { type: 'string', maxLength: 2000 },
+              placeholder: { type: 'string', maxLength: 200 },
+              selector: { type: 'string', maxLength: 300 }
+            },
+            required: ['value']
+          }
+        },
+        submit_text: { type: 'string', maxLength: 200, description: 'نص زرار الإرسال زي "سجل دخول"' },
+        submit_role: { type: 'string', maxLength: 40, description: 'أو دوره زي button' },
+        submit_selector: { type: 'string', maxLength: 300 },
+        submit: { type: 'boolean', description: 'يدوس Enter في آخر خانة لو مفيش زرار' },
+        session: baseProps.session
+      },
+      required: ['fields']
+    },
+    handler: fillForm
+  },
+  {
+    name: 'browser_screenshot',
+    description: 'تصوير الصفحة الحالية: بتوصل لصاحبك على تليجرام وبتوصلك انت كمان كصورة تشوفها. استخدمها لما الشكل هو المهم أو لما الشجرة مش كفاية.',
+    risk: 1,
+    parameters: {
+      type: 'object',
+      properties: {
+        full_page: { type: 'boolean', description: 'الصفحة كلها مش الشاشة بس' },
+        send_to_model: { type: 'boolean', description: 'تبعت الصورة للموديل كمان (افتراضي آه). false = لصاحبك بس' },
+        session: baseProps.session
+      },
+      required: []
+    },
+    handler: screenshot
+  },
+  {
+    name: 'browser_read',
+    description: 'قراءة نص الصفحة المفتوحة حالياً في المتصفح من غير تنقل. بترجّع كمان شجرة العناصر وخانات الإدخال، ولو عايز تشوف الشكل ابعت image=true.',
+    risk: 0,
+    parameters: {
+      type: 'object',
+      properties: {
+        session: baseProps.session,
+        image: { type: 'boolean', description: 'تبعت صورة الصفحة للموديل مع النص (مفيدة لما الشكل هو المهم)' },
+        max_chars: { type: 'integer', minimum: 500, maximum: 20000 }
+      },
+      required: []
+    },
+    handler: readPage
+  },
+  {
+    name: 'browser_snapshot',
+    description: 'شجرة كل العناصر القابلة للضغط في الصفحة (أزرار، روابط، أيقونات، خانات) بأرقام ref وأسماء. استخدمها لما تدوّر على حاجة مش لاقيها بالكلام، زي أيقونة تسجيل الدخول.',
+    risk: 0,
+    parameters: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', minimum: 10, maximum: 200, description: 'أقصى عدد عناصر' },
+        session: baseProps.session
+      },
+      required: []
+    },
+    handler: async (args, ctx) => {
+      try {
+        const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+        const items = await nav.snapshot(session.page);
+        const summary = await nav.pageSummary(session.page);
+        return 'الرابط: ' + summary.url + '\n\n' + nav.treeBlock(items, args.limit || 80) +
+          '\n\n' + nav.fieldsBlock(summary.fields);
+      } catch (err) {
+        return 'فشل قراءة الشجرة: ' + browserMissingMessage(err);
+      }
+    }
+  },
+  {
+    name: 'browser_wait_for',
+    description: 'استنى لحد ما حاجة تحصل في الصفحة: نص يظهر، نص يختفي، عنصر يبقى موجود، الرابط يتغير، أو التحميل يخلص. استخدمه بعد أي ضغطة بدل ما تقرا الصفحة بسرعة وتفتكر إنها فاضية.',
+    risk: 0,
+    parameters: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', maxLength: 300, description: 'النص اللي مستني يظهر' },
+        text_absent: { type: 'string', maxLength: 300, description: 'النص اللي مستني يختفي' },
+        selector: { type: 'string', maxLength: 300, description: 'CSS selector للعنصر اللي مستني يظهر' },
+        url_contains: { type: 'string', maxLength: 300, description: 'جزء من الرابط مستني يظهر' },
+        load: { type: 'string', maxLength: 20, description: 'load أو networkidle أو domcontentloaded' },
+        timeout_ms: { type: 'integer', minimum: 500, maximum: 60000, description: 'أقصى وقت انتظار بالمللي (افتراضي 15000)' },
+        session: baseProps.session
+      },
+      required: []
+    },
+    handler: waitFor
+  },
+  {
+    name: 'browser_expect',
+    description: 'تحقق من حالة الصفحة الحالية وارجع النتيجة والدليل اللي شافه. لازم تستخدمه قبل ما تقول إن أي حاجة نجحت: النص اللي بتقوله لازم يكون جاي من هنا.',
+    risk: 0,
+    parameters: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', maxLength: 300, description: 'نص لازم يكون موجود' },
+        text_absent: { type: 'string', maxLength: 300, description: 'نص لازم يكون مش موجود' },
+        selector: { type: 'string', maxLength: 300, description: 'عنصر لازم يكون موجود' },
+        selector_absent: { type: 'string', maxLength: 300, description: 'عنصر لازم يكون مش موجود' },
+        url_contains: { type: 'string', maxLength: 300, description: 'جزء من الرابط' },
+        url_matches: { type: 'string', maxLength: 300, description: 'نمط regex للرابط' },
+        input_value: {
+          type: 'object',
+          description: 'قيمة خانة إدخال',
+          properties: {
+            selector: { type: 'string', maxLength: 300 },
+            field_index: { type: 'integer', minimum: 0, maximum: 200 },
+            placeholder: { type: 'string', maxLength: 200 },
+            equals: { type: 'string', maxLength: 500 },
+            contains: { type: 'string', maxLength: 500 }
+          },
+          required: []
+        },
+        timeout_ms: { type: 'integer', minimum: 0, maximum: 15000, description: 'استنى لحد الوقت ده قبل الفحص (افتراضي 0)' },
+        session: baseProps.session
+      },
+      required: []
+    },
+    handler: expect
+  },
+  {
+    name: 'browser_extract',
+    description: 'استخراج منظم: بدل ما تقرا الصفحة كلها، حدد حاوية متكررة (زي كارت إعلان) والحقول اللي عايزها، وارجعلك صفوف. مثالي للقوايم والأسعار والنتايج.',
+    risk: 0,
+    parameters: {
+      type: 'object',
+      properties: {
+        container: { type: 'string', maxLength: 300, description: 'CSS selector للحاوية المتكررة (سيبه فاضي لو بتاخد قيم من صفحة واحدة)' },
+        fields: {
+          type: 'array',
+          maxItems: 20,
+          description: 'الحقول: name و selector، و attribute لو عايز href أو src بدل النص'
+        },
+        limit: { type: 'integer', minimum: 1, maximum: 50, description: 'أقصى عدد صفوف (افتراضي 20)' },
+        wait_ms: { type: 'integer', minimum: 0, maximum: 15000, description: 'استنى قبل الاستخراج (للمواقع اللي بتحمّل ببطء)' },
+        session: baseProps.session
+      },
+      required: ['fields']
+    },
+    handler: extractRows
+  },
+  {
+    name: 'browser_select',
+    description: 'اختيار قيمة من قائمة منسدلة (select أو قائمة مخصصة) بالنص الظاهر أو القيمة. بيرجع القيمة اللي اتثبتت فعلاً في القائمة.',
+    risk: 1,
+    parameters: {
+      type: 'object',
+      properties: {
+        selector: { type: 'string', maxLength: 300, description: 'CSS selector للقائمة' },
+        field_index: { type: 'integer', minimum: 0, maximum: 200, description: 'رقم الخانة من browser_read' },
+        placeholder: { type: 'string', maxLength: 200 },
+        ref: { type: 'integer', minimum: 0, maximum: 500 },
+        role: { type: 'string', maxLength: 40 },
+        name: { type: 'string', maxLength: 200 },
+        text: { type: 'string', maxLength: 200 },
+        value: { type: 'string', maxLength: 200, description: 'قيمة الخيار (value)' },
+        option_text: { type: 'string', maxLength: 200, description: 'النص الظاهر للخيار' },
+        session: baseProps.session
+      },
+      required: []
+    },
+    handler: selectOption
+  },
+  {
+    name: 'browser_upload',
+    description: 'رفع ملف على خانة ملفات في الصفحة. الملفات لازم تكون في مجلد المخرجات (اللي بتكتب فيه بـwrite_file).',
+    risk: 2,
+    parameters: {
+      type: 'object',
+      properties: {
+        paths: { type: 'array', maxItems: 5, description: 'مسارات الملفات (اسم الملف في مجلد المخرجات أو مساره الكامل)' },
+        selector: { type: 'string', maxLength: 300, description: 'CSS selector لخانة الملفات' },
+        field_index: { type: 'integer', minimum: 0, maximum: 200 },
+        placeholder: { type: 'string', maxLength: 200 },
+        ref: { type: 'integer', minimum: 0, maximum: 500 },
+        session: baseProps.session
+      },
+      required: ['paths']
+    },
+    handler: uploadFile
+  },
+  {
+    name: 'browser_scroll',
+    description: 'سكرول في الصفحة لتحت أو لفوق، أو لحد عنصر. الصفحات اللي بتحمّل محتوى وهي بتنزل مش هتشوفه غير كده.',
+    risk: 1,
+    parameters: {
+      type: 'object',
+      properties: {
+        direction: { type: 'string', maxLength: 10, description: 'down أو up (افتراضي down)' },
+        amount: { type: 'integer', minimum: 0, maximum: 10000, description: 'عدد البكسلات (افتراضي قد الشاشة تقريبًا)' },
+        times: { type: 'integer', minimum: 1, maximum: 10, description: 'عدد مرات السكرول' },
+        selector: { type: 'string', maxLength: 300, description: 'سكرول لحد العنصر ده بدل المسافة' },
+        session: baseProps.session
+      },
+      required: []
+    },
+    handler: scrollPage
+  },
+  {
+    name: 'browser_tabs',
+    description: 'التابات المفتوحة: اعرضها، بدّل بينها، أو اقفل واحدة. تسجيل الدخول والدفع بيفتحوا تاب جديد، فلازم تعرف تتنقل بينهم.',
+    risk: 1,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'switch', 'close'], description: 'list أو switch أو close' },
+        index: { type: 'integer', minimum: 0, maximum: 20, description: 'رقم التاب (مع switch أو close)' },
+        session: baseProps.session
+      },
+      required: ['action']
+    },
+    handler: tabs
+  },
+  {
+    name: 'browser_close',
+    description: 'قفل جلسة المتصفح وتحرير البروفايل.',
+    risk: 0,
+    parameters: { type: 'object', properties: { session: baseProps.session }, required: [] },
+    handler: closeBrowser
+  }
+];

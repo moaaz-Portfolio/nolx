@@ -1,0 +1,61 @@
+'use strict';
+const now = () => new Date().toISOString();
+
+function createConversations(db) {
+  const api = {
+    ensureUser({ telegramId, username = null, firstName = null }) {
+      const id = String(telegramId);
+      const existing = db.get('SELECT * FROM users WHERE telegram_id = ?', [id]);
+      if (existing) {
+        db.run('UPDATE users SET last_seen_at = ?, username = COALESCE(?, username), first_name = COALESCE(?, first_name) WHERE id = ?',
+          [now(), username, firstName, existing.id]);
+        return db.get('SELECT * FROM users WHERE id = ?', [existing.id]);
+      }
+      const r = db.run('INSERT INTO users (telegram_id, username, first_name, created_at, last_seen_at) VALUES (?,?,?,?,?)',
+        [id, username, firstName, now(), now()]);
+      return db.get('SELECT * FROM users WHERE id = ?', [r.lastInsertRowid]);
+    },
+
+    openConversation({ chatId, userId = null, title = null }) {
+      const existing = db.get(
+        `SELECT * FROM conversations WHERE chat_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`,
+        [String(chatId)]
+      );
+      if (existing) return existing;
+      const r = db.run('INSERT INTO conversations (chat_id, user_id, title, status, created_at, updated_at) VALUES (?,?,?,?,?,?)',
+        [String(chatId), userId, title, 'open', now(), now()]);
+      return db.get('SELECT * FROM conversations WHERE id = ?', [r.lastInsertRowid]);
+    },
+
+    closeConversations(chatId) {
+      db.run(`UPDATE conversations SET status = 'closed', updated_at = ? WHERE chat_id = ? AND status = 'open'`, [now(), String(chatId)]);
+    },
+
+    addMessage({ conversationId, chatId, role, content }) {
+      const r = db.run('INSERT INTO messages (conversation_id, chat_id, role, content, created_at) VALUES (?,?,?,?,?)',
+        [conversationId, String(chatId), role, String(content == null ? '' : content), now()]);
+      return r.lastInsertRowid;
+    },
+
+    messages(chatId, limit = 30) {
+      return db.all('SELECT * FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT ?', [String(chatId), limit]).reverse();
+    },
+
+    clearMessages(chatId) {
+      const r = db.run('DELETE FROM messages WHERE chat_id = ?', [String(chatId)]);
+      return r.changes;
+    },
+
+    getSession(key) {
+      const row = db.get('SELECT v FROM sessions WHERE k = ?', [key]);
+      return row ? row.v : null;
+    },
+
+    setSession(key, value) {
+      db.run('INSERT INTO sessions (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v', [key, String(value)]);
+    }
+  };
+  return api;
+}
+
+module.exports = { createConversations };

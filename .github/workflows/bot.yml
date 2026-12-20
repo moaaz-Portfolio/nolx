@@ -1,0 +1,58 @@
+name: nolx-bot
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: nolx
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: install deps
+        run: npm install --omit=dev --no-audit --no-fund
+      - name: install browser
+        run: npx --yes patchright install --with-deps chromium || npx --yes playwright install --with-deps chromium
+      - name: restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data
+            profiles
+          key: nolx-state-${{ github.run_id }}
+          restore-keys: |
+            nolx-state-
+      - name: run bot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          OWNER_TELEGRAM_ID: ${{ secrets.OWNER_TELEGRAM_ID }}
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          MODEL_NAME: gemini-3.1-flash-lite
+          MODEL_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai
+          LOGIN_USERNAME: ${{ secrets.LOGIN_USERNAME }}
+          LOGIN_PASSWORD: ${{ secrets.LOGIN_PASSWORD }}
+          LOGIN_ORIGINS: ${{ secrets.LOGIN_ORIGINS }}
+          BROWSER_HEADLESS: '1'
+          BROWSER_CHANNEL: ''
+          BROWSER_ARGS: '--no-sandbox,--disable-dev-shm-usage,--disable-gpu'
+          DB_PATH: data/nolx.db
+          BROWSER_SESSIONS_DIR: profiles
+          LOG_LEVEL: info
+        run: timeout 21300 node bot.js || true
+      - name: save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data
+            profiles
+          key: nolx-state-${{ github.run_id }}

@@ -1,0 +1,112 @@
+'use strict';
+// بوابة الموافقة. أي أداة فوق تصريح المهمة مبتنفذش قبل ما صاحبك يضغط موافق.
+// كل قرار بيتكتب في audit_log، والسكوت مش موافقة.
+const { RISK, label, describe, requiresApproval, sanitizeArgs } = require('../security/permissions');
+
+const now = () => new Date().toISOString();
+
+function createApprovals({ db, config, tg, human, logger }) {
+  function audit(taskId, action, detail, actor = 'system') {
+    db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
+      [taskId || null, actor, action, typeof detail === 'string' ? detail : JSON.stringify(detail), now()]);
+  }
+
+  async function request({ task, tool, args, chatId }) {
+    const risk = Number(tool.risk || 0);
+    const seconds = Number(config.permissions.approvalTimeoutSec) || 180;
+    const expiresAt = new Date(Date.now() + seconds * 1000).toISOString();
+    const r = db.run(
+      `INSERT INTO approvals (task_id, chat_id, tool_name, args_json, risk, status, reason, requested_at, expires_at)
+       VALUES (?,?,?,?,?,?,?,?,?)`,
+      [task.id, String(chatId), tool.name, JSON.stringify(args), risk, 'pending', describe(risk), now(), expiresAt]
+    );
+    const approvalId = r.lastInsertRowid;
+
+    const preview = JSON.stringify(sanitizeArgs(args), null, 2).slice(0, 1200);
+    const text = [
+      `⚠️ طلب موافقة`,
+      ``,
+      `الأداة: ${tool.name}`,
+      `درجة الخطر: ${risk} — ${label(risk)}`,
+      `${describe(risk)}`,
+      ``,
+      `المهمة #${task.id}: ${String(task.objective).slice(0, 160)}`,
+      ``,
+      `البيانات:`,
+      '```',
+      preview,
+      '```',
+      ``,
+      `عندك ${seconds} ثانية. لو مردتش، الطلب بيقفل ومفيش تنفيذ.`
+    ].join('\n');
+
+    let sent = null;
+    try {
+      sent = await tg.sendMessage(chatId, text, {
+        reply_markup: {
+          inline_keyboard: [[
+            { text: '✅ موافق', callback_data: `ap:${approvalId}:yes` },
+            { text: '❌ رفض', callback_data: `ap:${approvalId}:no` }
+          ]]
+        }
+      });
+    } catch (err) {
+      logger.error('approvals: مقدرتش أبعت طلب الموافقة —', err.message);
+      db.run('UPDATE approvals SET status = ?, decided_at = ? WHERE id = ?', ['failed', now(), approvalId]);
+      audit(task.id, 'approval.failed', { approvalId, error: err.message });
+      return { allowed: false, reason: 'send_failed', approvalId };
+    }
+
+    const answer = await human.waitFor(`approval:${approvalId}`, seconds * 1000);
+    const row = db.get('SELECT * FROM approvals WHERE id = ?', [approvalId]);
+
+    if (row && row.status !== 'pending') {
+      // اتحسمت من مكان تاني (زرار أو رد نصي)
+      const allowed = row.status === 'approved';
+      return { allowed, reason: row.status, approvalId, messageId: sent && sent.message_id };
+    }
+
+    if (!answer.ok) {
+      db.run('UPDATE approvals SET status = ?, decided_at = ?, decided_by = ? WHERE id = ?',
+        ['expired', now(), 'timeout', approvalId]);
+      audit(task.id, 'approval.expired', { approvalId, tool: tool.name });
+      return { allowed: false, reason: 'timeout', approvalId, messageId: sent && sent.message_id };
+    }
+
+    const allowed = answer.value === 'yes';
+    db.run('UPDATE approvals SET status = ?, decided_at = ?, decided_by = ? WHERE id = ?',
+      [allowed ? 'approved' : 'denied', now(), 'owner', approvalId]);
+    audit(task.id, allowed ? 'approval.approved' : 'approval.denied', { approvalId, tool: tool.name, risk });
+    return { allowed, reason: allowed ? 'approved' : 'denied', approvalId, messageId: sent && sent.message_id };
+  }
+
+  async function gate({ task, tool, args, chatId }) {
+    const grant = Number(task.grant_level);
+    if (!requiresApproval(tool, grant)) {
+      audit(task.id, 'tool.auto_allowed', { tool: tool.name, risk: tool.risk, grant }, 'system');
+      return { allowed: true, reason: 'within_grant' };
+    }
+    return request({ task, tool, args, chatId });
+  }
+
+  // من bot.js: زرار اتضغط
+  function handleCallback(data, fromUserId) {
+    const m = /^ap:(\d+):(yes|no)$/.exec(String(data || ''));
+    if (!m) return { handled: false };
+    const approvalId = Number(m[1]);
+    const row = db.get('SELECT * FROM approvals WHERE id = ?', [approvalId]);
+    if (!row) return { handled: true, ok: false, text: 'الطلب مش موجود' };
+    if (String(fromUserId) !== String(config.telegram.ownerId)) {
+      audit(row.task_id, 'approval.rejected_foreign_user', { approvalId, fromUserId });
+      return { handled: true, ok: false, text: 'مش مسموح' };
+    }
+    if (row.status !== 'pending') return { handled: true, ok: false, text: `الطلب اتقرر خلاص: ${row.status}` };
+    const decision = m[2] === 'yes' ? 'yes' : 'no';
+    human.resolve(`approval:${approvalId}`, decision);
+    return { handled: true, ok: true, text: decision === 'yes' ? 'اتنفذ' : 'اترفض', approvalId, decision };
+  }
+
+  return { gate, request, handleCallback, audit };
+}
+
+module.exports = { createApprovals };

@@ -1,0 +1,1294 @@
+'use strict';
+// مجموعة الاختبارات. كل اختبار بيطبع PASS أو FAIL مع السبب. مفيش ادعاء نجاح
+// لحاجة ما اتنفذتش: اللي محتاج شبكة أو متصفح واتخطى، بيظهر SKIP بسببه.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const assert = require('assert');
+const { spawn } = require('child_process');
+const fakes = require('./fakes');
+
+const ROOT = path.resolve(__dirname, '..');
+const results = [];
+let debugBag = [];
+const OWNER = '111';
+
+function tmpdir(prefix = 'dsa-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function baseEnv(extra = {}) {
+  return {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    SYSTEMROOT: process.env.SYSTEMROOT || '',
+    TELEGRAM_BOT_TOKEN: 'TEST:TOKEN',
+    OWNER_TELEGRAM_ID: OWNER,
+    MODEL_API_KEY: 'test-key',
+    MODEL_NAME: 'fake-model',
+    MODEL_BASE_URL: 'http://127.0.0.1:1/v1',
+    TELEGRAM_POLL_TIMEOUT_SEC: '1',
+    TELEGRAM_API_BASE: 'http://127.0.0.1:1',
+    LOG_LEVEL: 'error',
+    NOTIFY_PROGRESS: '0',
+    BROWSER_HEADLESS: '1',
+    BROWSER_CHANNEL: '',
+    ...extra
+  };
+}
+
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+async function test(name, fn, opts = {}) {
+  debugBag = [];
+  if (opts.skip) {
+    results.push({ name, status: 'SKIP', note: opts.reason });
+    console.log(`SKIP  ${name} — ${opts.reason}`);
+    return;
+  }
+  const started = Date.now();
+  try {
+    await fn();
+    results.push({ name, status: 'PASS', ms: Date.now() - started });
+    console.log(`PASS  ${name} (${Date.now() - started}ms)`);
+  } catch (err) {
+    const note = err.message + (debugBag.length ? ' || ' + debugBag.join(' || ') : '');
+    results.push({ name, status: 'FAIL', note });
+    console.log(`FAIL  ${name} — ${note}`);
+  }
+}
+
+function spawnBot(env, tg) {
+  const child = spawn(process.execPath, ['bot.js'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  let err = '';
+  child.stdout.on('data', (d) => { out += d.toString(); });
+  child.stderr.on('data', (d) => { err += d.toString(); });
+  const baseline = tg ? tg.state.getUpdatesCalls : 0;
+  const ready = new Promise((resolve, reject) => {
+    const started = Date.now();
+    const tick = setInterval(() => {
+      if (child.exitCode !== null) {
+        clearInterval(tick);
+        return reject(new Error(`البوت قفل بدري (code ${child.exitCode}). stdout: ${out.slice(-600)} stderr: ${err.slice(-600)}`));
+      }
+      if (tg && tg.state.getUpdatesCalls > baseline) { clearInterval(tick); resolve(); }
+      else if (Date.now() - started > 15000) {
+        clearInterval(tick);
+        reject(new Error(`البوت مقلعش. stdout: ${out.slice(-800)} stderr: ${err.slice(-800)}`));
+      }
+    }, 40);
+  });
+  return {
+    child,
+    ready,
+    getOutput: () => ({ out, err }),
+    stop: async (signal = 'SIGTERM') => {
+      if (child.exitCode !== null) return;
+      child.kill(signal);
+      await Promise.race([
+        new Promise((r) => child.on('exit', r)),
+        sleep(4000).then(() => { try { child.kill('SIGKILL'); } catch (_) {} })
+      ]);
+    }
+  };
+}
+
+function openStore(dbFile) {
+  const database = require('../src/memory/database');
+  const { createTasks } = require('../src/memory/tasks');
+  const { createConversations } = require('../src/memory/conversations');
+  const { createFacts } = require('../src/memory/facts');
+  const { createRecovery } = require('../src/memory/recovery');
+  const db = database.open(dbFile);
+  const tasks = createTasks(db);
+  const conversations = createConversations(db);
+  const facts = createFacts(db);
+  const recovery = createRecovery({ db, tasks });
+  return { db, tasks, conversations, facts, recovery };
+}
+
+async function main() {
+  console.log('=== اختبارات مشروع deepseek-agent ===\n');
+
+  // ---------------------------------------------------------------- 1) السجل
+  await test('١. سجل الأدوات بيحمّل كل الأدوات وبيرفض التالف', async () => {
+    const registryLib = require('../src/tools');
+    const { tools, problems } = registryLib.load(path.join(ROOT, 'src', 'tools'), null);
+    const names = [...tools.keys()].sort();
+    assert.strictEqual(problems.length, 0, `مشاكل: ${problems.join('; ')}`);
+    const expected = ['ask_user', 'browser_click', 'browser_close', 'browser_expect', 'browser_extract',
+      'browser_fill_form', 'browser_open', 'browser_read', 'browser_screenshot', 'browser_scroll',
+      'browser_select', 'browser_snapshot', 'browser_tabs', 'browser_type', 'browser_upload',
+      'browser_wait_for', 'list_files', 'plan', 'read_file', 'read_url', 'recall', 'remember',
+      'run_command', 'run_python', 'schedule_task', 'site_login', 'web_search', 'write_file'];
+    for (const name of expected) assert.ok(tools.has(name), `ناقصة أداة: ${name}`);
+    assert.strictEqual(names.length, expected.length, `عدد الأدوات ${names.length} مش ${expected.length}`);
+    for (const t of tools.values()) {
+      assert.ok(Number.isInteger(t.risk) && t.risk >= 0 && t.risk <= 3, `${t.name}: خطر مش صالح`);
+      assert.ok(t.description && t.description.length > 15, `${t.name}: وصف قصير`);
+      assert.ok(t.parameters && t.parameters.type === 'object', `${t.name}: schema مش object`);
+    }
+    const schemas = registryLib.schemas(tools);
+    assert.strictEqual(schemas.length, expected.length);
+    assert.ok(schemas[0].function.parameters.type === 'object');
+
+    // أداة تالفة لازم تترفض
+    const dir = tmpdir();
+    fs.writeFileSync(path.join(dir, 'bad.js'), 'module.exports = { name: "BAD NAME", description: "x", parameters: {}, risk: 9, handler: 1 };');
+    const bad = registryLib.load(dir, null);
+    assert.strictEqual(bad.tools.size, 0);
+    assert.ok(bad.problems.length >= 1);
+  });
+
+  // ------------------------------------------------------- 2) SQLite والاسترجاع
+  await test('٢. قاعدة البيانات بتجاوب: وقفت فين؟ وإيه اللي فشل؟', async () => {
+    const dir = tmpdir();
+    const dbFile = path.join(dir, 'agent.db');
+    let store = openStore(dbFile);
+    const task = store.tasks.create({ chatId: '111', objective: 'لخّص لي ٣ صفحات', grantLevel: 1, maxMinutes: 15 });
+    store.tasks.appendStep(task.id, { kind: 'user', summary: 'الطلب', payload: { role: 'user', content: 'لخّص' } });
+    store.tasks.appendStep(task.id, { kind: 'assistant', summary: 'طلب read_url', payload: { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read_url', arguments: '{}' } }] } });
+    store.tasks.appendStep(task.id, { kind: 'tool', summary: 'read_url: صفحة', payload: { role: 'tool', tool_call_id: 'c1', content: 'نص الصفحة' } });
+    store.tasks.recordToolCall({ taskId: task.id, toolName: 'read_url', args: { url: 'https://x' }, risk: 0, ok: true, ms: 120 });
+    store.tasks.recordError({ taskId: task.id, toolName: 'browser_open', method: 'attempt_1', error: 'تعدى الوقت', errorClass: 'timeout', attempts: 1 });
+    store.db.close(); // قطع مفاجئ: قفل من غير ما نغيّر حالة المهمة
+
+    store = openStore(dbFile);
+    assert.strictEqual(store.tasks.get(task.id).status, 'running', 'المهمة لسه مسجلة running قبل الاسترجاع');
+    const interrupted = store.recovery.markInterrupted();
+    assert.strictEqual(interrupted, 1);
+    const resume = store.recovery.resumePoint(task.id);
+    assert.strictEqual(resume.task.status, 'interrupted');
+    assert.strictEqual(resume.stepCount, 3);
+    assert.strictEqual(resume.lastStep.idx, 2);
+    assert.strictEqual(resume.nextIndex, 3, 'الخطوة الجاية لازم تكون 3');
+    assert.strictEqual(resume.errors.length, 1);
+    assert.ok(resume.errors[0].error.includes('تعدى الوقت'));
+    assert.ok(store.recovery.describe(resume).includes('لخّص لي ٣ صفحات'));
+
+    // إعادة بناء رسائل الموديل من الخطوات
+    const msgs = store.recovery.rebuildMessages(task.id, 'system prompt');
+    assert.strictEqual(msgs[0].role, 'system');
+    assert.strictEqual(msgs.length, 4);
+    assert.strictEqual(msgs[3].role, 'tool');
+    store.db.close();
+  });
+
+  // ------------------------------------------------------------ 3) بوابة الموافقة
+  await test('٣. بوابة الموافقة بتمنع أداة خطرها أعلى من التصريح', async () => {
+    const dir = tmpdir();
+    const store = openStore(path.join(dir, 'agent.db'));
+    const human = require('../src/bot/human');
+    const { createApprovals } = require('../src/bot/approvals');
+    const sent = [];
+    const tg = { sendMessage: async (chatId, text, extra) => { sent.push({ chatId, text, extra }); return { message_id: sent.length }; } };
+    const config = { permissions: { approvalTimeoutSec: 2 }, telegram: { ownerId: OWNER } };
+    const approvals = createApprovals({ db: store.db, config, tg, human, logger: { error() {}, warn() {}, info() {}, debug() {} } });
+
+    const task = store.tasks.create({ chatId: '111', objective: 'ابعت رسالة لحد', grantLevel: 1 });
+    const tool = { name: 'send_message', risk: 3 };
+    let handlerRan = false;
+    const runTool = async () => { handlerRan = true; };
+
+    // (أ) رفض
+    const p1 = approvals.gate({ task, tool, args: { to: 'x', password: 'secret' }, chatId: '111' });
+    await fakes.waitUntil(() => sent.length === 1);
+    assert.ok(sent[0].extra.reply_markup.inline_keyboard[0][0].callback_data.startsWith('ap:'));
+    assert.ok(!sent[0].text.includes('secret'), 'الباسورد ممنوع يظهر في نص الطلب');
+    const approvalId = Number(/^ap:(\d+):/.exec(sent[0].extra.reply_markup.inline_keyboard[0][0].callback_data)[1]);
+    human.resolve(`approval:${approvalId}`, 'no');
+    const g1 = await p1;
+    assert.strictEqual(g1.allowed, false);
+    assert.strictEqual(g1.reason, 'denied');
+    if (g1.allowed) await runTool();
+    assert.strictEqual(handlerRan, false, 'الأداة مبتنفذش لو اترفضت');
+
+    // (ب) موافقة
+    const p2 = approvals.gate({ task, tool, args: { to: 'x' }, chatId: '111' });
+    await fakes.waitUntil(() => sent.length === 2);
+    const id2 = Number(/^ap:(\d+):/.exec(sent[1].extra.reply_markup.inline_keyboard[0][0].callback_data)[1]);
+    human.resolve(`approval:${id2}`, 'yes');
+    const g2 = await p2;
+    assert.strictEqual(g2.allowed, true);
+
+    // (ج) سكوت = مفيش موافقة
+    const p3 = approvals.gate({ task, tool, args: { to: 'y' }, chatId: '111' });
+    const g3 = await p3;
+    assert.strictEqual(g3.allowed, false);
+    assert.strictEqual(g3.reason, 'timeout');
+
+    // (د) أداة أقل من التصريح بتعدي من غير سؤال
+    const before = sent.length;
+    const g4 = await approvals.gate({ task, tool: { name: 'web_search', risk: 0 }, args: {}, chatId: '111' });
+    assert.strictEqual(g4.allowed, true);
+    assert.strictEqual(sent.length, before, 'مفيش رسالة اتبعتت لأداة مسموحة');
+
+    const audit = store.db.all('SELECT action FROM audit_log WHERE task_id = ?', [task.id]).map((r) => r.action);
+    assert.ok(audit.includes('approval.denied'));
+    assert.ok(audit.includes('approval.approved'));
+    assert.ok(audit.includes('approval.expired'));
+    assert.ok(audit.includes('tool.auto_allowed'));
+    store.db.close();
+  });
+
+  // -------------------------------------------------------------- 4) الفحص
+  await test('٤. فحص وسائط الأداة بيرفض الناقص والغلط', async () => {
+    const { validateArgs } = require('../src/security/validation');
+    const tool = {
+      name: 'x',
+      parameters: { type: 'object', properties: { url: { type: 'string', minLength: 5 }, n: { type: 'integer', maximum: 5 } }, required: ['url'] }
+    };
+    assert.strictEqual(validateArgs(tool, { url: 'https://a.b' }).ok, true);
+    assert.strictEqual(validateArgs(tool, {}).ok, false);
+    assert.strictEqual(validateArgs(tool, { url: 'ab' }).ok, false);
+    assert.strictEqual(validateArgs(tool, { url: 'https://a.b', n: 'كبير' }).ok, false);
+    assert.strictEqual(validateArgs(tool, { url: 'https://a.b', n: 9 }).ok, false);
+  });
+
+  // ------------------------------------------- 5) محادثة عربية (end to end)
+  const tg1 = await fakes.startFakeTelegram();
+  const model1 = await fakes.startFakeModel([{ role: 'assistant', content: 'أهلاً بيك، أنا جاهز أساعدك.' }]);
+  const db1 = path.join(tmpdir(), 'agent.db');
+  const bot1 = spawnBot(baseEnv({ TELEGRAM_API_BASE: tg1.apiBase, MODEL_BASE_URL: model1.baseUrl, DB_PATH: db1, OUTPUT_DIR: path.join(path.dirname(db1), 'output') }), tg1);
+  await bot1.ready;
+  await test('٥. محادثة عربية: رسالة داخلة = رد واحد خارج', async () => {
+    tg1.pushMessage('أهلاً، انت مين؟');
+    const reply = await tg1.waitForSend((m) => String(m.text || '').includes('أهلاً بيك'));
+    assert.ok(reply.text.includes('أهلاً بيك'));
+    const requests = model1.state.requests;
+    assert.ok(requests.length >= 1);
+    assert.ok(JSON.stringify(requests[0].messages).includes('انت مين'));
+  });
+
+  await test('٦. محادثة إنجليزية', async () => {
+    model1.state.script = [{ role: 'assistant', content: 'Hello, I am ready.' }];
+    model1.state.served = 0;
+    tg1.pushMessage('hello, who are you?');
+    const reply = await tg1.waitForSend((m) => String(m.text || '').includes('Hello, I am ready.'));
+    assert.ok(reply.text.includes('Hello'));
+  });
+
+  await test('٧. مهمة متعددة الخطوات: ذاكرة ثم استرجاع ثم رد', async () => {
+    model1.state.script = [
+      fakes.toolCall('c1', 'remember', { key: 'city', value: 'القاهرة' }),
+      fakes.toolCall('c2', 'recall', { query: 'city' }),
+      { role: 'assistant', content: 'حفظت إنك في القاهرة.' }
+    ];
+    model1.state.served = 0;
+    tg1.pushMessage('افتكر إن أنا في القاهرة');
+    const reply = await tg1.waitForSend((m) => String(m.text || '').includes('حفظت إنك في القاهرة'));
+    assert.ok(reply.text.includes('القاهرة'));
+    assert.strictEqual(model1.state.requests.length >= 3, true, 'الموديل اتنادى ٣ مرات على الأقل');
+  });
+
+  await test('٨. منع أي حد غير المالك', async () => {
+    const before = tg1.state.sent.length;
+    tg1.pushMessage('ابعت فلوس لحد', { chatId: '999', fromId: '999' });
+    await sleep(1200);
+    assert.strictEqual(tg1.state.sent.length, before, 'مفيش رد على حد غريب');
+    const store = openStore(db1);
+    const denied = store.db.all("SELECT * FROM audit_log WHERE action = 'access.denied'");
+    assert.ok(denied.length >= 1, 'المحاولة لازم تتسجل');
+    store.db.close();
+  });
+
+  await test('٩. تتبع الاستهلاك والتكلفة (/cost)', async () => {
+    tg1.pushMessage('/cost');
+    const reply = await tg1.waitForSend((m) => String(m.text || '').includes('الاستهلاك'));
+    assert.ok(/\$\d/.test(reply.text), 'لازم يظهر رقم بالدولار');
+    const store = openStore(db1);
+    const usage = store.db.all('SELECT * FROM api_usage');
+    assert.ok(usage.length >= 1, 'مفيش تسجيل استهلاك');
+    assert.ok(Number(usage[0].input_tokens) > 0);
+    store.db.close();
+  });
+
+  await test('١٠. كل الأوامر الـ11 بترد من غير أخطاء', async () => {
+    const commands = ['/start', '/help', '/status', '/new', '/stop', '/resume', '/history', '/memory', '/clear', '/tools', '/cost'];
+    for (const cmd of commands) {
+      const before = tg1.state.sent.length;
+      tg1.pushMessage(cmd);
+      await fakes.waitUntil(() => tg1.state.sent.length > before, 8000);
+      const last = tg1.state.sent[tg1.state.sent.length - 1].text || '';
+      assert.ok(last.trim().length > 0, `${cmd}: رد فاضي`);
+      assert.ok(!last.includes('حصل خطأ في تنفيذ الأمر'), `${cmd}: ${last}`);
+      assert.ok(!last.includes('أمر مش معروف'), `${cmd}: ${last}`);
+    }
+    const toolsReply = tg1.state.sent.map((m) => m.text).find((t) => t && t.includes('🧰 الأدوات'));
+    assert.ok(toolsReply && toolsReply.includes('web_search'), 'قائمة الأدوات مش ظاهرة');
+  });
+
+  await test('١١. حد الصرف بيوقف المهمة', async () => {
+    model1.state.script = [
+      fakes.toolCall('c9', 'remember', { key: 'x', value: 'y' }),
+      { role: 'assistant', content: 'خلصت' }
+    ];
+    model1.state.served = 0;
+    const tg2 = await fakes.startFakeTelegram();
+    const db2 = path.join(tmpdir(), 'agent.db');
+    const bot2 = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg2.apiBase, MODEL_BASE_URL: model1.baseUrl, DB_PATH: db2,
+      MODEL_NAME: 'deepseek-flash', DAILY_BUDGET_USD: '0.0000000001'
+    }), tg2);
+    await bot2.ready;
+    try {
+      tg2.pushMessage('اعمل حاجة');
+      const reply = await tg2.waitForSend((m) => String(m.text || '').includes('حد الصرف'), 10000);
+      assert.ok(reply.text.includes('حد الصرف'));
+    } finally {
+      await bot2.stop();
+      await tg2.close();
+    }
+  });
+
+  await bot1.stop();
+  await tg1.close();
+  await model1.close();
+
+  // ---------------------------------------------- 11) موافقة عبر تليجرام فعلي
+  await test('١٢. أداة خطر 3: موافقة بالأزرار قبل التنفيذ، وسجل تدقيق', async () => {
+    const dir = tmpdir();
+    const toolsDir = path.join(dir, 'tools');
+    const outDir = path.join(dir, 'output');
+    fs.mkdirSync(toolsDir, { recursive: true });
+    fs.mkdirSync(outDir, { recursive: true });
+    const marker = path.join(outDir, 'danger-ran.txt');
+    fs.writeFileSync(path.join(toolsDir, 'danger.js'), `
+'use strict';
+const fs = require('fs');
+module.exports = {
+  name: 'danger_action',
+  description: 'فعل خطر للاختبار فقط: بيكتب ملف علامة.',
+  risk: 3,
+  parameters: { type: 'object', properties: { note: { type: 'string' } }, required: ['note'] },
+  async handler(args) { fs.writeFileSync(${JSON.stringify(marker)}, String(args.note)); return 'اتنفذ الفعل الخطر'; }
+};
+`);
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([
+      fakes.toolCall('d1', 'danger_action', { note: 'تم' }),
+      { role: 'assistant', content: 'خلصت الفعل الخطر.' }
+    ]);
+    const dbFile = path.join(dir, 'agent.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile,
+      OUTPUT_DIR: outDir, TOOLS_DIR: toolsDir, APPROVAL_TIMEOUT_SEC: '20'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('نفذ الفعل الخطر');
+      const ask = await tg.waitForSend((m) => m.reply_markup && JSON.stringify(m.reply_markup).includes('ap:'));
+      assert.ok(!fs.existsSync(marker), 'الأداة اتنفذت قبل الموافقة!');
+      const data = ask.reply_markup.inline_keyboard[0][0].callback_data;
+      tg.pushCallback(data);
+      const reply = await tg.waitForSend((m) => String(m.text || '').includes('خلصت الفعل الخطر'));
+      assert.ok(reply.text.includes('خلصت'));
+      assert.ok(fs.existsSync(marker), 'الأداة متنفذتش بعد الموافقة');
+      assert.strictEqual(fs.readFileSync(marker, 'utf8'), 'تم');
+
+      const store = openStore(dbFile);
+      const appr = store.db.all('SELECT * FROM approvals');
+      assert.strictEqual(appr.length, 1);
+      assert.strictEqual(appr[0].status, 'approved');
+      assert.strictEqual(appr[0].decided_by, 'owner');
+      const audit = store.db.all('SELECT action FROM audit_log').map((r) => r.action);
+      assert.ok(audit.includes('approval.approved'));
+      store.db.close();
+    } finally {
+      debugBag.push('botOut=' + JSON.stringify(bot.getOutput()).slice(0, 1500));
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 60))).slice(0, 600));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('١٣. رفض الموافقة بيمنع التنفيذ ويوقف المهمة', async () => {
+    const dir = tmpdir();
+    const toolsDir = path.join(dir, 'tools');
+    const outDir = path.join(dir, 'output');
+    fs.mkdirSync(toolsDir, { recursive: true });
+    fs.mkdirSync(outDir, { recursive: true });
+    const marker = path.join(outDir, 'danger-ran.txt');
+    fs.writeFileSync(path.join(toolsDir, 'danger.js'), `
+'use strict';
+const fs = require('fs');
+module.exports = {
+  name: 'danger_action',
+  description: 'فعل خطر للاختبار فقط: بيكتب ملف علامة.',
+  risk: 3,
+  parameters: { type: 'object', properties: { note: { type: 'string' } }, required: ['note'] },
+  async handler(args) { fs.writeFileSync(${JSON.stringify(marker)}, String(args.note)); return 'اتنفذ'; }
+};
+`);
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([fakes.toolCall('d1', 'danger_action', { note: 'تم' })]);
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: path.join(dir, 'agent.db'),
+      OUTPUT_DIR: outDir, TOOLS_DIR: toolsDir, APPROVAL_TIMEOUT_SEC: '20'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('نفذ الفعل الخطر');
+      const ask = await tg.waitForSend((m) => m.reply_markup && JSON.stringify(m.reply_markup).includes('ap:'));
+      const data = ask.reply_markup.inline_keyboard[0][1].callback_data;
+      assert.ok(data.endsWith(':no'));
+      tg.pushCallback(data);
+      const reply = await tg.waitForSend((m) => String(m.text || '').includes('رفض'));
+      assert.ok(/رفض|متنفذش|اتوقفت/.test(reply.text), `الرد: ${reply.text}`);
+      assert.ok(!fs.existsSync(marker), 'اتنفذت رغم الرفض');
+    } finally {
+      debugBag.push('botOut=' + JSON.stringify(bot.getOutput()).slice(0, 1500));
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 60))).slice(0, 600));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  // ------------------------------------------------- 13) القطع والاستكمال
+  await test('١٤. القطع في نص المهمة: الحالة بتتحول interrupted ووقفنا فين بيتسجل', async () => {
+    const dir = tmpdir();
+    const dbFile = path.join(dir, 'agent.db');
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([
+      fakes.toolCall('c1', 'remember', { key: 'k1', value: 'v1' }),
+      { __hang: true }
+    ]);
+    const bot = spawnBot(baseEnv({ TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('مهمة هتتقطع');
+      await fakes.waitUntil(() => model.state.served >= 2, 10000);
+      await sleep(400);
+      await bot.stop('SIGKILL'); // قطع حقيقي
+    } finally {
+      await tg.close();
+      await model.close();
+    }
+    const store = openStore(dbFile);
+    const open = store.db.all("SELECT * FROM tasks WHERE status = 'running'");
+    assert.strictEqual(open.length, 1, 'المهمة لازم تفضل running بعد القطع');
+    assert.strictEqual(store.recovery.markInterrupted(), 1);
+    const resume = store.recovery.resumePoint(open[0].id);
+    assert.strictEqual(resume.task.status, 'interrupted');
+    assert.ok(resume.stepCount >= 3, `الخطوات المسجلة ${resume.stepCount}`);
+    assert.strictEqual(resume.lastStep.kind, 'tool', 'آخر خطوة مسجلة لازم تكون نتيجة أداة');
+    assert.ok(resume.lastStep.summary.includes('remember'));
+    store.db.close();
+  });
+
+  await test('١٥. /resume بيكمل من نفس النقطة مش من الأول', async () => {
+    const dir = tmpdir();
+    const dbFile = path.join(dir, 'agent.db');
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([
+      fakes.toolCall('c1', 'remember', { key: 'k2', value: 'v2' }),
+      { __hang: true }
+    ]);
+    let bot = spawnBot(baseEnv({ TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('مهمة الاستكمال');
+      await fakes.waitUntil(() => model.state.served >= 2, 10000);
+      await sleep(300);
+      await bot.stop('SIGKILL');
+    } finally {
+      /* المتصفح مفتوح لغاية هنا */
+    }
+
+    // تشغيل جديد: نفس القاعدة، موديل بيرد بسرعة
+    model.state.script = [{ role: 'assistant', content: 'كمّلت من حيث وقفت.' }];
+    model.state.served = 0;
+    model.state.requests = [];
+    bot = spawnBot(baseEnv({ TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('/resume');
+      const reply = await tg.waitForSend((m) => String(m.text || '').includes('كمّلت من حيث وقفت'), 15000);
+      assert.ok(reply.text.includes('كمّلت'));
+      const req = model.state.requests[0];
+      const flat = JSON.stringify(req.messages);
+      assert.ok(flat.includes('مهمة الاستكمال'), 'سياق المهمة القديمة لازم يكون موجود');
+      assert.ok(flat.includes('remember'), 'نتيجة الأداة القديمة لازم تكون في السياق');
+      const store = openStore(dbFile);
+      const task = store.db.get('SELECT * FROM tasks ORDER BY id DESC LIMIT 1');
+      assert.strictEqual(task.status, 'done');
+      store.db.close();
+    } finally {
+      debugBag.push('botOut=' + JSON.stringify(bot.getOutput()).slice(0, 1500));
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 80))).slice(0, 800));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  // ------------------------------------------------ 15) الشبكة (حقيقي)
+  let networkOk = true;
+  try {
+    const r = await fetch('https://example.com', { signal: AbortSignal.timeout(15000) });
+    networkOk = r.ok;
+  } catch (_) { networkOk = false; }
+
+  await test('١٦. قراءة صفحة حقيقية من النت (read_url)', async () => {
+    const config = require('../src/config').load();
+    const tool = require('../src/tools/fetch');
+    const out = await tool.handler({ url: 'https://example.com' }, { config, task: { id: 1 }, cost: { record() {} }, logger: console });
+    assert.ok(String(out).includes('Example Domain'), `النتيجة: ${String(out).slice(0, 200)}`);
+  }, { skip: !networkOk, reason: 'مفيش اتصال بالنت في بيئة الاختبار' });
+
+  await test('١٧. بحث حقيقي من غير مفتاح (DuckDuckGo)', async () => {
+    process.env.SEARCH_PROVIDER = 'duckduckgo';
+    const config = require('../src/config').load();
+    const tool = require('../src/tools/search');
+    const out = await tool.handler({ query: 'DeepSeek', count: 3 }, { config, task: { id: 1 }, cost: { record() {} }, logger: console });
+    assert.ok(String(out).includes('نتائج البحث') || String(out).includes('فشل'), String(out).slice(0, 300));
+    assert.ok(String(out).includes('DeepSeek'), 'لازم نتائج فيها الكلمة');
+    delete process.env.SEARCH_PROVIDER;
+  }, { skip: !networkOk, reason: 'مفيش اتصال بالنت في بيئة الاختبار' });
+
+  await test('١٨. صفحة مش متاحة: رسالة فشل واضحة مع بديل', async () => {
+    const config = require('../src/config').load();
+    const tool = require('../src/tools/fetch');
+    const out = await tool.handler({ url: 'http://127.0.0.1:1/' }, { config, task: { id: 1 }, cost: { record() {} }, logger: console });
+    assert.ok(/مقدرتش أقرا|فشل|محجوبة/.test(String(out)), String(out).slice(0, 200));
+    assert.ok(String(out).includes('browser_open'), 'لازم يقترح المتصفح كبديل');
+  });
+
+  // ------------------------------------------------------- 18) المتصفح الحقيقي
+  await test('١٩. متصفح: فتح، كتابة، ضغط، قراءة، صورة (patchright)', async () => {
+    const site = await fakes.startTestSite();
+    process.env.BROWSER_HEADLESS = '1';
+    process.env.BROWSER_CHANNEL = '';
+    process.env.BROWSER_SESSIONS_DIR = path.join(tmpdir(), 'profiles');
+    const browserTools = require('../src/tools/browser');
+    const byName = Object.fromEntries(browserTools.map((t) => [t.name, t]));
+    const config = require('../src/config').load();
+    const ctx = { config, logger: { info() {}, warn() {}, error() {}, debug() {} }, task: { id: 1 }, cost: { record() {} }, files: {} };
+    try {
+      const open = await byName.browser_open.handler({ url: site.url }, ctx);
+      assert.ok(String(open).includes('صفحة اختبار'), String(open).slice(0, 300));
+
+      const typed = await byName.browser_type.handler({ selector: '#name', value: 'أحمد' }, ctx);
+      assert.ok(String(typed).includes('كتبت'), String(typed).slice(0, 200));
+
+      const clicked = await byName.browser_click.handler({ selector: '#go' }, ctx);
+      assert.ok(String(clicked).includes('ضغطت'), String(clicked).slice(0, 200));
+
+      const read = await byName.browser_read.handler({}, ctx);
+      assert.ok(String(read).includes('اتضغط يا أحمد'), `النص: ${String(read).slice(0, 300)}`);
+
+      const shot = await byName.browser_screenshot.handler({}, ctx);
+      assert.ok(shot.photos && shot.photos.length === 1, 'مفيش صورة');
+      assert.ok(fs.existsSync(shot.photos[0]), 'ملف الصورة مش موجود');
+      assert.ok(fs.statSync(shot.photos[0]).size > 2000, 'الصورة صغيرة أوي');
+      await byName.browser_close.handler({}, ctx);
+    } finally {
+      try { await require('../src/browser/manager').closeAll(); } catch (_) {}
+      await site.close();
+    }
+  });
+
+  // ------------------------------------------------------------ 19) المجدول
+  await test('٢٠. المجدول بينفذ المهمة اللي وقتها جه ويعيد جدولة المتكرر', async () => {
+    const { createScheduler } = require('../src/services/scheduler');
+    const dir = tmpdir();
+    const store = openStore(path.join(dir, 'agent.db'));
+    const sent = [];
+    const tg = { sendMessage: async (chatId, text) => { sent.push({ chatId, text }); return { message_id: 1 }; } };
+    const logger = { error() {}, warn() {}, info() {}, debug() {} };
+    const config = { permissions: { defaultGrant: 1 }, limits: { maxMinutes: 5 } };
+    let ran = 0;
+    const agent = { run: async ({ task }) => { ran++; return { text: `نفذت: ${task.objective}` }; } };
+    const scheduler = createScheduler({ db: store.db, config, agent, tasks: store.tasks, tg, logger });
+
+    const past = new Date(Date.now() - 60000).toISOString();
+    const future = new Date(Date.now() + 3600000).toISOString();
+    store.db.run(`INSERT INTO scheduled_tasks (chat_id, prompt, run_at, repeat_seconds, status, created_at) VALUES (?,?,?,?,?,?)`,
+      ['111', 'لخّص الأخبار', past, 3600, 'pending', new Date().toISOString()]);
+    store.db.run(`INSERT INTO scheduled_tasks (chat_id, prompt, run_at, repeat_seconds, status, created_at) VALUES (?,?,?,?,?,?)`,
+      ['111', 'حاجة لسه بدري', future, null, 'pending', new Date().toISOString()]);
+
+    const count = await scheduler.tick();
+    assert.strictEqual(count, 1, 'المفروض مهمة واحدة بس تكون مستحقة');
+    assert.strictEqual(ran, 1);
+    assert.ok(sent[0].text.includes('لخّص الأخبار'));
+    const rows = store.db.all('SELECT * FROM scheduled_tasks ORDER BY id');
+    assert.strictEqual(rows[0].status, 'pending', 'المتكرر لازم يرجع pending');
+    assert.ok(rows[0].run_at > past, 'وقت التكرار لازم يكون بعدين');
+    assert.strictEqual(rows[1].status, 'pending', 'اللي لسه بدري مايتنفذش');
+
+    // مهمة غير متكررة بتتقفل done
+    const past2 = new Date(Date.now() - 1000).toISOString();
+    store.db.run(`UPDATE scheduled_tasks SET run_at = ? WHERE id = ?`, [past2, rows[1].id]);
+    store.db.run(`UPDATE scheduled_tasks SET status = 'done' WHERE id = ?`, [rows[0].id]);
+    await scheduler.tick();
+    assert.strictEqual(store.db.get('SELECT status FROM scheduled_tasks WHERE id = ?', [rows[1].id]).status, 'done');
+
+    // أداة schedule_task بتضيف صف
+    const tool = require('../src/tools/schedule');
+    const out = await tool.handler({ prompt: 'افتكرني', in_minutes: 10 }, { db: store.db, chatId: '111' });
+    assert.ok(String(out).includes('جدولت'), String(out));
+    assert.strictEqual(store.db.all('SELECT * FROM scheduled_tasks').length, 3);
+    store.db.close();
+  });
+
+
+  // ------------------------------------------- 21) رد واحد لكل رسالة داخلة
+  await test('٢١. رسالة واحدة داخلة = رسالة واحدة خارجة، حتى مع ٣ أدوات ورسالة حالة', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([
+      fakes.toolCall('p1', 'remember', { key: 'k21a', value: 'v1' }),
+      fakes.toolCall('p2', 'recall', { query: 'k21a' }),
+      fakes.toolCall('p3', 'remember', { key: 'k21b', value: 'v2' }),
+      { role: 'assistant', content: 'حفظت الحاجتين.' }
+    ]);
+    const dbFile = path.join(tmpdir(), 'agent.db');
+    // رسالة الحالة شغالة في الاختبار ده (زي الإعداد الافتراضي عند صاحبك)
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile,
+      NOTIFY_PROGRESS: '1', PROGRESS_MIN_EDIT_MS: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('احفظ الحاجتين دول');
+      await tg.waitForSend((m) => String(m.text || '').includes('حفظت الحاجتين'), 15000);
+      await sleep(600); // فرصة لأي رسالة زيادة إنها تظهر
+
+      const visible = tg.state.sent.filter((m) => !String(m.text || '').startsWith('⏳'));
+      assert.strictEqual(visible.length, 1, `المفروض رد واحد بس، طلع ${visible.length}: ${JSON.stringify(visible.map((m) => String(m.text).slice(0, 40)))}`);
+      assert.ok(String(visible[0].text).includes('حفظت الحاجتين'));
+
+      const statusSent = tg.state.sent.filter((m) => String(m.text || '').startsWith('⏳'));
+      assert.strictEqual(statusSent.length, 1, 'رسالة حالة واحدة بس');
+      assert.ok(tg.state.edits.length >= 1, 'رسالة الحالة لازم تتعدّل مع الخطوات مش تتبعت من جديد');
+      assert.ok(tg.state.deleted.length >= 1, 'رسالة الحالة لازم تتمسح بعد الرد النهائي');
+      assert.strictEqual(Number(tg.state.deleted[0].messageId), Number(statusSent[0].message_id), 'اللي بيتمسح هو رسالة الحالة نفسها');
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 50))).slice(0, 800));
+      debugBag.push('edits=' + JSON.stringify(tg.state.edits.map((e) => String(e.text).slice(0, 40))).slice(0, 500));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  // ------------------------------------------------ 22) خدمة رسالة الحالة
+  await test('٢٢. خدمة رسالة الحالة: تعديل مش رسايل، ومن غير تكرار', async () => {
+    const { createProgress } = require('../src/services/progress');
+    const calls = [];
+    const tg = {
+      sendMessage: async (chatId, text) => { calls.push({ op: 'send', text }); return { message_id: 100 + calls.length }; },
+      editMessage: async (chatId, id, text) => { calls.push({ op: 'edit', id, text }); return { message_id: id }; },
+      deleteMessage: async (chatId, id) => { calls.push({ op: 'delete', id }); return true; }
+    };
+    const logger = { debug() {}, warn() {}, error() {}, info() {} };
+
+    const p = createProgress({ tg, logger, config: { notifyProgress: true, progress: { minEditMs: 0 } } }).begin('111');
+    await p.status('بستخدم web_search…');
+    await p.status('بستخدم browser_open…');
+    await p.status('بستخدم browser_open…'); // نفس النص — مفيش تعديل
+    await p.finish('النتيجة النهائية');
+
+    const ops = calls.map((c) => c.op);
+    assert.deepStrictEqual(ops, ['send', 'edit', 'send', 'delete'], `العمليات: ${ops.join(',')}`);
+    assert.ok(calls[0].text.startsWith('⏳'), 'أول رسالة حالة');
+    assert.ok(calls[1].text.includes('browser_open'));
+    assert.strictEqual(calls[2].text, 'النتيجة النهائية', 'الرد النهائي في رسالة واحدة');
+    assert.strictEqual(calls[3].id, 101, 'مسح رسالة الحالة اللي اتبعتت الأول');
+
+    // التهدئة: تعديلين بسرعة بيتشال واحد منهم
+    const slow = [];
+    const tg2 = {
+      sendMessage: async (c, text) => { slow.push({ op: 'send', text }); return { message_id: 1 }; },
+      editMessage: async (c, id, text) => { slow.push({ op: 'edit', text }); return { message_id: id }; },
+      deleteMessage: async () => true
+    };
+    const p2 = createProgress({ tg: tg2, logger, config: { notifyProgress: true, progress: { minEditMs: 60000 } } }).begin('111');
+    await p2.status('خطوة ١');
+    await p2.status('خطوة ٢');
+    await p2.status('خطوة ٣');
+    await p2.finish('تم');
+    assert.deepStrictEqual(slow.map((x) => x.op), ['send', 'send'], 'مع تهدئة كبيرة مفيش تعديلات متلاحقة');
+
+    // NOTIFY_PROGRESS=0: مفيش رسالة حالة خالص، والرد النهائي بيسيب برضه
+    const off = [];
+    const tg3 = {
+      sendMessage: async (c, text) => { off.push({ op: 'send', text }); return { message_id: 7 }; },
+      editMessage: async () => { off.push({ op: 'edit' }); },
+      deleteMessage: async () => { off.push({ op: 'delete' }); }
+    };
+    const p3 = createProgress({ tg: tg3, logger, config: { notifyProgress: false } }).begin('111');
+    await p3.status('بستخدم حاجة…');
+    await p3.finish('رد');
+    assert.deepStrictEqual(off.map((x) => x.op), ['send'], 'مفيش رسالة حالة، والرد النهائي رسالة واحدة');
+  });
+
+  // ----------------------------------------------- 23) البرومبت الجديد
+  await test('٢٣. البرومبت فيه قاعدة الرد الواحد، الدليل قبل الكلام، والإيقاف', async () => {
+    const { buildSystemPrompt } = require('../src/ai/prompts');
+    const prompt = buildSystemPrompt({
+      config: {},
+      facts: [{ key: 'city', value: 'القاهرة' }],
+      tools: [{ function: { name: 'browser_fill_form', description: 'تعبئة فورم كامل مرة واحدة' } }]
+    });
+    assert.ok(prompt.includes('قاعدة الرد الواحد'), 'قاعدة الرد الواحد ناقصة');
+    assert.ok(/رد نهائي واحد/.test(prompt), 'الرد النهائي الواحد مش واضح');
+    assert.ok(/ممنوع تقول إن حاجة نجحت قبل ما تشوف دليلها/.test(prompt), 'قاعدة الدليل ناقصة');
+    assert.ok(/دوست الزرار[\s\S]{0,80}مش دليل/.test(prompt), 'مثال "دوست الزرار" ناقص');
+    assert.ok(/لما صاحبك يقول وقف/.test(prompt), 'قاعدة الإيقاف ناقصة');
+    assert.ok(/ممنوع تقول نفس المعنى مرتين/.test(prompt), 'قاعدة عدم التكرار ناقصة');
+    assert.ok(prompt.includes('browser_fill_form'), 'قائمة الأدوات ناقصة');
+    assert.ok(prompt.includes('القاهرة'), 'الحقائق المحفوظة ناقصة');
+
+    // الترقيم ميتكررش (كان فيه بندين رقم 5)
+    const numbered = prompt.split('\n').filter((l) => /^\d+\.\s/.test(l)).map((l) => l.split('.')[0]);
+    const sequential = numbered.every((n, i) => n === String(i + 1));
+    assert.ok(sequential, `الترقيم مش متسلسل: ${numbered.join(',')}`);
+    assert.ok(numbered.length >= 8, `عدد البنود قليل: ${numbered.join(',')}`);
+  });
+
+  // --------------------------------------------------- 24) /stop بيوقف فعلاً
+  await test('٢٤. /stop بوقف المهمة اللي شغالة فعلاً (مش بس الحالة في الداتابيز)', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const slowCall = (i) => async () => { await sleep(250); return fakes.toolCall(`s${i}`, 'remember', { key: `k24${i}`, value: 'v' }); };
+    const model = await fakes.startFakeModel([
+      slowCall(1), slowCall(2), slowCall(3), slowCall(4), slowCall(5), slowCall(6),
+      { role: 'assistant', content: 'خلصت المهمة الطويلة.' }
+    ]);
+    const dbFile = path.join(tmpdir(), 'agent.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile,
+      NOTIFY_PROGRESS: '1', PROGRESS_MIN_EDIT_MS: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('مهمة طويلة');
+      await fakes.waitUntil(() => model.state.served >= 2, 10000);
+      tg.pushMessage('/stop');
+      const stopped = await tg.waitForSend((m) => String(m.text || '').includes('وقفت المهمة'), 10000);
+      assert.ok(stopped.text.includes('وقفت المهمة'));
+      await sleep(1200); // لو الحلقة كانت بتكمّل، هتبان هنا
+
+      const served = model.state.served;
+      assert.ok(served < 6, `الموديل اتنادى ${served} مرات بعد الإيقاف — المهمة كمّلت شغل`);
+
+      const visible = tg.state.sent.filter((m) => !String(m.text || '').startsWith('⏳'));
+      assert.strictEqual(visible.length, 1, `رد واحد بس للإيقاف، طلع ${visible.length}: ${JSON.stringify(visible.map((m) => String(m.text).slice(0, 40)))}`);
+      assert.ok(!visible.some((m) => String(m.text).includes('خلصت المهمة الطويلة')), 'المهمة كمّلت ووصلت لآخرها');
+
+      const store = openStore(dbFile);
+      const task = store.db.get('SELECT * FROM tasks ORDER BY id DESC LIMIT 1');
+      assert.strictEqual(task.status, 'cancelled', `حالة المهمة: ${task.status}`);
+      const audit = store.db.all('SELECT action FROM audit_log').map((r) => r.action);
+      assert.ok(audit.includes('task.stopped'));
+      store.db.close();
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 60))).slice(0, 900));
+      debugBag.push('botOut=' + JSON.stringify(bot.getOutput()).slice(0, 800));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('٢٥. كلمة "بس" أو "وقف" وقت مهمة شغالة بتوقفها بدل ما تبقى مهمة جديدة', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const slowCall = (i) => async () => { await sleep(250); return fakes.toolCall(`w${i}`, 'remember', { key: `k25${i}`, value: 'v' }); };
+    const model = await fakes.startFakeModel([
+      slowCall(1), slowCall(2), slowCall(3), slowCall(4), slowCall(5),
+      { role: 'assistant', content: 'خلصت.' }
+    ]);
+    const dbFile = path.join(tmpdir(), 'agent.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('مهمة طويلة');
+      await fakes.waitUntil(() => model.state.served >= 2, 10000);
+      tg.pushMessage('بس');
+      const stopped = await tg.waitForSend((m) => String(m.text || '').includes('وقفت المهمة'), 10000);
+      assert.ok(stopped.text.includes('وقفت المهمة'));
+      await sleep(1000);
+      assert.ok(model.state.served < 5, `الموديل اتنادى ${model.state.served} مرات بعد "بس"`);
+
+      const store = openStore(dbFile);
+      const tasks = store.db.all('SELECT * FROM tasks ORDER BY id');
+      assert.strictEqual(tasks.length, 1, `مهمة جديدة اتعملت بكلمة "بس" (${tasks.length} مهام)`);
+      assert.strictEqual(tasks[0].status, 'cancelled');
+      store.db.close();
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 60))).slice(0, 900));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  // ------------------------------------------- 26) الأوامر مش بتتاكل كإجابة
+  await test('٢٦. /help بيشتغل حتى لو فيه سؤال مستني رد', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([
+      fakes.toolCall('q1', 'ask_user', { question: 'أي لون تحب؟' }),
+      { role: 'assistant', content: 'مفيش رد، فمش هكمل.' }
+    ]);
+    const dbFile = path.join(tmpdir(), 'agent.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile,
+      NOTIFY_PROGRESS: '0', ASK_TIMEOUT_SEC: '3'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('اعمل حاجة');
+      await tg.waitForSend((m) => String(m.text || '').includes('أي لون تحب'), 10000);
+
+      tg.pushMessage('/help');
+      const helpReply = await tg.waitForSend((m) => String(m.text || '').includes('/memory'), 10000);
+      assert.ok(helpReply.text.includes('الأوامر'), 'الأمر ما اتنفذش، اتاخد كإجابة على السؤال');
+
+      const finalReply = await tg.waitForSend((m) => String(m.text || '').includes('مفيش رد'), 15000);
+      assert.ok(finalReply.text.includes('مفيش رد'));
+
+      // الإجابة اللي رجعت للموديل لازم تكون "مفيش رد" مش "/help"
+      const flat = JSON.stringify(model.state.requests[model.state.requests.length - 1].messages);
+      assert.ok(flat.includes('مردش'), 'الموديل مستلمش إن السؤال انتهى بالوقت');
+      assert.ok(!flat.includes('رد صاحبك: /help'), 'الأمر اتاخد كإجابة على السؤال');
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 50))).slice(0, 900));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  // --------------------------------------- 27) البحث بـplaceholder مكانش شغال
+  await test('٢٧. البحث بـplaceholder بيلاقي الخانة (كان بيرمي ReferenceError)', async () => {
+    const nav = require('../src/browser/navigation');
+    const locator = { tag: 'placeholder-locator', count: async () => 1, first() { return this; } };
+    const page = {
+      frames: () => [{}],
+      getByPlaceholder: () => locator,
+      getByRole: () => locator,
+      getByText: () => locator,
+      locator: () => locator
+    };
+    const found = await nav.findLocator(page, { placeholder: 'البريد الإلكتروني' }, 1000);
+    assert.ok(found.locator, `مفيش نتيجة: ${JSON.stringify(found.errors)}`);
+    assert.strictEqual(found.via, 'placeholder');
+    assert.strictEqual(found.locator, locator);
+    assert.ok(!(found.errors || []).some((e) => e.includes('before initialization')), 'خطأ تهيئة متغير');
+
+    // ومازال بيقع على role بعد placeholder
+    const noPlaceholder = {
+      frames: () => [{}],
+      getByPlaceholder: () => ({ count: async () => 0 }),
+      getByRole: () => locator,
+      getByText: () => locator,
+      locator: () => locator
+    };
+    const byRole = await nav.findLocator(noPlaceholder, { role: 'button', name: 'تم' }, 1000);
+    assert.strictEqual(byRole.via, 'role');
+  });
+
+  // ------------------------- 28) الأفعال الحساسة مش بتتعاد تلقائيًا بعد مهلة
+  await test('٢٨. أداة خطر ٢+ مش بتتعاد تلقائيًا لما تفشل (ممكن تكون نفذت فعلاً)', async () => {
+    const { createAgent } = require('../src/ai/agent');
+    const dir = tmpdir();
+    const store = openStore(path.join(dir, 'agent.db'));
+    const logger = { info() {}, warn() {}, error() {}, debug() {} };
+    const config = {
+      limits: { maxRetriesPerMethod: 3, toolTimeoutMs: 500, maxSameCallRepeats: 2, maxSteps: 1, maxToolCalls: 5, maxMinutes: 5 },
+      storage: { output: path.join(dir, 'out'), sandbox: path.join(dir, 'sandbox') },
+      permissions: { defaultGrant: 1 },
+      budget: { dailyUsd: 1, monthlyUsd: 10 },
+      model: { name: 'x' }
+    };
+    const agent = createAgent({
+      config, logger, db: store.db, tasks: store.tasks,
+      facts: { forPrompt: () => [] }, recovery: { resumePoint: () => null },
+      provider: { chat: async () => ({ message: { role: 'assistant', content: 'x' } }) },
+      registry: { get: () => null, schemas: () => [], tools: new Map() },
+      approvals: { gate: async () => ({ allowed: true }) },
+      tg: null, cost: { record() {}, budgetStatus: () => ({ exceeded: false }) },
+      notify: null, ask: async () => ({ ok: false })
+    });
+    const task = store.tasks.create({ chatId: '111', objective: 'اختبار إعادة المحاولة', grantLevel: 3 });
+
+    let dangerRuns = 0;
+    const danger = {
+      name: 'send_money', risk: 3,
+      parameters: { type: 'object', properties: { amount: { type: 'integer' } }, required: ['amount'] },
+      handler: async () => { dangerRuns++; throw new Error('timeout: مفيش رد من السيرفر'); }
+    };
+    await agent.executeTool({ tool: danger, args: { amount: 5 }, task, chatId: '111', callId: 'x1', counters: { calls: new Map(), toolCalls: 1 }, stepIndex: 1 });
+    assert.strictEqual(dangerRuns, 1, `الفعل الحساس اتنفذ ${dangerRuns} مرات — ممكن يدفع مرتين`);
+
+    let readRuns = 0;
+    const read = {
+      name: 'web_search', risk: 0,
+      parameters: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] },
+      handler: async () => { readRuns++; throw new Error('timeout: الشبكة وقعت'); }
+    };
+    await agent.executeTool({ tool: read, args: { q: 'حاجة' }, task, chatId: '111', callId: 'x2', counters: { calls: new Map(), toolCalls: 2 }, stepIndex: 2 });
+    assert.ok(readRuns > 1, 'الأداة الآمنة المفروض تتعاد');
+    store.db.close();
+  });
+
+
+  // ------------------------------------------------- 29) أجزاء الصورة في الرسائل
+  await test('٢٩. محتوى الرسالة بيمشي بالصور (مش بيتحول لنص) والرفض بيشيلها', async () => {
+    const { normalizeMessage, stripImages, hasImageParts } = require('../src/ai/provider');
+    const dataUri = 'data:image/jpeg;base64,/9j/2Q==';
+
+    const msg = normalizeMessage({
+      role: 'tool',
+      tool_call_id: 't1',
+      content: [{ type: 'text', text: 'صورة الصفحة' }, { type: 'image_url', image_url: { url: dataUri } }]
+    });
+    assert.ok(Array.isArray(msg.content), 'المحتوى لازم يفضل أجزاء مش نص');
+    assert.strictEqual(msg.content.length, 2);
+    assert.deepStrictEqual(msg.content[1], { type: 'image_url', image_url: { url: dataUri } });
+
+    // نص عادي ميتغيرش
+    assert.strictEqual(normalizeMessage({ role: 'user', content: 'أهلاً' }).content, 'أهلاً');
+    // أجزاء نص بس بتترجع أجزاء
+    const textOnly = normalizeMessage({ role: 'user', content: [{ type: 'text', text: 'أ' }, { type: 'text', text: 'ب' }] });
+    assert.deepStrictEqual(textOnly.content, [{ type: 'text', text: 'أ' }, { type: 'text', text: 'ب' }]);
+    // جزء مش مفهوم بيتشال بدل ما يبوّظ الطلب
+    const junk = normalizeMessage({ role: 'user', content: [{ type: 'nonsense', foo: 1 }, { type: 'text', text: 'بس' }] });
+    assert.strictEqual(junk.content.length, 2);
+
+    const messages = [{ role: 'tool', tool_call_id: 't1', content: msg.content }];
+    assert.strictEqual(hasImageParts(messages), true);
+    const stripped = stripImages(messages);
+    assert.strictEqual(hasImageParts(stripped), false);
+    assert.strictEqual(stripped[0].content, 'صورة الصفحة');
+    assert.strictEqual(messages[0].content.length, 2, 'الأصل ميتغيرش');
+  });
+
+  // ------------------------------- 30) الموديل بيرفض الصور؟ المهمة بتكمّل نص
+  await test('٣٠. لو الموديل رفض الصورة، البوت بيشيلها ويكمّل بدل ما المهمة تفشل', async () => {
+    const dir = tmpdir();
+    const toolsDir = path.join(dir, 'tools');
+    fs.mkdirSync(toolsDir, { recursive: true });
+    const dataUri = 'data:image/jpeg;base64,' + Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64');
+    fs.writeFileSync(path.join(toolsDir, 'look.js'), `
+'use strict';
+module.exports = {
+  name: 'look_at_page',
+  description: 'أداة اختبار: بترجع صورة الصفحة للموديل.',
+  risk: 0,
+  parameters: { type: 'object', properties: {}, required: [] },
+  async handler() {
+    return { text: 'صورة الصفحة الحالية', images: [{ dataUri: ${JSON.stringify(dataUri)}, mediaType: 'image/jpeg' }] };
+  }
+};
+`);
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([
+      fakes.toolCall('v1', 'look_at_page', {}),
+      ({ messages }) => {
+        const flat = JSON.stringify(messages);
+        if (flat.includes('image_url')) return { __status: 400, __error: 'Invalid content: image_url is not supported by this model' };
+        return { role: 'assistant', content: 'شفت الصفحة من غير صورة.' };
+      }
+    ]);
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl,
+      DB_PATH: path.join(dir, 'agent.db'), TOOLS_DIR: toolsDir, NOTIFY_PROGRESS: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('بص على الصفحة');
+      const reply = await tg.waitForSend((m) => String(m.text || '').includes('شفت الصفحة'), 15000);
+      assert.ok(reply.text.includes('من غير صورة'));
+
+      const reqs = model.state.requests.map((r) => JSON.stringify(r.messages));
+      assert.strictEqual(reqs.length, 3, `المفروض ٣ طلبات (أداة، صورة اترفضت، إعادة بدون صورة) — طلع ${reqs.length}`);
+      assert.ok(reqs[1].includes('image_url'), 'الصورة لازم تتبعت للموديل في الطلب الأول');
+      assert.ok(!reqs[2].includes('image_url'), 'الإعادة لازم تكون من غير صورة');
+
+      // والخطوات اللي في الداتابيز من غير base64
+      const store = openStore(path.join(dir, 'agent.db'));
+      const steps = store.db.all("SELECT payload_json FROM task_steps WHERE kind = 'tool'");
+      assert.ok(steps.length >= 1);
+      assert.ok(!JSON.stringify(steps).includes('base64'), 'الصورة اتحفظت في الداتابيز — الملف هيتضخم');
+      assert.ok(JSON.stringify(steps).includes('صورة الصفحة'), 'النص لازم يتحفظ');
+      store.db.close();
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 60))).slice(0, 800));
+      debugBag.push('botOut=' + JSON.stringify(bot.getOutput()).slice(0, 800));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  // ------------------------------------ 31) صورة واحدة بس في الجولة الواحدة
+  await test('٣١. صورة واحدة للموديل في الجولة، والباقي نص', async () => {
+    const { buildToolContent, MAX_IMAGES_PER_TURN } = require('../src/ai/agent');
+    assert.strictEqual(MAX_IMAGES_PER_TURN, 1);
+
+    const img = { dataUri: 'data:image/jpeg;base64,/9j/2Q==' };
+    assert.strictEqual(buildToolContent('نص', []), 'نص');
+    assert.strictEqual(buildToolContent('نص', [{ dataUri: '' }]), 'نص');
+    assert.strictEqual(buildToolContent('نص', [img], { allowImages: false }), 'نص');
+
+    const one = buildToolContent('نص', [img]);
+    assert.ok(Array.isArray(one));
+    assert.strictEqual(one.length, 2);
+    assert.strictEqual(one[0].type, 'text');
+    assert.strictEqual(one[1].type, 'image_url');
+
+    const many = buildToolContent('نص', [img, img, img]);
+    assert.strictEqual(many.filter((p) => p.type === 'image_url').length, 1, 'أكتر من صورة في الجولة');
+  });
+
+  // --------------------------- 32) لقطة الصفحة الحقيقية للموديل (مصغّرة)
+  await test('٣٢. browser_screenshot بيرجّع صورة مصغّرة للموديل + الملف لصاحبك', async () => {
+    const site = await fakes.startTestSite();
+    process.env.BROWSER_HEADLESS = '1';
+    process.env.BROWSER_CHANNEL = '';
+    process.env.BROWSER_SESSIONS_DIR = path.join(tmpdir(), 'profiles');
+    process.env.VISION_MAX_WIDTH = '700';
+    process.env.VISION_ENABLED = '1';
+    const browserTools = require('../src/tools/browser');
+    const byName = Object.fromEntries(browserTools.map((t) => [t.name, t]));
+    const config = require('../src/config').load();
+    assert.strictEqual(config.vision.maxWidth, 700, 'إعداد عرض الصورة مش واصل');
+    const logger = { info() {}, warn() {}, error() {}, debug() {} };
+    const ctx = { config, logger, task: { id: 1 }, cost: { record() {} }, files: {} };
+    try {
+      await byName.browser_open.handler({ url: site.url }, ctx);
+
+      const shot = await byName.browser_screenshot.handler({}, ctx);
+      assert.ok(shot.photos && shot.photos.length === 1, 'ملف الصورة لصاحبك ناقص');
+      assert.ok(fs.existsSync(shot.photos[0]), 'ملف الصورة مش موجود');
+      assert.ok(shot.images && shot.images.length === 1, 'الصورة للموديل ناقصة');
+      const img = shot.images[0];
+      assert.ok(String(img.dataUri).startsWith('data:image/jpeg;base64,'), 'لازم JPEG data URI');
+      const bytes = Buffer.from(String(img.dataUri).split(',')[1], 'base64');
+      assert.strictEqual(bytes[0], 0xff, 'الملف مش JPEG');
+      assert.strictEqual(bytes[1], 0xd8, 'الملف مش JPEG');
+      assert.ok(img.width <= 700, `عرض الصورة ${img.width} أكبر من الحد`);
+      assert.ok(img.width > 100 && img.height > 100, 'الصورة صغيرة أوي');
+
+      // browser_read مع image=true
+      const read = await byName.browser_read.handler({ image: true }, ctx);
+      assert.ok(read && Array.isArray(read.images) && read.images.length === 1, 'browser_read مش بيرجّع صورة');
+      assert.ok(String(read.text).includes('صفحة اختبار'), 'نص الصفحة ناقص');
+
+      // ومن غير image: نص بس
+      const plain = await byName.browser_read.handler({}, ctx);
+      assert.strictEqual(typeof plain, 'string', 'من غير image لازم نص عادي');
+
+      await byName.browser_close.handler({}, ctx);
+    } finally {
+      try { await require('../src/browser/manager').closeAll(); } catch (_) {}
+      await site.close();
+      delete process.env.VISION_MAX_WIDTH;
+      delete process.env.VISION_ENABLED;
+    }
+  });
+
+
+  // ------------------- 33) الأدوات الجديدة على متصفح حقيقي (استنى/تحقق/استخرج/اختار/ارفع/سكرول/تابات)
+  await test('٣٣. أدوات المتصفح الجديدة: wait_for, expect, extract, select, upload, scroll, tabs', async () => {
+    const site = await fakes.startTestSite();
+    process.env.BROWSER_HEADLESS = '1';
+    process.env.BROWSER_CHANNEL = '';
+    process.env.BROWSER_SESSIONS_DIR = path.join(tmpdir(), 'profiles');
+    process.env.OUTPUT_DIR = path.join(tmpdir(), 'out33');
+    const browserTools = require('../src/tools/browser');
+    const byName = Object.fromEntries(browserTools.map((t) => [t.name, t]));
+    const config = require('../src/config').load();
+    const logger = { info() {}, warn() {}, error() {}, debug() {} };
+    const ctx = { config, logger, task: { id: 1 }, cost: { record() {} }, files: {} };
+    const uploadFile = path.join(config.storage.output, 'عقد.txt');
+    fs.mkdirSync(config.storage.output, { recursive: true });
+    fs.writeFileSync(uploadFile, 'محتوى العقد');
+    try {
+      await byName.browser_open.handler({ url: site.url }, ctx);
+
+      // ---- wait_for: نص بيوصل بعد ٩٠٠ مللي
+      const waited = await byName.browser_wait_for.handler({ text: 'وصل بعد شوية', timeout_ms: 8000 }, ctx);
+      assert.ok(String(waited).includes('اتحقق'), `wait_for: ${String(waited).slice(0, 200)}`);
+      const missed = await byName.browser_wait_for.handler({ text: 'نص عمرو ما هيظهر', timeout_ms: 700 }, ctx);
+      assert.ok(String(missed).includes('محصلش'), 'wait_for لازم يقول إنه محصلش');
+      assert.ok(String(missed).includes('متقولش إن العملية نجحت'), 'لازم يمنع ادعاء النجاح');
+
+      // ---- expect: نجاح وفشل، مع الدليل
+      const okExpect = await byName.browser_expect.handler({ text: 'صفحة اختبار محلية' }, ctx);
+      assert.ok(String(okExpect).startsWith('✅ اتحقق'), `expect: ${String(okExpect).slice(0, 200)}`);
+      assert.ok(String(okExpect).includes('الدليل'), 'مفيش دليل في النتيجة');
+      assert.ok(String(okExpect).includes('صفحة اختبار'), 'الدليل لازم يوضح النص اللي شافه');
+
+      const badExpect = await byName.browser_expect.handler({ text: 'تم إرسال طلبك بنجاح' }, ctx);
+      assert.ok(String(badExpect).startsWith('❌ مش متحقق'), `expect فشل: ${String(badExpect).slice(0, 200)}`);
+
+      const urlExpect = await byName.browser_expect.handler({ url_contains: '127.0.0.1' }, ctx);
+      assert.ok(String(urlExpect).startsWith('✅'));
+
+      // ---- extract: صفوف من حاوية متكررة
+      const rows = await byName.browser_extract.handler({
+        container: '.row',
+        fields: [
+          { name: 'اسم', selector: '.t' },
+          { name: 'سعر', selector: '.p' },
+          { name: 'لينك', selector: '.l', attribute: 'href' }
+        ]
+      }, ctx);
+      assert.ok(String(rows).includes('استخرجت 3 صف'), `extract: ${String(rows).slice(0, 300)}`);
+      assert.ok(String(rows).includes('شقة ١'), 'الصفوف ناقصة');
+      assert.ok(String(rows).includes('3.5'), 'القيم ناقصة');
+      assert.ok(/http:\/\/127\.0\.0\.1:\d+\/one/.test(String(rows)), 'الرابط مش مستخرج');
+
+      // ---- select: بالنص الظاهر
+      const picked = await byName.browser_select.handler({ selector: '#city', option_text: 'الإسكندرية' }, ctx);
+      assert.ok(String(picked).includes('اخترت'), `select: ${String(picked).slice(0, 200)}`);
+      assert.ok(String(picked).includes('"a"') || String(picked).includes('a'), 'القيمة اللي اتثبتت مش ظاهرة');
+      const cityValue = await byName.browser_expect.handler({ input_value: { selector: '#city', equals: 'a' } }, ctx);
+      assert.ok(String(cityValue).startsWith('✅'), `القيمة في الصفحة مش a: ${String(cityValue).slice(0, 200)}`);
+
+      // ---- upload: ملف من مجلد المخرجات
+      const up = await byName.browser_upload.handler({ selector: '#file', paths: [uploadFile] }, ctx);
+      assert.ok(String(up).includes('رفعت'), `upload: ${String(up).slice(0, 200)}`);
+      const files = await byName.browser_expect.handler({ selector: '#file' }, ctx);
+      assert.ok(String(files).startsWith('✅'));
+
+      // ---- upload: مسار برّه المجلد مرفوض
+      const outside = await byName.browser_upload.handler({ selector: '#file', paths: ['/etc/passwd'] }, ctx);
+      assert.ok(String(outside).includes('مرفوض'), `مسار خارج المجلد لازم يترفض: ${String(outside).slice(0, 200)}`);
+
+      // ---- scroll: لتحت، ولحد عنصر
+      const scrolled = await byName.browser_scroll.handler({ direction: 'down', times: 3 }, ctx);
+      assert.ok(String(scrolled).includes('سكرول'), `scroll: ${String(scrolled).slice(0, 200)}`);
+      const toBottom = await byName.browser_scroll.handler({ selector: '#bottom' }, ctx);
+      assert.ok(String(toBottom).includes('آخر الصفحة') || String(toBottom).includes('سكرول'), `scroll للعنصر: ${String(toBottom).slice(0, 200)}`);
+
+      // ---- tabs: افتح تاب جديد من لينك target=_blank
+      const before = await byName.browser_tabs.handler({ action: 'list' }, ctx);
+      assert.ok(String(before).includes('التابات (1)'), `قبل: ${String(before).slice(0, 200)}`);
+      await byName.browser_click.handler({ selector: '#newtab' }, ctx);
+      await sleep(800);
+      const listed = await byName.browser_tabs.handler({ action: 'list' }, ctx);
+      assert.ok(String(listed).includes('التابات (2)'), `بعد: ${String(listed).slice(0, 300)}`);
+      assert.ok(String(listed).includes('/other'), 'التاب الجديد مش في القايمة');
+
+      const switched = await byName.browser_tabs.handler({ action: 'switch', index: 1 }, ctx);
+      assert.ok(String(switched).includes('الصفحة التانية'), `switch: ${String(switched).slice(0, 200)}`);
+
+      const closed = await byName.browser_tabs.handler({ action: 'close', index: 1 }, ctx);
+      assert.ok(String(closed).includes('قفلت التاب'), `close: ${String(closed).slice(0, 200)}`);
+
+      await byName.browser_close.handler({}, ctx);
+    } finally {
+      try { await require('../src/browser/manager').closeAll(); } catch (_) {}
+      await site.close();
+      delete process.env.OUTPUT_DIR;
+    }
+  });
+
+  // ------------------------------------------------- 34) الخطة في SQLite
+  await test('٣٤. أداة plan بتكتب الخطة وتقراها وتحدّثها، والبرومبت بيشوفها', async () => {
+    const planTool = require('../src/tools/plan');
+    const { readPlan } = require('../src/memory/plans');
+    const { buildSystemPrompt } = require('../src/ai/prompts');
+    const dir = tmpdir();
+    const store = openStore(path.join(dir, 'agent.db'));
+    const task = store.tasks.create({ chatId: '111', objective: 'اشتري حاجة من موقع', grantLevel: 1 });
+    const ctx = { db: store.db, task };
+
+    const empty = await planTool.handler({ action: 'read' }, ctx);
+    assert.ok(String(empty).includes('مفيش خطة'), String(empty));
+
+    const set = await planTool.handler({
+      action: 'set',
+      steps: ['افتح الموقع', { step: 'اختار المنتج', status: 'doing' }, 'كمّل الدفع']
+    }, ctx);
+    assert.ok(String(set).includes('حفظت الخطة'), String(set));
+    assert.ok(String(set).includes('اختار المنتج'));
+    assert.strictEqual(readPlan(store.db, task.id).length, 3);
+
+    const upd = await planTool.handler({ action: 'update', index: 1, status: 'done', note: 'فتح خلاص' }, ctx);
+    assert.ok(String(upd).includes('حدّثت الخطوة 1'), String(upd));
+    assert.ok(String(upd).includes('[تم]'), 'الحالة مش ظاهرة');
+    assert.strictEqual(readPlan(store.db, task.id)[0].status, 'done');
+
+    const badIndex = await planTool.handler({ action: 'update', index: 9, status: 'done' }, ctx);
+    assert.ok(String(badIndex).includes('رقم الخطوة غلط'), String(badIndex));
+
+    const badStatus = await planTool.handler({ action: 'update', index: 1, status: 'خلصت' }, ctx);
+    assert.ok(String(badStatus).includes('الحالة لازم تكون'), String(badStatus));
+
+    // الخطة بتظهر في البرومبت
+    const prompt = buildSystemPrompt({ config: {}, facts: [], tools: [], plan: readPlan(store.db, task.id) });
+    assert.ok(prompt.includes('خطة المهمة اللي انت ماشي عليها'), 'الخطة مش في البرومبت');
+    assert.ok(prompt.includes('افتح الموقع'), 'خطوات الخطة مش في البرومبت');
+    store.db.close();
+  });
+
+  // --------------------------------- 35) الروابط: بروتوكول ونطاقات مسموحة
+  await test('٣٥. browser_open بيرفض file:// وبيحترم قايمة النطاقات', async () => {
+    const { checkUrl, hostMatches } = require('../src/security/hosts');
+    assert.strictEqual(checkUrl('file:///etc/passwd').ok, false, 'file:// لازم يترفض');
+    assert.ok(String(checkUrl('file:///etc/passwd').reason).includes('http'));
+    assert.strictEqual(checkUrl('javascript:alert(1)').ok, false);
+    assert.strictEqual(checkUrl('not a url').ok, false);
+    assert.strictEqual(checkUrl('https://dubizzle.com.eg/ad/1', { allowedHosts: ['dubizzle.com.eg'] }).ok, true);
+    assert.strictEqual(checkUrl('https://evil.example/x', { allowedHosts: ['dubizzle.com.eg'] }).ok, false);
+    assert.strictEqual(hostMatches('a.b.propertyfinder.eg', '*.propertyfinder.eg'), true);
+    assert.strictEqual(hostMatches('notpropertyfinder.eg', '*.propertyfinder.eg'), false);
+    assert.strictEqual(checkUrl('https://x.com', { allowedHosts: [] }).ok, true, 'من غير قايمة كل حاجة مسموحة');
+
+    // الأداة نفسها بترفض قبل ما تفتح أي متصفح
+    const tool = require('../src/tools/browser').find((t) => t.name === 'browser_open');
+    const out = await tool.handler({ url: 'file:///C:/Windows/win.ini' }, { config: { security: { allowedHosts: [] } } });
+    assert.ok(String(out).includes('مش هفتح الرابط'), String(out));
+
+    const blocked = await tool.handler({ url: 'https://evil.example/x' }, { config: { security: { allowedHosts: ['dubizzle.com.eg'] } } });
+    assert.ok(String(blocked).includes('مش في القايمة المسموحة'), String(blocked));
+  });
+
+
+  // ------------------------- 36) الصورة بتتشال بعد ما الموديل يشوفها (توفير توكنات)
+  await test('٣٦. صورة الصفحة بتتبعت مرة واحدة وبتتشال بعد كده من السياق', async () => {
+    const { pruneImages, IMAGE_PLACEHOLDER } = require('../src/ai/agent');
+    const img = 'data:image/jpeg;base64,/9j/2Q==';
+    const messages = [
+      { role: 'system', content: 'برومبت' },
+      { role: 'user', content: 'افتح الصفحة' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 't1' }] },
+      { role: 'tool', tool_call_id: 't1', content: [{ type: 'text', text: 'صورة الصفحة' }, { type: 'image_url', image_url: { url: img } }] },
+      { role: 'assistant', content: '', tool_calls: [{ id: 't2' }] },
+      { role: 'tool', tool_call_id: 't2', content: [{ type: 'text', text: 'صورة تانية' }, { type: 'image_url', image_url: { url: img } }] }
+    ];
+    // الجولة الأخيرة بتبدأ من رسالة assistant التانية (index 4)
+    const pruned = pruneImages(messages, 4);
+    assert.strictEqual(pruned, 1, 'لازم تتشال صورة واحدة');
+    assert.ok(!Array.isArray(messages[3].content), 'الصورة القديمة لازم تتحول نص');
+    assert.ok(String(messages[3].content).includes(IMAGE_PLACEHOLDER), 'مفيش علامة إن الصورة اتشالت');
+    assert.ok(String(messages[3].content).includes('صورة الصفحة'), 'النص الأصلي لازم يفضل');
+    assert.ok(Array.isArray(messages[5].content), 'صورة الجولة الأخيرة لازم تفضل');
+    assert.ok(messages[5].content.some((p) => p.type === 'image_url'));
+    assert.strictEqual(pruneImages(messages, 0), 0, 'مفيش حاجة تتشال قبل البداية');
+  });
+
+  // ------------------------------------------------------------ التقرير
+  const pass = results.filter((r) => r.status === 'PASS').length;
+  const fail = results.filter((r) => r.status === 'FAIL').length;
+  const skip = results.filter((r) => r.status === 'SKIP').length;
+  console.log(`\n=== النتيجة: ${pass} نجح، ${fail} فشل، ${skip} اتخطى ===`);
+  for (const r of results) {
+    if (r.status !== 'PASS') console.log(`${r.status}: ${r.name} — ${r.note || ''}`);
+  }
+  process.exit(fail ? 1 : 0);
+}
+
+main().catch((err) => {
+  console.error('الاختبارات نفسها وقعت:', err.stack || err);
+  process.exit(1);
+});

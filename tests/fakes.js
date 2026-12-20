@@ -1,0 +1,229 @@
+'use strict';
+// سيرفرات وهمية للاختبار: تليجرام، الموديل، وصفحة ويب محلية.
+// مفيش أي اتصال خارجي هنا، ومفيش حسابات حقيقية.
+const http = require('http');
+
+function listen(server) {
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
+}
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let data = '';
+    req.on('data', (c) => { data += c; });
+    req.on('end', () => resolve(data));
+  });
+}
+
+async function startFakeTelegram() {
+  const token = 'TEST:TOKEN';
+  const state = { updates: [], sent: [], edits: [], deleted: [], callbacks: [], nextUpdateId: 1, getUpdatesCalls: 0 };
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://x');
+    const method = url.pathname.split('/').pop();
+    const body = await readBody(req);
+    let json = {};
+    try { json = body ? JSON.parse(body) : {}; } catch (_) {}
+
+    const ok = (result) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, result }));
+    };
+
+    if (method === 'getMe') return ok({ id: 999, is_bot: true, username: 'test_bot' });
+    if (method === 'getUpdates') {
+      state.getUpdatesCalls++;
+      const offset = Number(json.offset || 0);
+      state.updates = state.updates.filter((u) => u.update_id >= offset);
+      let pending = state.updates;
+      state.updates = [];
+      if (!pending.length) {
+        await new Promise((r) => setTimeout(r, 120));
+        state.updates = state.updates.filter((u) => u.update_id >= offset);
+        pending = state.updates;
+        state.updates = [];
+      }
+      return ok(pending);
+    }
+    if (method === 'sendMessage') {
+      state.sent.push({ chatId: json.chat_id, text: json.text, reply_markup: json.reply_markup, message_id: state.sent.length + 1 });
+      return ok({ message_id: state.sent.length, chat: { id: json.chat_id }, text: json.text });
+    }
+    if (method === 'editMessageText') {
+      state.edits.push({ chatId: json.chat_id, messageId: json.message_id, text: json.text });
+      return ok({ message_id: json.message_id, text: json.text });
+    }
+    if (method === 'deleteMessage') {
+      state.deleted.push({ chatId: json.chat_id, messageId: json.message_id });
+      return ok(true);
+    }
+    if (method === 'answerCallbackQuery') {
+      state.callbacks.push({ id: json.callback_query_id, text: json.text });
+      return ok(true);
+    }
+    if (method === 'sendPhoto' || method === 'sendDocument') {
+      state.sent.push({ chatId: 'photo', text: `[${method}]` });
+      return ok({ message_id: state.sent.length });
+    }
+    return ok(true);
+  });
+
+  const port = await listen(server);
+  const apiBase = `http://127.0.0.1:${port}`;
+
+  return {
+    apiBase,
+    token,
+    state,
+    pushMessage(text, { chatId = '111', fromId = '111', updateId = null } = {}) {
+      const id = updateId || state.nextUpdateId++;
+      state.updates.push({
+        update_id: id,
+        message: {
+          message_id: id,
+          date: Math.floor(Date.now() / 1000),
+          chat: { id: Number(chatId), type: 'private' },
+          from: { id: Number(fromId), is_bot: false, first_name: 'Owner', username: 'owner' },
+          text
+        }
+      });
+      return id;
+    },
+    pushCallback(data, { chatId = '111', fromId = '111', messageText = 'طلب موافقة' } = {}) {
+      const id = state.nextUpdateId++;
+      state.updates.push({
+        update_id: id,
+        callback_query: {
+          id: `cb${id}`,
+          from: { id: Number(fromId), first_name: 'Owner' },
+          data,
+          message: { message_id: 1, chat: { id: Number(chatId) }, text: messageText }
+        }
+      });
+      return id;
+    },
+    waitForSend(predicate, timeoutMs = 8000) {
+      return waitUntil(() => state.sent.find(predicate), timeoutMs);
+    },
+    close: () => new Promise((r) => server.close(r))
+  };
+}
+
+function waitUntil(fn, timeoutMs = 8000, interval = 50) {
+  return new Promise((resolve, reject) => {
+    const started = Date.now();
+    const tick = () => {
+      let v;
+      try { v = fn(); } catch (_) { v = null; }
+      if (v) return resolve(v);
+      if (Date.now() - started > timeoutMs) return reject(new Error(`timeout بعد ${timeoutMs}ms`));
+      setTimeout(tick, interval);
+    };
+    tick();
+  });
+}
+
+// سيرفر موديل متوافق مع OpenAI. السكربت مصفوفة: كل عنصر رد، أو دالة بترجع رد.
+async function startFakeModel(script = []) {
+  const state = { requests: [], served: 0, script: [...script] };
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://x');
+    const body = await readBody(req);
+    if (url.pathname.endsWith('/models')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ data: [{ id: 'fake-model' }] }));
+    }
+    let json = {};
+    try { json = body ? JSON.parse(body) : {}; } catch (_) {}
+    state.requests.push({ messages: json.messages, tools: json.tools, body: json });
+
+    const item = state.script[Math.min(state.served, state.script.length - 1)];
+    state.served++;
+    let reply;
+    if (typeof item === 'function') reply = await item({ messages: json.messages, tools: json.tools, index: state.served - 1, state });
+    else reply = item;
+
+    if (reply && reply.__hang) {
+      // مش بيرد: بيحاكي موديل معلق (للاختبار القطع)
+      return;
+    }
+    if (reply && reply.__status) {
+      res.writeHead(reply.__status, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: { message: reply.__error || 'fake error' } }));
+    }
+
+    const message = reply || { role: 'assistant', content: 'تمام.' };
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      id: 'chatcmpl-fake',
+      object: 'chat.completion',
+      model: json.model || 'fake-model',
+      choices: [{ index: 0, message, finish_reason: message.tool_calls ? 'tool_calls' : 'stop' }],
+      usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, prompt_cache_hit_tokens: 10, prompt_cache_miss_tokens: 90 }
+    }));
+  });
+  const port = await listen(server);
+  return {
+    baseUrl: `http://127.0.0.1:${port}/v1`,
+    state,
+    close: () => new Promise((r) => server.close(r))
+  };
+}
+
+function toolCall(id, name, args) {
+  return {
+    role: 'assistant',
+    content: '',
+    tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }]
+  };
+}
+
+// صفحة اختبار محلية: زرار، خانة إدخال، ونتيجة
+async function startTestSite() {
+  // صفحة اختبار فيها كل حاجة الأدوات الجديدة محتاجاها: نص بيوصل متأخر، قايمة،
+  // خانة ملفات، صفوف متكررة، تاب جديد، ومحتوى طويل للسكرول.
+  const html = `<!doctype html><html lang="ar"><head><meta charset="utf-8"><title>صفحة اختبار</title></head>
+<body>
+  <h1>صفحة اختبار محلية</h1>
+  <p id="intro">هذه صفحة للاختبار فقط.</p>
+  <label for="name">الاسم</label>
+  <input id="name" name="name" type="text" aria-label="الاسم" />
+  <button id="go" type="button" onclick="document.getElementById('result').textContent='اتضغط يا '+ (document.getElementById('name').value || 'مجهول')">اضغط</button>
+  <div id="result">لسه</div>
+
+  <select id="city">
+    <option value="c">القاهرة</option>
+    <option value="a">الإسكندرية</option>
+    <option value="g">الجيزة</option>
+  </select>
+  <input type="file" id="file" aria-label="ارفع ملف" />
+
+  <div class="row"><span class="t">شقة ١</span><span class="p">3.2</span><a class="l" href="/one">لينك ١</a></div>
+  <div class="row"><span class="t">شقة ٢</span><span class="p">3.5</span><a class="l" href="/two">لينك ٢</a></div>
+  <div class="row"><span class="t">شقة ٣</span><span class="p">4.0</span><a class="l" href="/three">لينك ٣</a></div>
+
+  <a id="newtab" href="/other" target="_blank">افتح تاب جديد</a>
+  <div style="height:2600px"></div>
+  <div id="bottom">آخر الصفحة</div>
+  <script>
+    setTimeout(function () {
+      var d = document.createElement('div');
+      d.id = 'late';
+      d.textContent = 'وصل بعد شوية';
+      document.body.appendChild(d);
+    }, 900);
+  </script>
+</body></html>`;
+  const other = `<!doctype html><html lang="ar"><head><meta charset="utf-8"><title>الصفحة التانية</title></head>
+<body><h1>الصفحة التانية</h1><p>اتفتحت في تاب جديد.</p></body></html>`;
+  const server = http.createServer((req, res) => {
+    const isOther = String(req.url || '/').startsWith('/other');
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(isOther ? other : html);
+  });
+  const port = await listen(server);
+  return { url: `http://127.0.0.1:${port}/`, otherUrl: `http://127.0.0.1:${port}/other`, close: () => new Promise((r) => server.close(r)) };
+}
+
+module.exports = { startFakeTelegram, startFakeModel, startTestSite, toolCall, waitUntil };

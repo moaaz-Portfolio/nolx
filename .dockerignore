@@ -1,0 +1,10 @@
+node_modules
+profiles
+.git
+.env
+*.log
+output
+storage
+data
+*.png
+tests/fakes

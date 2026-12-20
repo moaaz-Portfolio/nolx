@@ -1,0 +1,69 @@
+'use strict';
+// ملفات: كتابة وقراءة وعرض. كلها محصورة في مجلد output/ ومجلد الـsandbox،
+// ومفيش وصول لأي حاجة براه.
+const fs = require('fs');
+const path = require('path');
+const { resolveSafe, ensureDir } = require('../security/sandbox');
+const { truncate } = require('../utils/text');
+
+const MAX_WRITE = 300000;
+
+module.exports = [
+  {
+    name: 'write_file',
+    description: 'كتابة ملف نصي (md, txt, csv, json, html) في مجلد المخرجات وإرساله لصاحبك. استخدمه للتقارير والجداول البسيطة.',
+    risk: 1,
+    parameters: {
+      type: 'object',
+      properties: {
+        filename: { type: 'string', minLength: 1, maxLength: 120, description: 'اسم الملف مع الامتداد، مثل report.md' },
+        content: { type: 'string', minLength: 1, maxLength: MAX_WRITE, description: 'محتوى الملف' },
+        send_to_telegram: { type: 'boolean', description: 'يبعت الملف لصاحبك على تليجرام' }
+      },
+      required: ['filename', 'content']
+    },
+    async handler(args, ctx) {
+      const safeName = String(args.filename).replace(/[\\/:*?"<>|]/g, '_');
+      const target = resolveSafe(ctx.config.storage.output, safeName);
+      ensureDir(path.dirname(target));
+      fs.writeFileSync(target, args.content, 'utf8');
+      const size = Buffer.byteLength(args.content, 'utf8');
+      const out = { text: `كتبت الملف: ${path.basename(target)} (${size} بايت) في ${ctx.config.storage.output}` };
+      if (args.send_to_telegram) out.documents = [target];
+      return out;
+    }
+  },
+  {
+    name: 'read_file',
+    description: 'قراءة ملف نصي من مجلد المخرجات.',
+    risk: 0,
+    parameters: {
+      type: 'object',
+      properties: {
+        filename: { type: 'string', minLength: 1, maxLength: 200 },
+        max_chars: { type: 'integer', minimum: 200, maximum: 20000 }
+      },
+      required: ['filename']
+    },
+    async handler(args, ctx) {
+      const target = resolveSafe(ctx.config.storage.output, args.filename);
+      if (!fs.existsSync(target)) return `الملف مش موجود: ${args.filename}`;
+      const text = fs.readFileSync(target, 'utf8');
+      return truncate(text, args.max_chars || 6000);
+    }
+  },
+  {
+    name: 'list_files',
+    description: 'عرض الملفات الموجودة في مجلد المخرجات.',
+    risk: 0,
+    parameters: { type: 'object', properties: { subdir: { type: 'string', maxLength: 100 } }, required: [] },
+    async handler(args, ctx) {
+      const dir = resolveSafe(ctx.config.storage.output, args.subdir || '');
+      if (!fs.existsSync(dir)) return 'المجلد فاضي.';
+      const items = fs.readdirSync(dir, { withFileTypes: true })
+        .filter((d) => !d.name.startsWith('.'))
+        .map((d) => `${d.isDirectory() ? '📁' : '📄'} ${d.name}${d.isDirectory() ? '' : ` (${fs.statSync(path.join(dir, d.name)).size} بايت)`}`);
+      return items.length ? items.join('\n') : 'المجلد فاضي.';
+    }
+  }
+];

@@ -1,0 +1,43 @@
+'use strict';
+// الذاكرة: حقائق بتتخزن في SQLite وبتتضاف لبرومبت النظام في كل مهمة جديدة.
+module.exports = [
+  {
+    name: 'remember',
+    description: 'حفظ حقيقة عن صاحبك أو عن شغله في الذاكرة، عشان تفتكرها بعدين من غير ما تسأله تاني.',
+    risk: 1,
+    parameters: {
+      type: 'object',
+      properties: {
+        key: { type: 'string', minLength: 2, maxLength: 80, description: 'اسم قصير للحقيقة، مثل preferred_airline' },
+        value: { type: 'string', minLength: 1, maxLength: 2000, description: 'القيمة' },
+        kind: { type: 'string', maxLength: 30, description: 'fact | preference | task_note' }
+      },
+      required: ['key', 'value']
+    },
+    async handler(args, ctx) {
+      const row = ctx.facts.remember({
+        key: String(args.key).trim(),
+        value: String(args.value),
+        kind: args.kind || 'fact',
+        source: 'agent',
+        taskId: ctx.task.id
+      });
+      return `حفظت: ${row.key} = ${String(row.value).slice(0, 200)}`;
+    }
+  },
+  {
+    name: 'recall',
+    description: 'بحث في الذاكرة المحفوظة عن حقيقة أو معلومة قديمة.',
+    risk: 0,
+    parameters: {
+      type: 'object',
+      properties: { query: { type: 'string', minLength: 1, maxLength: 200 } },
+      required: ['query']
+    },
+    async handler(args, ctx) {
+      const rows = ctx.facts.search(args.query, 10);
+      if (!rows.length) return `مفيش حاجة محفوظة عن "${args.query}".`;
+      return rows.map((r) => `- ${r.key}: ${r.value}`).join('\n');
+    }
+  }
+];

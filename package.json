@@ -1,0 +1,21 @@
+{
+  "name": "deepseek-agent",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Personal autonomous agent: Telegram control, model reasoning, real Chrome via Playwright, local tools, SQLite state, approval gate",
+  "main": "bot.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node bot.js",
+    "test": "node tests/run.js",
+    "models": "node scripts/list-models.js"
+  },
+  "dependencies": {
+    "node-sqlite3-wasm": "^0.9.0"
+  },
+  "optionalDependencies": {
+    "playwright": "^1.66.1"
+  }
+}

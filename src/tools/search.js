@@ -1,0 +1,269 @@
+'use strict';
+// بحث في الويب. الترتيب: DeepSeek Search API (لو في مفتاح) → DuckDuckGo Instant Answer (من غير مفتاح).
+// لو الاتنين فشلوا، بترجع رسالة واضحة للموديل بدل نتيجة وهمية.
+const DEEPSEEK_SEARCH_PATH = '/v1/tools/search';
+const DDG_URL = 'https://api.duckduckgo.com/';
+
+async function searchDeepSeek({ query, count, ctx }) {
+  const modelBase = String((ctx.config.model && ctx.config.model.baseUrl) || '');
+  const key = ctx.config.search.deepseekKey || (modelBase.includes('deepseek') && ctx.config.model ? ctx.config.model.apiKey : '');
+  if (!key) throw new Error('مفيش مفتاح DeepSeek للبحث');
+  const base = String(ctx.config.search.deepseekBaseUrl || 'https://api.deepseek.com').replace(/\/+$/, '');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
+  try {
+    const res = await fetch(`${base}${DEEPSEEK_SEARCH_PATH}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify({ query, count, need_content: false }),
+      signal: controller.signal
+    });
+    const text = await res.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch (_) {}
+    if (!res.ok) throw new Error(`Search API: HTTP ${res.status} ${text.slice(0, 200)}`);
+    if (!json || !Array.isArray(json.results)) throw new Error('Search API: رد غير متوقع');
+    if (ctx.cost) ctx.cost.record({ taskId: ctx.task.id, kind: 'search', model: 'deepseek-search' });
+    return json.results.map((r) => ({
+      title: r.title, url: r.url, snippet: r.summary || r.snippet || '',
+      date: r.date || null, site: r.site_name || null, score: r.rerank_score || 0
+    }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function searchDuckDuckGo({ query, count, ctx }) {
+  const url = `${DDG_URL}?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36' }
+    });
+    if (!res.ok) throw new Error(`DuckDuckGo: HTTP ${res.status}`);
+    const json = await res.json();
+    const out = [];
+    if (json.AbstractText) {
+      out.push({ title: json.Heading || query, url: json.AbstractURL || '', snippet: json.AbstractText, site: 'DuckDuckGo', date: null, score: 2 });
+    }
+    const walk = (topics) => {
+      for (const t of topics || []) {
+        if (t.Topics) walk(t.Topics);
+        else if (t.FirstURL && t.Text) out.push({ title: (t.Text || '').slice(0, 90), url: t.FirstURL, snippet: t.Text, site: 'DuckDuckGo', date: null, score: 1 });
+      }
+    };
+    walk(json.RelatedTopics);
+    for (const r of json.Results || []) {
+      if (r.FirstURL) out.push({ title: (r.Text || '').slice(0, 90), url: r.FirstURL, snippet: r.Text, site: 'DuckDuckGo', date: null, score: 1 });
+    }
+    if (ctx.cost) ctx.cost.record({ taskId: ctx.task.id, kind: 'search', model: 'duckduckgo', requests: 1 });
+    return out.slice(0, count);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// بحث حقيقي من المتصفح. ده اللي بيشتغل فعليًا، لأن DuckDuckGo Instant Answer
+// مش محرك بحث، ده تعريفات. بنجرب أكتر من محرك لأن بعضهم بيحجب الـ IP.
+const BROWSER_ENGINES = [
+  { name: 'duckduckgo', url: (q) => `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}` },
+  { name: 'bing', url: (q) => `https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=ar` },
+  { name: 'mojeek', url: (q) => `https://www.mojeek.com/search?q=${encodeURIComponent(q)}` }
+];
+
+async function extractResults(page) {
+  return page.evaluate(() => {
+    const out = [];
+    const push = (title, href, snippet) => {
+      if (!title || !href) return;
+      if (!/^https?:\/\//i.test(href)) return;
+      out.push({ title: String(title).trim(), url: href, snippet: String(snippet || '').trim() });
+    };
+    document.querySelectorAll('.result__a').forEach((a) => {
+      let href = a.getAttribute('href') || '';
+      const m = href.match(/[?&]uddg=([^&]+)/);
+      if (m) { try { href = decodeURIComponent(m[1]); } catch (_) {} }
+      if (href.startsWith('//')) href = 'https:' + href;
+      const box = a.closest('.result, .web-result');
+      const sn = box && box.querySelector('.result__snippet');
+      push(a.textContent, href, sn && sn.textContent);
+    });
+    document.querySelectorAll('li.b_algo').forEach((li) => {
+      const a = li.querySelector('h2 a');
+      if (!a) return;
+      let href = a.getAttribute('href') || '';
+      const b = href.match(/[?&]u=a1([^&]+)/);
+      if (b) {
+        try {
+          const b64 = b[1].replace(/-/g, '+').replace(/_/g, '/');
+          href = decodeURIComponent(escape(atob(b64)));
+        } catch (_) {}
+      }
+      const p = li.querySelector('.b_caption p') || li.querySelector('p');
+      push(a.textContent, href, p && p.textContent);
+    });
+    document.querySelectorAll('ul.results-standard li a.title').forEach((a) => {
+      const li = a.closest('li');
+      const p = li && li.querySelector('p.s');
+      push(a.textContent, a.href, p && p.textContent);
+    });
+    return out.slice(0, 25);
+  });
+}
+
+async function searchBrowser({ query, count, ctx }) {
+  if (ctx.config.browser && ctx.config.browser.enabled === false) throw new Error('المتصفح مقفول في الإعدادات');
+  const manager = require('../browser/manager');
+  const nav = require('../browser/navigation');
+  const session = await manager.getSession(ctx.config, ctx.logger, ctx.config.browser.defaultSession);
+  const page = session.page;
+  const tried = [];
+  for (const engine of BROWSER_ENGINES) {
+    try {
+      await nav.goto(page, engine.url(query), ctx.config.browser.timeoutMs);
+      const block = await nav.detectBlock(page);
+      if (block.blocked) { tried.push(`${engine.name}: محجوب`); continue; }
+      const rows = await extractResults(page);
+      if (!rows.length) { tried.push(`${engine.name}: مفيش نتايج`); continue; }
+      if (ctx.cost) ctx.cost.record({ taskId: ctx.task.id, kind: 'search', model: `browser-${engine.name}`, requests: 1 });
+      return rows.slice(0, count).map((r) => ({ ...r, site: engine.name, date: null, score: 3 }));
+    } catch (err) {
+      tried.push(`${engine.name}: ${err.message}`);
+    }
+  }
+  throw new Error(`البحث في المتصفح فشل (${tried.join(' | ')})`);
+}
+
+function format(results, query) {
+  if (!results.length) return `مفيش نتائج لـ "${query}".`;
+  const lines = [`نتائج البحث عن: ${query}`, ''];
+  results.forEach((r, i) => {
+    lines.push(`${i + 1}. ${r.title}`);
+    if (r.url) lines.push(`   ${r.url}`);
+    if (r.snippet) lines.push(`   ${String(r.snippet).replace(/\s+/g, ' ').slice(0, 320)}`);
+    if (r.date) lines.push(`   تاريخ: ${r.date}`);
+    lines.push('');
+  });
+  lines.push('ملاحظة: النتايج مش حقائق مؤكدة. أي رقم أو قرار مهم لازم يتأكد من المصدر نفسه.');
+  return lines.join('\n');
+}
+
+// كلمة مميزة في الاستعلام: 5 حروف أو أكتر. "منصة" مش كفاية، "اكاديمي" كفاية.
+function distinctiveWords(query) {
+  return String(query).toLowerCase().split(/[\s,،.؟?!]+/).filter((w) => w.length >= 5);
+}
+
+// تطبيع عربي: الهمزات والألف المقصورة والتاء المربوطة والتشكيل.
+// من غيره "أكاديميا" بتطابق "أكاديمي" وده بيلخبط الفلتر.
+function normalizeArabic(s) {
+  return String(s)
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[\u0623\u0625\u0622\u0671]/g, '\u0627')
+    .replace(/\u0649/g, '\u064A')
+    .replace(/\u0629/g, '\u0647');
+}
+
+// المطابقة بكلمة كاملة، مش بجزء من كلمة.
+function relevant(results, query) {
+  const words = distinctiveWords(query).map(normalizeArabic).filter(Boolean);
+  if (!words.length) return results.length > 0;
+  const tokens = new Set();
+  for (const r of results) {
+    const text = normalizeArabic(`${r.title || ''} ${r.snippet || ''}`);
+    for (const t of text.split(/[^\p{L}\p{N}]+/u)) {
+      if (t) tokens.add(t);
+    }
+  }
+  return words.some((w) => tokens.has(w));
+}
+
+// الموديلات الضعيفة بتميل تدمج اسمين في استعلام واحد ("منصة سمارت اكاديمي محمد طلبة")
+// والنتيجة بتبقى أي كلام. فلو الاستعلام طويل والنتايج مش فيها كلمة مميزة، بنجرب
+// تقطيع الاستعلام ونضم النتايج كلها بدل ما نسيب الموديل يضيع.
+function queryVariants(q) {
+  const words = String(q).trim().split(/\s+/).filter(Boolean);
+  const out = [q];
+  if (words.length >= 3) {
+    const first3 = words.slice(0, 3).join(' ');
+    const last2 = words.slice(-2).join(' ');
+    if (!out.includes(first3)) out.push(first3);
+    if (!out.includes(last2)) out.push(last2);
+  }
+  return out.slice(0, 3);
+}
+
+module.exports = {
+  name: 'web_search',
+  description: 'بحث في الويب وإرجاع نتائج بعناوين وروابط ومقتطفات. استخدمه لأي معلومة خارجية حديثة. يقبل أكتر من استعلام.',
+  risk: 0,
+  parameters: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: 'استعلام البحث', minLength: 2, maxLength: 400 },
+      extra_queries: { type: 'array', description: 'استعلامات إضافية (اختياري)', items: { type: 'string', maxLength: 400 }, maxItems: 3 },
+      count: { type: 'integer', description: 'عدد النتائج لكل استعلام (1-10)', minimum: 1, maximum: 10 }
+    },
+    required: ['query']
+  },
+  async handler(args, ctx) {
+    const count = Math.min(10, Math.max(1, args.count || ctx.config.search.count || 5));
+    const queries = [args.query, ...(args.extra_queries || [])].filter(Boolean).slice(0, 4);
+    const all = [];
+    const seen = new Set();
+    const failures = [];
+    const usedQueries = [];
+
+    const chain = ctx.config.search.provider === 'duckduckgo'
+      ? [searchDuckDuckGo, searchBrowser]
+      : ctx.config.search.provider === 'deepseek'
+        ? [searchDeepSeek, searchBrowser]
+        : ctx.config.search.provider === 'browser'
+          ? [searchBrowser]
+          : [searchDeepSeek, searchDuckDuckGo, searchBrowser];
+
+    const runOne = async (q) => {
+      for (const fn of chain) {
+        try {
+          const res = await fn({ query: q, count, ctx });
+          if (res && res.length) return res;
+          failures.push(`${fn.name}: مفيش نتايج`);
+        } catch (err) {
+          failures.push(`${fn.name}: ${err.message}`);
+        }
+      }
+      return [];
+    };
+
+    for (const q of queries) {
+      const variants = queryVariants(q);
+      const buckets = [];
+      let total = 0;
+      for (let i = 0; i < variants.length; i++) {
+        const res = await runOne(variants[i]);
+        buckets.push({ q: variants[i], res, ok: relevant(res, variants[i]) });
+        total += res.length;
+        if (i === 0 && buckets[0].ok) break;
+        if (total > 40) break;
+      }
+      const good = buckets.filter((b) => b.ok);
+      const chosen = good.length ? good : buckets;
+      for (const b of chosen) usedQueries.push(b.q);
+      const merged = chosen.flatMap((b) => b.res);
+      for (const r of merged) {
+        const key = r.url || `${r.title}|${String(r.snippet).slice(0, 50)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        all.push(r);
+      }
+    }
+
+    if (!all.length) {
+      return `البحث فشل من كل الطرق. ${failures.length ? 'التفاصيل: ' + failures.join(' | ') + '\n' : ''}جرّب read_url على رابط انت عارفه، أو browser_open على الموقع مباشرة وجرّب من جواه. متسألش صاحبك غير لو كل ده فشل.`;
+    }
+    const header = failures.length ? `(فشلت بعض الطرق: ${failures.length})\n\n` : '';
+    return header + format(all.slice(0, count * Math.max(1, usedQueries.length)), usedQueries.join(' + '));
+  }
+};

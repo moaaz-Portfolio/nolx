@@ -1,0 +1,424 @@
+'use strict';
+// حلقة تنفيذ الأيجنت: موديل → أداة → نتيجة → موديل، لحد ما يخلص أو يوصل حد.
+const { buildSystemPrompt } = require('./prompts');
+const { validateArgs } = require('../security/validation');
+const { classifyError } = require('../utils/retry');
+const { truncate, summarize } = require('../utils/text');
+const control = require('../services/control');
+const { readPlan } = require('../memory/plans');
+
+// رسالة واحدة قصيرة عند الإيقاف. من غير أي كلام زيادة.
+const STOPPED_TEXT = 'وقفت زي ما طلبت.';
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label}: تعدى الوقت المسموح (${ms}ms)`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+// صورة واحدة في الجولة الواحدة. أكتر من كده = توكنات على الفاضي.
+const MAX_IMAGES_PER_TURN = 1;
+
+function normalizeResult(res) {
+  if (res == null) return { text: '' };
+  if (typeof res === 'string') return { text: res };
+  if (typeof res === 'object') {
+    return {
+      text: res.text == null ? JSON.stringify(res) : String(res.text),
+      photos: res.photos || [],
+      documents: res.documents || [],
+      images: res.images || [],
+      status: res.status || null
+    };
+  }
+  return { text: String(res) };
+}
+
+// محتوى رسالة الأداة اللي الموديل بيشوفه: نص، ومعه صورة لو الأداة رجّعت واحدة.
+// من غير صور بنرجع نص عادي عشان أي مزود قديم يشتغل زي الأول.
+function buildToolContent(text, images, { allowImages = true } = {}) {
+  const base = String(text == null ? '' : text);
+  if (!allowImages || !Array.isArray(images) || !images.length) return base;
+  const parts = [{ type: 'text', text: base || '(فاضي)' }];
+  let used = 0;
+  for (const img of images) {
+    if (used >= MAX_IMAGES_PER_TURN) break;
+    if (!img || typeof img.dataUri !== 'string' || !img.dataUri) continue;
+    parts.push({ type: 'image_url', image_url: { url: img.dataUri } });
+    used++;
+  }
+  return used ? parts : base;
+}
+
+// صورة الصفحة بتتشال من الجولة اللي بعدها. الموديل شافها مرة، وكل طلب بياخد
+// توكنات على الصورة من جديد. لو احتاجها يعمل screenshot تاني بطلب واحد.
+const IMAGE_PLACEHOLDER = '[صورة الصفحة اللي كانت هنا اتشالت لتوفير التوكنات — اعمل browser_screenshot لو محتاج تشوفها تاني]';
+
+function pruneImages(messages, keepFromIndex) {
+  let pruned = 0;
+  const upTo = Math.min(Math.max(0, keepFromIndex), messages.length);
+  for (let i = 0; i < upTo; i++) {
+    const m = messages[i];
+    if (!m || !Array.isArray(m.content)) continue;
+    if (!m.content.some((p) => p && p.type === 'image_url')) continue;
+    const text = m.content.filter((p) => p && p.type === 'text').map((p) => p.text).join('\n');
+    messages[i] = { ...m, content: `${text}\n${IMAGE_PLACEHOLDER}`.trim() };
+    pruned++;
+  }
+  return pruned;
+}
+
+// اللي بيتحفظ في قاعدة البيانات: النص بس. الصورة base64 بتضخّم الملف من غير فايدة.
+function storableMessage(msg) {
+  if (!msg || !Array.isArray(msg.content)) return msg;
+  const text = msg.content.filter((p) => p && p.type === 'text').map((p) => p.text).join('\n');
+  const hadImage = msg.content.some((p) => p && p.type === 'image_url');
+  return {
+    ...msg,
+    content: text + (hadImage ? '\n[صورة الصفحة كانت مرفقة في الجولة دي — مش محفوظة في السجل]' : '')
+  };
+}
+
+function createAgent(deps) {
+  const { config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg, cost } = deps;
+
+  function sameCallKey(name, args) {
+    return `${name}|${JSON.stringify(args || {})}`;
+  }
+
+  async function executeTool({ tool, args, task, chatId, callId, counters, stepIndex }) {
+    const risk = Number(tool.risk || 0);
+
+    // 1) فحص الوسائط
+    const check = validateArgs(tool, args);
+    if (!check.ok) {
+      const text = `وسائط غير صالحة لأداة ${tool.name}: ${check.errors.join(' | ')}. صحّح الاستدعاء.`;
+      tasks.recordToolCall({ taskId: task.id, toolName: tool.name, args, risk, ok: false, error: check.errors.join('; '), errorClass: 'validation', ms: 0 });
+      return { text, ok: false };
+    }
+
+    // 2) منع تكرار نفس الاستدعاء
+    const key = sameCallKey(tool.name, args);
+    const seen = (counters.calls.get(key) || 0) + 1;
+    counters.calls.set(key, seen);
+    if (seen > config.limits.maxSameCallRepeats) {
+      const text = `نفس الاستدعاء (${tool.name}) اتنفذ ${seen - 1} مرات بنفس البيانات. مش هينفذ تاني. غيّر الطريقة أو البيانات، أو استخدم ask_user.`;
+      tasks.recordToolCall({ taskId: task.id, toolName: tool.name, args, risk, ok: false, error: 'duplicate_call', errorClass: 'validation', ms: 0 });
+      return { text, ok: false };
+    }
+
+    // 3) حماية من تكرار فعل لا رجعة فيه نجح قبل كده في نفس المهمة
+    if (risk >= 2) {
+      const prior = db.get(
+        `SELECT id FROM tool_calls WHERE task_id = ? AND tool_name = ? AND args_json = ? AND ok = 1 AND risk >= 2 LIMIT 1`,
+        [task.id, tool.name, JSON.stringify(args)]
+      );
+      if (prior) {
+        const text = `الفعل ده اتنفذ بنجاح قبل كده في نفس المهمة (سجل #${prior.id}). مش هينفذ تاني عشان ميتكررش بالغلط.`;
+        tasks.recordToolCall({ taskId: task.id, toolName: tool.name, args, risk, ok: false, error: 'already_executed', errorClass: 'validation', ms: 0 });
+        return { text, ok: false };
+      }
+    }
+
+    // 4) بوابة الموافقة
+    const gate = await approvals.gate({ task, tool, args, chatId });
+    if (!gate.allowed) {
+      const reasonText = gate.reason === 'timeout'
+        ? `مفيش رد من صاحبك خلال الوقت المسموح، فالطلب اتقفل.`
+        : gate.reason === 'denied'
+          ? `صاحبك رفض التنفيذ.`
+          : `التنفيذ متوقف (${gate.reason}).`;
+      tasks.recordToolCall({ taskId: task.id, toolName: tool.name, args, risk, ok: false, error: `approval_${gate.reason}`, errorClass: 'approval', ms: 0 });
+      return { text: `لم يتم تنفيذ ${tool.name}. ${reasonText} متكررهاش، قول لصاحبك إن الأداة اتوقفت وقولي إيه البديل.`, ok: false, blocked: true };
+    }
+
+    // 5) التنفيذ مع مهلة وإعادة محاولة
+    const started = Date.now();
+    const ctx = {
+      config, logger, db, tasks, task, chatId, tg,
+      facts: facts,
+      cost: cost,
+      ask: deps.ask,
+      files: { outputDir: config.storage.output, sandboxDir: config.storage.sandbox },
+      callId,
+      stepIndex
+    };
+
+    let lastError = null;
+    let attempt = 0;
+    // الأفعال الحساسة (خطر 2 و3) مش بتتعاد تلقائياً. المهلة أو قطع الشبكة معناها
+    // إننا مش عارفين الفعل تم ولا لأ، وإعادة المحاولة ممكن تبعت رسالة مرتين أو
+    // تدفع مرتين. الفشل بيرجع للموديل وهو يقرر.
+    const maxAttempts = risk >= 2 ? 1 : Math.max(1, Number(config.limits.maxRetriesPerMethod) || 1);
+    let result = null;
+
+    while (attempt < maxAttempts) {
+      attempt++;
+      try {
+        const raw = await withTimeout(Promise.resolve(tool.handler(args, ctx)), config.limits.toolTimeoutMs, tool.name);
+        result = normalizeResult(raw);
+        lastError = null;
+        break;
+      } catch (err) {
+        lastError = err;
+        const cls = classifyError(err);
+        const retryable = ['network', 'timeout', 'rate_limit'].includes(cls) && tool.retryable !== false;
+        logger.warn(`agent: ${tool.name} فشل (محاولة ${attempt}/${maxAttempts}) — ${String(err.message).slice(0, 200)}`);
+        tasks.recordError({
+          taskId: task.id, toolName: tool.name, method: `attempt_${attempt}`,
+          error: err.message, errorClass: cls, attempts: attempt
+        });
+        if (!retryable || attempt >= maxAttempts) break;
+        await new Promise((r) => setTimeout(r, 600 * attempt));
+      }
+    }
+
+    const ms = Date.now() - started;
+
+    if (lastError) {
+      const cls = classifyError(lastError);
+      tasks.recordToolCall({
+        taskId: task.id, toolName: tool.name, args, risk, ok: false,
+        error: String(lastError.message).slice(0, 800), errorClass: cls, ms
+      });
+      const hint = cls === 'blocked'
+        ? 'الموقع رفض الوصول. جرّب أداة تانية (browser_open) أو اسأل صاحبك.'
+        : cls === 'auth'
+          ? 'المفتاح غلط أو مش موجود. ده مش هينفع من غير مفتاح صح.'
+          : 'جرّب طريقة تانية أو أداة تانية.';
+      return { text: `فشلت ${tool.name} بعد ${attempt} محاولة: ${String(lastError.message).slice(0, 300)}. ${hint}`, ok: false };
+    }
+
+    const content = truncate(result.text, 8000);
+    const callRowId = tasks.recordToolCall({
+      taskId: task.id, toolName: tool.name, args, risk, ok: true, error: null, errorClass: null, ms
+    });
+    tasks.recordToolResult({ toolCallId: callRowId, taskId: task.id, content, truncated: content.length < result.text.length });
+    tasks.setLastSuccess(task.id, `${tool.name}: ${summarize(result.text, 120)}`);
+
+    if (result.photos && result.photos.length && tg) {
+      for (const p of result.photos.slice(0, 3)) {
+        try { await tg.sendPhoto(chatId, p, `${tool.name}`); } catch (e) { logger.debug('sendPhoto failed', e.message); }
+      }
+    }
+    if (result.documents && result.documents.length && tg) {
+      for (const p of result.documents.slice(0, 3)) {
+        try { await tg.sendDocument(chatId, p, `${tool.name}`); } catch (e) { logger.debug('sendDocument failed', e.message); }
+      }
+    }
+
+    return { text: content, ok: true, photos: result.photos, images: result.images, status: result.status };
+  }
+
+  async function run({ task, chatId, userText = null, resume = false, history = [], reporter = null }) {
+    const started = Date.now();
+    const counters = { calls: new Map(), toolCalls: 0 };
+    let nudged = false;
+    const system = buildSystemPrompt({
+      config,
+      facts: facts.forPrompt(),
+      tools: registry.schemas(),
+      resume: resume ? recovery.resumePoint(task.id) : null,
+      plan: readPlan(db, task.id)
+    });
+
+    let messages;
+    if (resume) {
+      messages = recovery.rebuildMessages(task.id, system, 60);
+      const nudge = userText || 'كمّل المهمة من النقطة اللي وقفت عندها. متعيدش خطوات خلصت.';
+      messages.push({ role: 'user', content: nudge });
+      tasks.appendStep(task.id, { kind: 'user', summary: summarize(nudge, 100), payload: { role: 'user', content: nudge } });
+    } else {
+      messages = [{ role: 'system', content: system }];
+      // ذاكرة المحادثة: بنحمّل آخر الرسايل قبل الحالية عشان البوت يفتكر سياق الكلام
+      for (const h of history) {
+        const role = h && h.role === 'assistant' ? 'assistant' : 'user';
+        const content = String(h && h.content == null ? '' : h.content).slice(0, 2000);
+        if (content) messages.push({ role, content });
+      }
+      if (userText) {
+        messages.push({ role: 'user', content: userText });
+        tasks.appendStep(task.id, { kind: 'user', summary: summarize(userText, 100), payload: { role: 'user', content: userText } });
+      }
+    }
+
+    const toolSchemas = registry.schemas();
+    let lastText = '';
+    // لو المزود رفض الصور مرة، مبنبعتش تاني في نفس المهمة
+    let imagesAllowed = true;
+    // من فين الصور بتاعة الجولة الأخيرة (اللي لسه مسموح تتبعت)
+    let imageKeepFrom = 0;
+
+    // صاحبك قال وقف؟ بنقفل المهمة في قاعدة البيانات وبنرجع سطر واحد.
+    const stopIfAsked = () => {
+      if (!control.isCancelled(task.id)) return null;
+      tasks.setStatus(task.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' });
+      // silent: أمر /stop نفسه رد على صاحبك بالفعل، فمفيش رد تاني.
+      return { text: STOPPED_TEXT, status: 'cancelled', taskId: task.id, silent: true };
+    };
+
+    for (let round = 0; round < config.limits.maxSteps; round++) {
+      const stopped = stopIfAsked();
+      if (stopped) return stopped;
+
+      // حدود الوقت
+      const elapsedMin = (Date.now() - started) / 60000;
+      if (elapsedMin > config.limits.maxMinutes) {
+        tasks.setStatus(task.id, 'paused', { last_error: 'تعدى الوقت المسموح للمهمة' });
+        return { text: `وقفت المهمة: عدّت ${Math.round(elapsedMin)} دقيقة (الحد ${config.limits.maxMinutes}). اكتب /resume عشان نكمل.`, status: 'paused', taskId: task.id };
+      }
+
+      // حد الصرف
+      const budget = cost.budgetStatus();
+      if (budget.exceeded) {
+        tasks.setStatus(task.id, 'paused', { last_error: 'تعدى حد الصرف' });
+        return { text: `وقفت المهمة: وصلنا لحد الصرف (${config.budget.dailyUsd}$ في اليوم / ${config.budget.monthlyUsd}$ في الشهر). اكتب /cost تشوف التفاصيل.`, status: 'paused', taskId: task.id };
+      }
+
+      pruneImages(messages, imageKeepFrom);
+
+      let res;
+      try {
+        res = await provider.chat({ messages, tools: toolSchemas });
+      } catch (err) {
+        const cls = classifyError(err);
+        tasks.recordError({ taskId: task.id, toolName: 'model', method: 'chat', error: err.message, errorClass: cls, attempts: 3 });
+        tasks.setStatus(task.id, cls === 'auth' ? 'blocked' : 'paused', { last_error: String(err.message).slice(0, 300) });
+        const hint = cls === 'auth'
+          ? 'المفتاح غلط أو مش متسجل. راجع MODEL_API_KEY في .env.'
+          : 'الموديل مش بيرد. جرّب تاني أو غيّر المزود في .env.';
+        return { text: `مش قادر أكلم الموديل: ${String(err.message).slice(0, 200)}\n${hint}`, status: cls === 'auth' ? 'blocked' : 'paused', taskId: task.id };
+      }
+
+      cost.record({ taskId: task.id, usage: res.usage, model: config.model.name });
+      if (res.imagesSupported === false && imagesAllowed) {
+        imagesAllowed = false;
+        logger.warn('agent: الموديل مش بيقبل صور — الشغل هيكمل على النص والشجرة بس');
+      }
+
+      const msg = res.message;
+      messages.push(msg);
+      tasks.appendStep(task.id, {
+        kind: 'assistant',
+        summary: msg.tool_calls && msg.tool_calls.length
+          ? `طلب: ${msg.tool_calls.map((t) => t.function.name).join(', ')}`
+          : summarize(msg.content || '', 100),
+        payload: msg
+      });
+
+      if (!msg.tool_calls || !msg.tool_calls.length) {
+        // حاجز ضد الاستسلام: لو الموديل بيرد بسؤال أو بـ"مش قادر" من غير ما يستخدم
+        // ولا أداة، بنرجّعه خطوة واحدة نجبره يشتغل الأول. مرة واحدة بس في المهمة.
+        const draft = String(msg.content || '');
+        const punting = /[?؟]|مش قادر|مش عارف|ممكن تدلني|ابعتلي رابط|ممكن تبعتلي/.test(draft);
+        if (!nudged && counters.toolCalls === 0 && punting) {
+          nudged = true;
+          messages.push({
+            role: 'user',
+            content: 'قبل ما ترد: إنت لسه ما استخدمتش ولا أداة في المهمة دي. لو الطلب فيه اسم موقع أو منصة أو شخص أو أي معلومة خارجية، ابحث بـ web_search أو افتح الموقع بـ browser_open الأول، ورد بالدليل اللي لقيته. متسألش صاحبك عن حاجة تقدر تجيبها بنفسك. اسأله بس لو جربت فعلاً ومفيش طريقة.'
+          });
+          tasks.appendStep(task.id, { kind: 'internal', summary: 'دفعة إجبارية: استخدم أداة قبل الرد', payload: { draft: draft.slice(0, 200) } });
+          continue;
+        }
+        lastText = msg.content || '(مفيش نص)';
+        tasks.setStatus(task.id, 'done', { last_success: summarize(lastText, 200) });
+        return { text: lastText, status: 'done', taskId: task.id };
+      }
+
+      // ميزانية الصور بتتصفّر مع كل جولة: صورة واحدة للموديل في الجولة
+      let imagesThisTurn = 0;
+      // أول رسالة في الجولة دي — كل اللي قبلها صوره بتتشال في الجولة الجاية
+      const turnStart = messages.length - 1;
+
+      for (const call of msg.tool_calls) {
+        const stoppedMidway = stopIfAsked();
+        if (stoppedMidway) return stoppedMidway;
+
+        counters.toolCalls++;
+        if (counters.toolCalls > config.limits.maxToolCalls) {
+          const text = `وقفت: استخدمت ${config.limits.maxToolCalls} أداة في المهمة دي (الحد). اكتب /resume لو عايز نكمل.`;
+          tasks.setStatus(task.id, 'paused', { last_error: 'تعدى حد استدعاءات الأدوات' });
+          return { text, status: 'paused', taskId: task.id };
+        }
+        const name = call.function && call.function.name;
+        const tool = registry.get(name);
+        let args = {};
+        let argError = null;
+        try {
+          args = call.function.arguments ? JSON.parse(call.function.arguments) : {};
+        } catch (e) {
+          argError = e.message;
+        }
+
+        let outcome;
+        if (argError) {
+          outcome = { text: `وسائط ${name} مش JSON صالح (${argError}). ابعت JSON صح.`, ok: false };
+          tasks.recordToolCall({ taskId: task.id, toolName: name || '?', args: {}, risk: 0, ok: false, error: `bad_json: ${argError}`, errorClass: 'validation', ms: 0 });
+        } else if (!tool) {
+          const available = [...registry.tools.keys()].join(', ');
+          outcome = { text: `مفيش أداة اسمها "${name}". المتاح: ${available}`, ok: false };
+          tasks.recordToolCall({ taskId: task.id, toolName: name || '?', args, risk: 0, ok: false, error: 'unknown_tool', errorClass: 'validation', ms: 0 });
+        } else {
+          // رسالة حالة واحدة بتتعدّل، مش رسالة لكل أداة
+          if (reporter) await reporter.status(`بستخدم ${name}…`);
+          outcome = await executeTool({
+            tool, args, task, chatId, callId: call.id, counters, stepIndex: counters.toolCalls
+          });
+        }
+
+        const textForModel = truncate(outcome.text || '(فاضي)', 4000);
+        const roomForImage = imagesAllowed && imagesThisTurn < MAX_IMAGES_PER_TURN;
+        const images = roomForImage ? (outcome.images || []).slice(0, MAX_IMAGES_PER_TURN - imagesThisTurn) : [];
+        if (images.length) imagesThisTurn += images.length;
+        const toolMessage = {
+          role: 'tool',
+          tool_call_id: call.id,
+          content: buildToolContent(textForModel, images, { allowImages: imagesAllowed })
+        };
+        messages.push(toolMessage);
+
+        // الذاكرة الشغالة: آخر نتيجتين بيفضلوا كاملين (عشان يشتغل عليهم)، واللي
+        // قبلهم بيتقصّر لبدايته بس — يعني بيفضل فاكر إنه زار الصفحة دي وإيه
+        // عنوانها، من غير ما نص الصفحة كله يتعاد إرساله مع كل خطوة.
+        const KEEP_FULL = 2;
+        const KEEP_CHARS = 300;
+        const toolMsgs = messages.filter((m) => m.role === 'tool');
+        const cutoff = toolMsgs.length - KEEP_FULL;
+        for (let i = 0; i < cutoff; i++) {
+          const stale = toolMsgs[i];
+          if (stale.__trimmed) continue;
+          const raw = typeof stale.content === 'string' ? stale.content : JSON.stringify(stale.content);
+          if (raw.length > KEEP_CHARS) {
+            stale.content = `${raw.slice(0, KEEP_CHARS)}\n…(الباقي اتقصّر من السياق — لو محتاجه اقرا الصفحة تاني)`;
+          }
+          stale.__trimmed = true;
+        }
+
+        tasks.appendStep(task.id, {
+          kind: 'tool',
+          summary: `${name || '?'}: ${summarize(outcome.text || '', 90)}`,
+          payload: storableMessage(toolMessage)
+        });
+
+        if (outcome.blocked) {
+          tasks.setStatus(task.id, 'blocked', { last_error: 'محتاج تدخل من صاحبك' });
+          return {
+            text: `${outcome.text}\n\nوقفت هنا ومستني منك. لو تحب نكمل، قول لي وإحنا نكمل بـ/resume.`,
+            status: 'blocked',
+            taskId: task.id
+          };
+        }
+      }
+      imageKeepFrom = turnStart;
+    }
+
+    tasks.setStatus(task.id, 'paused', { last_error: 'تعدى عدد الجولات' });
+    return { text: `وقفت: عدّيت ${config.limits.maxSteps} جولة من غير ما أخلص. اكتب /resume أو قسّم المهمة.`, status: 'paused', taskId: task.id };
+  }
+
+  return { run, executeTool };
+}
+
+module.exports = { createAgent, withTimeout, buildToolContent, storableMessage, pruneImages, MAX_IMAGES_PER_TURN, IMAGE_PLACEHOLDER };

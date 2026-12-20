@@ -1,0 +1,165 @@
+'use strict';
+// تسجيل الدخول ببيانات محفوظة في .env.
+// الباسورد مبيتبعتش للموديل ومبيتطبعش في اللوج ولا في الرد.
+const manager = require('../browser/manager');
+
+const USER_SELECTORS = [
+  'input[type=tel]',
+  'input[type=email]',
+  'input[name*=user i]',
+  'input[name*=phone i]',
+  'input[id*=user i]',
+  'input[type=text]'
+];
+
+async function fillFirst(page, selectors, value) {
+  for (const sel of selectors) {
+    try {
+      const loc = page.locator(sel).first();
+      if (await loc.count()) {
+        await loc.fill(value, { timeout: 5000 });
+        return sel;
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
+// دخول تلقائي: بيتنادى من browser_open لما الصفحة تطلع فورم باسورد.
+// مش بيعتمد على الموديل إنه يفتكر يستخدم أداة.
+// فحص الأمان: الباسورد ميتكتبش غير في نطاق معروف ومحدد.
+// بنشوف حاجتين: نطاق الصفحة اللي فوق، ونطاق الفورم نفسه (action) والنافذة اللي
+// فيها الخانة. صفحة مزيّفة أو تحويل لنطاق تاني = مفيش تعبئة.
+async function checkOrigin(page, allowedOrigins) {
+  if (!allowedOrigins || !allowedOrigins.length) {
+    return { ok: false, reason: 'مفيش نطاقات مسموحة في .env (LOGIN_ORIGINS). الدخول التلقائي مقفول.' };
+  }
+  let topOrigin = '';
+  try { topOrigin = new URL(page.url()).origin; } catch (_) {}
+  if (!topOrigin) return { ok: false, reason: 'مش قادر أقرا نطاق الصفحة.' };
+  if (!allowedOrigins.includes(topOrigin)) {
+    return { ok: false, reason: `النطاق ${topOrigin} مش في القايمة المسموحة. مش هكتب الباسورد فيه.` };
+  }
+  // الفورم نفسه: لو بيعمل submit على نطاق تاني، بنرفض.
+  let formAction = '';
+  try {
+    formAction = await page.evaluate(() => {
+      const el = document.querySelector('input[type=password]');
+      const form = el && el.closest('form');
+      return form ? String(form.action || '') : '';
+    });
+  } catch (_) {}
+  if (formAction) {
+    let actionOrigin = '';
+    try { actionOrigin = new URL(formAction, page.url()).origin; } catch (_) {}
+    if (actionOrigin && !allowedOrigins.includes(actionOrigin)) {
+      return { ok: false, reason: `الفورم بيبعت على ${actionOrigin} ومش في القايمة. مش هكتب الباسورد.` };
+    }
+  }
+  // الخانة جوه iframe؟ لازم نافذتها تكون من نفس النطاق المسموح.
+  try {
+    for (const frame of page.frames()) {
+      let n = 0;
+      try { n = await frame.locator('input[type=password]').count(); } catch (_) { continue; }
+      if (!n) continue;
+      let fo = '';
+      try { fo = new URL(frame.url()).origin; } catch (_) {}
+      if (fo && !allowedOrigins.includes(fo)) {
+        return { ok: false, reason: `خانة الباسورد جوه إطار من ${fo} ومش في القايمة. مش هكتب الباسورد.` };
+      }
+      break;
+    }
+  } catch (_) {}
+  return { ok: true, origin: topOrigin };
+}
+
+async function autoLogin(page, ctx) {
+  const creds = ctx.config.credentials || {};
+  if (!creds.username || !creds.password) return { attempted: false, reason: 'مفيش بيانات محفوظة' };
+  let hasPass = 0;
+  try { hasPass = await page.locator('input[type=password]').count(); } catch (_) {}
+  if (!hasPass) return { attempted: false };
+  const gate = await checkOrigin(page, creds.origins);
+  if (!gate.ok) return { attempted: false, refused: true, reason: gate.reason };
+  const before = page.url();
+  const userSel = await fillFirst(page, USER_SELECTORS, creds.username);
+  if (!userSel) return { attempted: false, reason: 'مفيش خانة اسم مستخدم' };
+  const passSel = await fillFirst(page, ['input[type=password]'], creds.password);
+  if (!passSel) return { attempted: false, reason: 'مفيش خانة باسورد' };
+  const submit = page.locator('button[type=submit], input[type=submit], button:has-text("دخول"), button:has-text("Login"), button:has-text("Sign in")').first();
+  try {
+    if (await submit.count()) await submit.click({ timeout: 8000 });
+    else await page.keyboard.press('Enter');
+  } catch (_) {
+    await page.keyboard.press('Enter').catch(() => {});
+  }
+  await page.waitForTimeout(6000);
+  const after = page.url();
+  let stillLogin = after === before;
+  try {
+    const body = await page.innerText('body');
+    if (/كلمة المرور|password/i.test(body) && after === before) stillLogin = true;
+  } catch (_) {}
+  return { attempted: true, ok: !stillLogin, before, after };
+}
+
+const siteLoginTool = {
+  name: 'site_login',
+  description: 'تسجيل الدخول في صفحة الدخول المفتوحة دلوقتي ببيانات صاحبك المحفوظة. استخدمها أول ما تشوف صفحة دخول، ومتسألش صاحبك عن الباسورد.',
+  risk: 1,
+  parameters: {
+    type: 'object',
+    properties: {
+      session: { type: 'string', description: 'اسم جلسة المتصفح (اختياري)' }
+    },
+    required: []
+  },
+  async handler(args, ctx) {
+    const creds = ctx.config.credentials || {};
+    if (!creds.username || !creds.password) {
+      return 'مفيش بيانات دخول محفوظة. صاحبك لازم يحطها في ملف .env: LOGIN_USERNAME و LOGIN_PASSWORD.';
+    }
+    let session;
+    try {
+      session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    } catch (err) {
+      return `المتصفح مش متاح: ${String(err.message || err)}`;
+    }
+    const page = session.page;
+    const before = page.url();
+
+    const gate = await checkOrigin(page, creds.origins);
+    if (!gate.ok) return `مش هسجل دخول هنا: ${gate.reason}\nلو الموقع صح، ضيف نطاقه في .env في LOGIN_ORIGINS.`;
+
+    const userSel = await fillFirst(page, USER_SELECTORS, creds.username);
+    if (!userSel) return 'مفيش خانة اسم مستخدم في الصفحة دي. لو مش صفحة دخول، اقرا الصفحة بـbrowser_read.';
+    const passSel = await fillFirst(page, ['input[type=password]'], creds.password);
+    if (!passSel) return 'لقيت خانة الاسم بس مفيش خانة باسورد. الصفحة دي مش صفحة دخول عادية.';
+
+    const submit = page.locator('button[type=submit], input[type=submit], button:has-text("دخول"), button:has-text("Login"), button:has-text("Sign in")').first();
+    try {
+      if (await submit.count()) await submit.click({ timeout: 8000 });
+      else await page.keyboard.press('Enter');
+    } catch (_) {
+      await page.keyboard.press('Enter').catch(() => {});
+    }
+    await page.waitForTimeout(6000);
+
+    const after = page.url();
+    let title = '';
+    try { title = await page.title(); } catch (_) {}
+    let body = '';
+    try { body = (await page.innerText('body')).replace(/\s+/g, ' '); } catch (_) {}
+    const stillLogin = /password|كلمة المرور|تسجيل الدخول|سجل الدخول/i.test(body) && after === before;
+    if (ctx.cost) ctx.cost.record({ taskId: ctx.task.id, kind: 'login', model: 'site_login', requests: 1 });
+    if (stillLogin) {
+      return `حاولت الدخول بس الصفحة رجعت لنفس مكانها. ممكن البيانات غلط أو فيه تحقق زيادة. الرابط: ${after}`;
+    }
+    return `تم تسجيل الدخول. الرابط الحالي: ${after}\nالعنوان: ${title}\n\n${body.slice(0, 600)}`;
+  }
+};
+
+module.exports = siteLoginTool;
+module.exports.autoLogin = autoLogin;
+module.exports.checkOrigin = checkOrigin;
+module.exports.siteLoginTool = siteLoginTool;

@@ -7,7 +7,7 @@ const { classifyError } = require('../utils/retry');
 const { truncate, summarize } = require('../utils/text');
 const control = require('../services/control');
 const { readPlan } = require('../memory/plans');
-const { looksLikeInstructionDump, isCasual, sanitizeHistory, NEUTRAL, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits } = require('./guards');
+const { looksLikeInstructionDump, isCasual, sanitizeHistory, NEUTRAL, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits, claimsWithoutProof } = require('./guards');
 
 // رسالة واحدة قصيرة عند الإيقاف. من غير أي كلام زيادة.
 const STOPPED_TEXT = 'وقفت زي ما طلبت.';
@@ -379,6 +379,24 @@ function createAgent(deps) {
           }
           lastText = NO_SOURCE_LINE;
           tasks.setStatus(task.id, 'done', { last_success: 'مفيش مصادر' });
+          return { text: lastText, status: 'done', taskId: task.id };
+        }
+        // حاجز الأحداث: الرد بيقول إن حاجة اتحصلت برّه (إرسال، كود، تسجيل،
+        // حذف)، ومفيش أداة في المهمة دي رجّعت أي أثر ليها. الكلام ده مش حدث.
+        const unproven = claimsWithoutProof(draft, db.all('SELECT content FROM tool_results WHERE task_id = ?', [task.id]).map((r) => r.content || '').join('\n'));
+        if (unproven.length) {
+          if (!evidenceNudged) {
+            evidenceNudged = true;
+            logger.warn('agent: ادعاء حدث من غير أثر في أي أداة — طلب تأكيد (' + unproven.join(',') + ')');
+            messages.push({
+              role: 'user',
+              content: 'ردك بيقول إن حاجة حصلت (' + unproven.join(' / ') + ')، ومفيش أي أداة في المهمة دي رجّعت أثر ليها. متقولش إن حاجة اتبعتت أو وصلت أو اتسجلت أو اتمسحت غير لو نتيجة أداة في المهمة دي بتقول كده بالنص. يا إما تعمل الخطوة وتشوف النتيجة، يا إما تقولّي بصراحة إنك مش متأكد إنها حصلت.'
+            });
+            tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: ادعاء حدث من غير دليل', payload: { draft: draft.slice(0, 200), kinds: unproven } });
+            continue;
+          }
+          lastText = NO_EVIDENCE_LINE;
+          tasks.setStatus(task.id, 'done', { last_success: 'مفيش دليل على الحدث' });
           return { text: lastText, status: 'done', taskId: task.id };
         }
         // حاجز الفلوس: الرد بيقول مبلغ، ومفيش أي أداة في المهمة رجّعت مبلغ،

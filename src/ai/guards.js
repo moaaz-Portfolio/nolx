@@ -115,6 +115,24 @@ function moneyAmounts(text) {
   return out;
 }
 
+// ادعاءات عن أحداث برّه البوت: "تم الإرسال"، "وصل الكود"، "تم التسجيل"، "مسحت".
+// كل واحدة ليها كلمات تدل عليها في نتيجة أداة حقيقية. الادعاء من غير أداة
+// رجّعت نفس المعنى = كلام من دماغ الموديل، مش حدث.
+const CLAIM_RULES = [
+  { kind: 'code', claim: /(تم\s*إرسال|اترسل|اتبعت|بعتنا|وصل)\s*(لك\s*)?(رمز|كود)|(رمز|كود)\s*(التحقق\s*)?(وصل|اترسل)/i, proof: /(code\s*(we\s*)?(sent|was sent|has been sent)|sent\s*(a\s*)?(code|verification)|verification\s*code|enter the code|رمز\s*التحقق|تم\s*إرسال\s*(رمز|كود)|اترسل\s*(رمز|كود)|otp)/i },
+  { kind: 'sent', claim: /(تم\s*(الإرسال|الارسال)|اتبعت(ت)?\s*(الرسالة|الرساله|الإيميل|الايميل)?|بعتت\s*(الرسالة|الرساله|الإيميل|الايميل)|الرسالة\s*اتبعتت)/i, proof: /(sent|message_id|تم الإرسال|delivered|ok:\s*true)/i },
+  { kind: 'signup', claim: /(تم\s*(إنشاء\s*الحساب|انشاء\s*الحساب|التسجيل)|اتسجلت|الحساب\s*اتعمل|اتعمل\s*الحساب)/i, proof: /(sign|register|welcome|dashboard|حساب)/i },
+  { kind: 'delete', claim: /(تم\s*(الحذف|حذف)|مسحت|اتحذف|حذفت)/i, proof: /(delet|remove|حذف|اتحذف|مسحت)/i }
+];
+
+function claimsWithoutProof(draftText, toolText) {
+  const draft = String(draftText || '');
+  const tools = String(toolText || '');
+  return CLAIM_RULES
+    .filter((r) => r.claim.test(draft) && !r.proof.test(tools))
+    .map((r) => r.kind);
+}
+
 // كل المحاولات فشلت والرد كان بيدّعي نتيجة برقم: ده اللي بيوصل لصاحبك بدالها.
 const NO_EVIDENCE_LINE = 'مش قادر أوصل للمعلومة دي من مصدر، ومش هبعتلك أرقام من غير ما أتأكد منها. لو عندك لينك تاني أو تحب أجرب تاني قولي.';
 
@@ -154,5 +172,5 @@ const NEUTRAL = 'معلش، مش هقدر أرد على ده. تحب نجرب ح
 
 module.exports = {
   MARKERS, TASK_WORDS, NEUTRAL,
-  looksLikeInstructionDump, isCasual, sanitizeHistory, hasMarker, looksNumbered, sharedShingles, looksLikeStatusQuestion, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits
+  looksLikeInstructionDump, isCasual, sanitizeHistory, hasMarker, looksNumbered, sharedShingles, looksLikeStatusQuestion, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits, claimsWithoutProof, CLAIM_RULES
 };

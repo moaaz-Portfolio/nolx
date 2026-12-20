@@ -143,7 +143,10 @@ function createAgent(deps) {
       ask: deps.ask,
       files: { outputDir: config.storage.output, sandboxDir: config.storage.sandbox },
       callId,
-      stepIndex
+      stepIndex,
+      // نتيجة بوابة الموافقة. الأدوات اللي مقفولة افتراضياً (زي run_command)
+      // بتقراها عشان موافقة صاحبك على الاستدعاء ده تفتحه، من غير ما تفتح الشل كله.
+      approval: { allowed: gate.allowed, reason: gate.reason, approvalId: gate.approvalId || null }
     };
 
     let lastError = null;

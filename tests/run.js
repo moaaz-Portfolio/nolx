@@ -1527,6 +1527,98 @@ module.exports = {
     wa.stop();
   });
 
+  await test('٤٥. موافقة المالك على واتساب (الرسالة جاية بـLID) بتفتح الأمر المطلوب والشل مقفول', async () => {
+    const { createApprovals } = require('../src/bot/approvals');
+    const { createHandler } = require('../src/bot/handler');
+    const human = require('../src/bot/human');
+    const shellTool = require('../src/tools/shell');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const store = openStore(path.join(tmpdir('ap-lid-'), 'ap.db'));
+    const chatId = 'wa:201000000001@s.whatsapp.net';
+    const sent = [];
+    const channels = {
+      supportsButtons: () => false,
+      sendMessage: async (chat, text, extra) => { sent.push({ chat, text, extra }); return { message_id: sent.length }; },
+      sendChatAction: async () => {}
+    };
+    const config = {
+      permissions: { defaultGrant: 1, approvalTimeoutSec: 30, askTimeoutSec: 30 },
+      limits: { maxMinutes: 5 },
+      telegram: { ownerId: '111' },
+      shell: { enabled: false, allowlist: ['whoami'], timeoutMs: 10000, maxOutputChars: 4000 },
+      storage: { sandbox: tmpdir('ap-lid-sb-') }
+    };
+    const approvals = createApprovals({ db: store.db, config, tg: channels, human, logger: quiet });
+    const handler = createHandler({
+      config, logger: quiet, db: store.db, tasks: store.tasks, conversations: store.conversations,
+      facts: store.facts, cost: null, registry: null, recovery: store.recovery, approvals,
+      agent: { run: async () => ({ text: '' }) }, channels,
+      commands: { handle: async () => null },
+      progress: { begin: () => ({ status: async () => {}, finish: async () => {} }) },
+      human
+    });
+    const user = store.conversations.ensureUser({ externalId: '999@lid', username: 'owner', firstName: 'Owner', channel: 'whatsapp' });
+    const conv = store.conversations.openConversation({ chatId, userId: user.id, title: 'كام رام' });
+    const task = store.tasks.create({ chatId, userId: user.id, conversationId: conv.id, objective: 'كام رام على السيرفر', grantLevel: 1, maxMinutes: 5 });
+    const gatePromise = approvals.gate({ task, tool: shellTool, args: { command: 'node --version' }, chatId });
+    await sleep(200);
+    const res = await handler.handleInbound({ chatKey: chatId, fromId: '999@lid', text: 'موافق', isOwner: true, channel: 'whatsapp' });
+    const gate = await gatePromise;
+    assert.strictEqual(res.handled, 'approval', 'الرد النصي لازم يتحسب موافقة');
+    assert.strictEqual(gate.allowed, true, 'موافقة المالك لازم تفتح التنفيذ');
+    assert.strictEqual(gate.reason, 'approved');
+    const out = await shellTool.handler({ command: 'node --version' }, { config, approval: gate });
+    assert.ok(String(out).includes(process.version), 'الأمر المعتمد لازم ينفذ: ' + String(out).slice(0, 200));
+    const blocked = await shellTool.handler({ command: 'node --version' }, { config, approval: { reason: 'within_grant' } });
+    assert.ok(String(blocked).includes('مقفول'), 'من غير موافقة لازم يفضل مقفول: ' + String(blocked).slice(0, 200));
+    const meta = await shellTool.handler({ command: 'node --version; whoami' }, { config, approval: gate });
+    assert.ok(String(meta).includes('ممنوعة'), 'الموافقة مش بتفتح pipes: ' + String(meta).slice(0, 200));
+    const row = store.db.get('SELECT status, decided_by FROM approvals ORDER BY id DESC LIMIT 1');
+    assert.strictEqual(row.status, 'approved');
+    store.db.close();
+  });
+
+  await test('٤٦. موافقة صاحب البوت بتفتح run_command من غير SHELL_ENABLED، والأمر مش في قائمة السماح', async () => {
+    const tg = await fakes.startFakeTelegram();
+    let toolResult = null;
+    const model = await fakes.startFakeModel([
+      fakes.toolCall('s1', 'run_command', { command: 'node --version' }),
+      ({ messages }) => {
+        const last = messages[messages.length - 1];
+        toolResult = typeof last.content === 'string' ? last.content : JSON.stringify(last.content);
+        return { role: 'assistant', content: 'خلصت.' };
+      }
+    ]);
+    const dbFile = path.join(tmpdir(), 'shell-approval.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile,
+      SHELL_ENABLED: '0', SHELL_ALLOWLIST: 'whoami', APPROVAL_TIMEOUT_SEC: '20'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('قولي نسخة نود');
+      const ask = await tg.waitForSend((m) => m.reply_markup && JSON.stringify(m.reply_markup).includes('ap:'), 15000);
+      assert.ok(String(ask.text).includes('موافق'), 'لازم يطلب موافقة الأول');
+      tg.pushCallback(ask.reply_markup.inline_keyboard[0][0].callback_data);
+      await tg.waitForSend((m) => String(m.text || '').includes('خلصت'), 20000);
+      assert.ok(toolResult, 'الموديل مردش بعد الأداة');
+      assert.ok(!String(toolResult).includes('مقفول'), 'الأمر اترفض رغم الموافقة: ' + String(toolResult).slice(0, 300));
+      assert.ok(String(toolResult).includes(process.version), 'الأمر منفذش: ' + String(toolResult).slice(0, 300));
+      const store = openStore(dbFile);
+      const appr = store.db.all('SELECT status, decided_by FROM approvals');
+      assert.strictEqual(appr.length, 1);
+      assert.strictEqual(appr[0].status, 'approved');
+      assert.strictEqual(appr[0].decided_by, 'owner');
+      store.db.close();
+    } finally {
+      debugBag.push('toolResult=' + String(toolResult).slice(0, 400));
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 60))).slice(0, 600));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

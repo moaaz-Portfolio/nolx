@@ -10,7 +10,7 @@ function allowed(command, allowlist) {
 
 module.exports = {
   name: 'run_command',
-  description: 'تنفيذ أمر من قائمة مسموح بها بس. مقفول افتراضياً وبيطلب موافقة صريحة كل مرة.',
+  description: 'تنفيذ أمر من قائمة مسموح بها. مقفول افتراضياً، وموافقة صاحبك على الأمر نفسه بتفتحه مرة واحدة.',
   risk: 3,
   parameters: {
     type: 'object',
@@ -20,12 +20,22 @@ module.exports = {
     required: ['command']
   },
   async handler(args, ctx) {
-    if (!ctx.config.shell.enabled) {
-      return 'تنفيذ الأوامر مقفول. صاحبك لازم يفتحه من .env (SHELL_ENABLED=1) ويحدد الأوامر المسموحة.';
-    }
     const command = String(args.command).trim();
+    // موافقة صريحة من صاحب البوت على الاستدعاء ده بالتحديد (خطر 3) بتفتح الأمر
+    // الواحد ده، حتى لو الشل مقفول أو الأمر مش في قائمة السماح. الموافقة على
+    // استدعاء واحد مش بتفتح الشل كله، والرموز الممنوعة بتفضل ممنوعة.
+    let approved = Boolean(ctx && ctx.approval && ctx.approval.reason === 'approved');
+    // مش بنثق في علم في الذاكرة لوحده: بنتأكد من صف الموافقة نفسه إنه موافقة
+    // مالك خلصت (approved + decided_by=owner) قبل ما ننفذ.
+    if (approved && ctx && ctx.db && ctx.approval.approvalId) {
+      const row = ctx.db.get('SELECT status, decided_by FROM approvals WHERE id = ?', [ctx.approval.approvalId]);
+      approved = Boolean(row && row.status === 'approved' && row.decided_by === 'owner');
+    }
+    if (!ctx.config.shell.enabled && !approved) {
+      return 'تنفيذ الأوامر مقفول. صاحبك لازم يفتحه من .env (SHELL_ENABLED=1) ويحدد الأوامر المسموحة، أو يوافق على الأمر ده نفسه لما البوت يطلبه.';
+    }
     if (/[|&;><`$]/.test(command)) return 'الأمر فيه رموز ممنوعة (| & ; > < ` $). ابعته بسيط.';
-    if (!allowed(command, ctx.config.shell.allowlist)) {
+    if (!approved && !allowed(command, ctx.config.shell.allowlist)) {
       return `الأمر مش في قائمة السماح. المسموح: ${ctx.config.shell.allowlist.join(', ')}`;
     }
     const [bin, ...rest] = command.split(/\s+/);

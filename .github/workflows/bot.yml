@@ -83,7 +83,7 @@ jobs:
           BROWSER_SESSIONS_DIR: profiles
           LOG_LEVEL: info
           DEPLOY_LOG: deploy-log.txt
-        run: timeout 21300 node bot.js || true
+        run: timeout 18000 node bot.js || true
       - name: stop browser
         if: always()
         run: pkill -f 'chrome|chromium|patchright|headless_shell' || true; sleep 4

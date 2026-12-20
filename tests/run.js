@@ -3118,6 +3118,21 @@ module.exports = {
     }
   });
 
+  await test('١٠٠. مهلة التشغيل أقل من مهلة الـjob عشان خطوات الحفظ تشتغل', async () => {
+    const wf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'bot.yml'), 'utf8');
+    const m = /timeout (\d+) node bot\.js/.exec(wf);
+    assert.ok(m, 'مفيش timeout للبوت في الوركفلو');
+    const botSec = Number(m[1]);
+    const jobMin = Number((/timeout-minutes:\s*(\d+)/.exec(wf) || [])[1]);
+    assert.ok(jobMin > 0, 'مفيش timeout-minutes للـjob');
+    const jobSec = jobMin * 60;
+    debugBag.push(`bot=${botSec}s job=${jobSec}s`);
+    assert.ok(botSec < jobSec, `مهلة البوت ${botSec} لازم تكون أقل من مهلة الـjob ${jobSec}`);
+    // لازم يفضل وقت كافي لـstop browser + encrypt + save + verify
+    assert.ok(jobSec - botSec >= 300, `الفارق ${jobSec - botSec} ثانية مش كفاية لخطوات الحفظ`);
+    assert.strictEqual(botSec, 18000, 'المهلة لازم تكون 18000 زي ما اتحدد');
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

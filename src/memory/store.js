@@ -216,12 +216,13 @@ function createMemory({ db, config = {}, logger = null }) {
   // ------------------------------------------------------- الالتقاط التلقائي
   // آخر المهمة: الحاجة اللي اتعملت، والحاجة اللي فشلت. من غير موديل ومن غير
   // تكلفة، وبس لو فيه حاجة فعلية تستاهل.
-  function captureTask({ chatId = null, channel = null, objective = '', reply = '', status = 'done', taskId = null, errors = [] } = {}) {
+  function captureTask({ chatId = null, channel = null, objective = '', reply = '', status = 'done', taskId = null, errors = [], casual = false } = {}) {
     const wrote = [];
     const goal = clean(objective, 200);
     if (!goal) return wrote;
-    // المهمة اللي خلصت بنتيجة: سطر واحد يقول اتعمل إيه.
-    if (status === 'done') {
+    // كلام عادي ("تمام"، "صباح الخير") مش حدث يستاهل يتفتكر. لو خزّناه،
+    // الذاكرة بتتكدس بكلام فارغ وبتزقّ القرارات بره السقف.
+    if (status === 'done' && !casual) {
       const outcome = clean(reply, 300);
       if (outcome) {
         const r = remember({

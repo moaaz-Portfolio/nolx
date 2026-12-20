@@ -313,7 +313,7 @@ function createHandler({
           memory.captureTask({
             chatId, channel, objective: text, reply,
             status: res && res.status ? res.status : 'done',
-            taskId: task.id, errors
+            taskId: task.id, errors, casual
           });
         } catch (err) { logger.warn('memory: الالتقاط فشل — ' + err.message); }
       }

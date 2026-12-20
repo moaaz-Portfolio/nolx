@@ -3916,6 +3916,9 @@ module.exports = {
     const before = st.memory.stats().byKind.event || 0;
     st.memory.captureTask({ chatId: '111', objective: 'حاجة فشلت', reply: 'مقدرتش', status: 'failed' });
     assert.strictEqual(st.memory.stats().byKind.event || 0, before, 'المهمة اللي فشلت مش إنجاز');
+    // الكلام العادي مش حدث
+    st.memory.captureTask({ chatId: '111', objective: 'تمام', reply: 'تمام', status: 'done', casual: true });
+    assert.strictEqual(st.memory.stats().byKind.event || 0, before, 'كلام عادي ميتخزنش كحدث');
     st.db.close();
   });
 

@@ -101,9 +101,21 @@ function createProvider(config, logger) {
     }
   }
 
+  // سلم الموديلات: الموديل الأول، وبعده الاحتياطي. لو الأول خلصت حصته اليومية
+  // أو اتخنق بالـ429، بنحول على اللي بعده بدل ما المهمة تفشل.
+  const ladder = [config.model.name, ...((config.model && config.model.fallbacks) || [])]
+    .map((m) => String(m || '').trim())
+    .filter(Boolean)
+    .filter((m, i, a) => a.indexOf(m) === i);
+  let modelIndex = 0;
+
+  function currentModel() {
+    return ladder[Math.min(modelIndex, ladder.length - 1)];
+  }
+
   async function chat({ messages, tools = [], temperature, maxTokens, toolChoice = 'auto' }) {
     const body = {
-      model: config.model.name,
+      model: currentModel(),
       messages: imagesUnsupported ? stripImages(messages) : messages,
       temperature: temperature === undefined ? config.model.temperature : temperature,
       stream: false
@@ -113,11 +125,16 @@ function createProvider(config, logger) {
       body.tools = tools;
       body.tool_choice = toolChoice;
     }
+    if (config.model.reasoningEffort) body.reasoning_effort = config.model.reasoningEffort;
     Object.assign(body, config.model.extraBody || {});
 
     const attemptCall = async (payload) => request('/chat/completions', payload);
 
-    const result = await withRetry(async () => {
+    let result = null;
+    let lastError = null;
+    for (let hop = modelIndex; hop < ladder.length; hop++) {
+      body.model = ladder[hop];
+      result = await withRetry(async () => {
       try {
         return await attemptCall(body);
       } catch (err) {
@@ -155,11 +172,23 @@ function createProvider(config, logger) {
         const c = classifyError(err);
         return c === 'rate_limit' || c === 'network' || c === 'timeout' || (err.status >= 500);
       },
-      onAttempt: (err, i) => logger.warn(`provider: attempt ${i} failed — ${String(err.message).slice(0, 200)}`)
-    });
+        onAttempt: (err, i) => logger.warn(`provider: attempt ${i} failed — ${String(err.message).slice(0, 200)}`)
+      });
 
-    if (!result.ok) {
-      const err = result.error || new Error('فشل الاتصال بالموديل');
+      if (result.ok) break;
+      lastError = result.error || new Error('فشل الاتصال بالموديل');
+      const cls = classifyError(lastError);
+      const nextModel = ladder[hop + 1];
+      if (cls === 'rate_limit' && nextModel) {
+        logger.warn(`provider: ${ladder[hop]} وقف (${String(lastError.message).slice(0, 80)}) — بحول على ${nextModel}`);
+        modelIndex = hop + 1;
+        continue;
+      }
+      break;
+    }
+
+    if (!result || !result.ok) {
+      const err = lastError || new Error('فشل الاتصال بالموديل');
       err.errorClass = classifyError(err);
       throw err;
     }

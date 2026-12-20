@@ -92,6 +92,10 @@ function load() {
       baseUrl: env.MODEL_BASE_URL || 'https://api.deepseek.com',
       apiKey: env.MODEL_API_KEY || '',
       name: env.MODEL_NAME || 'deepseek-flash',
+      // سلم موديلات: لو الأول خلصت حصته بنحول على اللي بعده بدل ما المهمة تفشل.
+      fallbacks: String(env.MODEL_FALLBACKS || '').split(',').map((x) => x.trim()).filter(Boolean),
+      // تقليل التفكير على موديلات Gemini 3.x بيقلل الوقت. فاضي = سيب المزود يقرر.
+      reasoningEffort: env.REASONING_EFFORT || '',
       temperature: num(env.MODEL_TEMPERATURE, 0.3),
       maxTokens: env.MODEL_MAX_TOKENS ? num(env.MODEL_MAX_TOKENS, null) : null,
       timeoutMs: num(env.MODEL_TIMEOUT_MS, 120000),

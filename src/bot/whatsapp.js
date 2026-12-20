@@ -300,7 +300,10 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
         await requestCode();
         return;
       }
-      if (!qrAllowed) {
+      // الـQR مش خطوة روتينية: يا إما الوضع نفسه qr، يا إما كود الربط فشل
+      // بالفعل واستنفد محاولاته. غير كده مفيش صورة.
+      const pairingFailed = pairAttempts >= maxPairAttempts || !!pairFailReason;
+      if (!qrAllowed || (linkMode !== 'qr' && !pairingFailed)) {
         // مفيش صورة QR من غير طلب صريح. بنقول مرة واحدة إن الربط محتاج
         // تدخل منه، وبنسيب القناة مقفولة.
         if (!qrBlockedNotified) {

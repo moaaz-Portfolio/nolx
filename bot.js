@@ -35,6 +35,7 @@ const { createRunner } = require('./src/jobs/runner');
 const registryLib = require('./src/tools');
 const human = require('./src/bot/human');
 const { qrToPng } = require('./src/bot/whatsapp-auth');
+const { deleteQuietly } = require('./src/utils/files');
 const { RISK } = require('./src/security/permissions');
 
 function fail(message) {
@@ -239,7 +240,10 @@ async function main() {
       try {
         const res = await tg.sendPhoto(chatId, qrFile, caption);
         if (res && res.ok === false) throw new Error(res.description || 'sendPhoto failed');
-        logger.info('واتساب: الـQR اتبعت على تليجرام');
+        // الصورة اتهمت: بنمسحها من القرص على طول. الـQR جواه بيانات جلسة،
+        // ومكانهاش تفضل ملقاة في المخرجات.
+        deleteQuietly(qrFile, logger);
+        logger.info('واتساب: الـQR اتبعت على تليجرام واتمسح من القرص');
         return;
       } catch (err) {
         logger.error('واتساب: مقدرتش أبعت الـQR على تليجرام —', err.message);

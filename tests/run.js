@@ -3133,6 +3133,44 @@ module.exports = {
     assert.strictEqual(botSec, 18000, 'المهلة لازم تكون 18000 زي ما اتحدد');
   });
 
+  await test('١٠١. صورة QR: بتتمسح بعد الإرسال، ومبتطلعش غير لما الربط يفشل فعلاً', async () => {
+    const { deleteQuietly } = require('../src/utils/files');
+    const dir = tmpdir('qr-del-');
+    const f = path.join(dir, 'wa-qr.png');
+    fs.writeFileSync(f, 'png');
+    assert.strictEqual(deleteQuietly(f), true, 'المفروض يمسح الملف');
+    assert.ok(!fs.existsSync(f), 'الملف لسه موجود');
+    assert.strictEqual(deleteQuietly(f), false, 'حذف ملف مش موجود ميرميش');
+
+    const botSrc = fs.readFileSync(path.join(ROOT, 'bot.js'), 'utf8');
+    assert.ok(/sendPhoto\(chatId, qrFile, caption\)[\s\S]{0,300}deleteQuietly\(qrFile/.test(botSrc), 'الصورة لازم تتمسح بعد ما تتبعت');
+
+    const { createWhatsApp } = require('../src/bot/whatsapp');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    // وضع كود الربط، والربط لسه بيحاول: مفيش QR حتى لو الفلاج مفتوح
+    const fake = fakes.createFakeWhatsAppSocket();
+    const qrs = [];
+    const wa = createWhatsApp({
+      config: {
+        whatsapp: {
+          authDir: tmpdir('wa-qr2-'), ownerNumbers: ['201000000001'], ownerLids: [],
+          pairNumber: '201000000001', linkMode: 'pairing', qrFallback: true,
+          maxPairAttempts: 3, qrMinIntervalMs: 0, pairRetryMs: 0, pairTimeoutMs: 60000
+        }
+      },
+      logger: quiet,
+      onInbound: async () => {},
+      onPairingCode: () => {},
+      onQr: (q) => qrs.push(q),
+      socketFactory: () => fake.sock
+    });
+    await wa.start();
+    fake.emit('connection.update', { qr: 'QR-1' });
+    await sleep(300);
+    assert.strictEqual(qrs.length, 0, 'مفيش QR قبل ما كود الربط يفشل: ' + JSON.stringify(qrs));
+    wa.stop();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

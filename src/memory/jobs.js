@@ -254,21 +254,20 @@ function createJobs({ db, config, logger }) {
         [chat, new Date(Number.isFinite(last) ? last : 0).toISOString()]
       );
       if (parked || deadApproval) {
+        const why = deadApproval ? 'الموافقة اللي كان مستنيها انتهت' : 'مستني ردك من أكتر من ١٠ دقايق';
         cancel(row.id, 'الشغل كان واقف — اتقفل عشان رسالتك الجديدة تتنفذ');
-        // الإغلاق مش بيسكت: صاحبه مستني شغل، ولو مردش عليه هيفتكر إنه ماشي.
-        // الرسالة بتتسجل في outbox الشغل نفسه وبتوصل على قناته، وبتقول إن
-        // رسالته دي هتتعامل كطلب جديد وإن اللي فات ضاع.
+        // القفل ده بيضيّع شغل، ورسالته بتبقى طلب جديد من الأول. قبل كده كان
+        // بيحصل في السكوت: صاحبه يرد على سؤال الشغل ويلاقي الشغل اتقفل من
+        // غير ما حد يقول له.
         try {
           enqueueMessage({
-            jobId: row.id,
-            chatId: row.chat_id,
-            channel: row.channel || 'telegram',
-            text: copy.jobs.parkedClosed({ goal: row.goal, why: parked ? 'مستني ردك من فترة' : 'الموافقة اللي كان مستنيها انتهت' })
+            jobId: row.id, chatId: row.chat_id, channel: row.channel || 'telegram',
+            text: copy.jobs.parkedClosed({ goal: row.goal, why })
           });
         } catch (err) {
           if (logger) logger.error('jobs: مقدرتش أسجل رسالة قفل الشغل الواقف — ' + err.message);
         }
-        if (logger) logger.warn(`jobs: شغل #${row.id} كان واقف — اتقفل ومش هياخد الرسالة الجديدة، وصاحبه اتبلغ`);
+        if (logger) logger.warn(`jobs: شغل #${row.id} كان واقف — اتقفل ومش هياخد الرسالة الجديدة`);
         continue;
       }
       if (!target) target = row;

@@ -269,12 +269,18 @@ test('R12. شغل اتقفل وهو مستني رد: صاحبه لازم يعر�
   store.db.run('UPDATE jobs SET last_heartbeat = ?, updated_at = ? WHERE id = ?', [old, old, job.id]);
   const taken = jobs.onOwnerMessage(OWNER, 'التذكرة الصبح');
   const row = jobs.get(job.id);
-  const outbox = jobs.pendingMessages(10).map((m) => String(m.text || ''));
+  // المسار كامل: اللي اتسجل في الطابور لازم يطلع على قناة صاحبه فعلاً، مش
+  // يفضل صف في الجدول. نفس اللي بيحصل في البوت بعد ردّه.
+  const delivered = [];
+  const channels = { sendMessage: async (chat, text) => { delivered.push(String(text)); } };
+  const { createRunner } = require('../src/jobs/runner');
+  const runner = createRunner({ db: store.db, config, logger: quiet, jobs, channels });
+  await runner.flushOutbox();
   store.db.close();
   assert.strictEqual(row.status, 'cancelled', 'الشغل الواقف لازم يتقفل');
   assert.ok(taken === 0 || taken === 1, 'الرسالة بتتعامل كطلب جديد');
-  assert.ok(outbox.some((t) => t.includes('احجز التذكرة') || t.includes('واقف')),
-    'الشغل اتقفل في السكوت ومحدش قال لصاحبه إنه ضاع: ' + JSON.stringify(outbox));
+  assert.ok(delivered.some((t) => t.includes('احجز التذكرة')),
+    'الشغل اتقفل في السكوت ومحدش قال لصاحبه إنه ضاع. اللي وصل: ' + JSON.stringify(delivered));
 });
 
 // سباق الموافقة: ضغط «موافق» في نفس لحظة انتهاء الوقت. الصف بيبقى

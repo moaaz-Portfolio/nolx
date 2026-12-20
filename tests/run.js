@@ -135,7 +135,7 @@ async function main() {
     const expected = ['ask_user', 'browser_click', 'browser_close', 'browser_expect', 'browser_extract',
       'browser_fill_form', 'browser_open', 'browser_read', 'browser_screenshot', 'browser_scroll',
       'browser_select', 'browser_snapshot', 'browser_tabs', 'browser_type', 'browser_upload',
-      'browser_wait_for', 'list_files', 'view_image', 'read_document', 'plan', 'read_file', 'read_url', 'recall', 'remember',
+      'browser_wait_for', 'list_files', 'view_image', 'read_document', 'plan', 'read_file', 'read_url', 'recall', 'remember', 'forget',
       'run_command', 'run_python', 'schedule_task', 'site_login', 'web_search', 'write_file',
       'note_loop', 'close_loop', 'note_resume', 'start_job', 'job_status', 'sysinfo'];
     for (const name of expected) assert.ok(tools.has(name), `ناقصة أداة: ${name}`);
@@ -3717,132 +3717,6 @@ module.exports = {
     store.db.close();
   });
 
-  // ------------------------------------------------ ١٧) الذاكرة الدائمة
-  await test('١٢٣. الذاكرة: القيمة الجديدة بتحل محل القديمة من غير ما تمسح تاريخها', async () => {
-    const dir = tmpdir('mem-');
-    const st = openMemoryStore(path.join(dir, 'm.db'));
-    const first = st.memory.remember({ subject: 'قرار_الاستضافة', body: 'اختار Vast.ai للساعة', kind: 'decision' });
-    assert.ok(first && first.created, 'أول حفظ لازم ينشئ سطر');
-    const same = st.memory.remember({ subject: 'قرار_الاستضافة', body: 'اختار Vast.ai للساعة', kind: 'decision' });
-    assert.strictEqual(same.created, false, 'نفس القيمة تاني مش سطر جديد');
-    assert.strictEqual(st.memory.bySubject('قرار_الاستضافة').length, 1, 'التكرار اتمنع');
-
-    const second = st.memory.remember({ subject: 'قرار_الاستضافة', body: 'رجع في كلامه واختار Railway', kind: 'decision' });
-    assert.ok(second.superseded, 'القرار الجديد لازم يقفل اللي قبله');
-    const history = st.memory.bySubject('قرار_الاستضافة');
-    assert.strictEqual(history.length, 2, 'التاريخ بيتحفظ: ' + history.length);
-    assert.strictEqual(history.filter((r) => r.status === 'active').length, 1, 'سطر واحد بس شغال');
-    const standing = st.memory.standing(10);
-    const bodies = standing.map((r) => r.body).join(' | ');
-    assert.ok(bodies.includes('Railway'), 'الجديد لازم يبقى في البرومبت');
-    assert.ok(!bodies.includes('Vast.ai'), 'القديم مينفعش يتخانق مع الجديد في البرومبت');
-    st.db.close();
-  });
-
-  await test('١٢٤. الاسترجاع بيجيب القليل اللي ليه علاقة، وبقول "مفيش" لما مفيش', async () => {
-    const dir = tmpdir('mem-');
-    const st = openMemoryStore(path.join(dir, 'm.db'));
-    st.memory.remember({ subject: 'الخادم', body: 'الموديل ١٦ جيجا على قرص D', kind: 'fact' });
-    st.memory.remember({ subject: 'الخبز', body: 'بيحب العيش البلدي من الفرن اللي تحت البيت', kind: 'preference' });
-    st.memory.remember({ subject: 'الخاتم', body: 'الخاتم اتبوّظ من فيرموير واتعمل بورد جديد', kind: 'event' });
-    st.memory.remember({ subject: 'الدفع', body: 'معندوش كارت دولار، بيدفع فيزا من الراجل', kind: 'decision' });
-
-    // سؤال بكلام مختلف عن نص الذاكرة: "الموديل الكبير" مش "الموديل ١٦ جيجا على قرص D"
-    const hit = st.memory.recall('الموديل الكبير على الجهاز فين؟', { limit: 3 });
-    assert.ok(hit.found && hit.items.length, 'لازم يلاقي حاجة');
-    assert.strictEqual(hit.items[0].subject, 'الخادم', 'أول نتيجة لازم تكون الخادم: ' + JSON.stringify(hit.items.map((i) => i.subject)));
-    const subjects = hit.items.map((i) => i.subject);
-    assert.ok(!subjects.includes('الخبز'), 'اللي ملهوش علاقة ميجيش: ' + JSON.stringify(subjects));
-
-    const nothing = st.memory.recall('مواعيد القطر لإسكندرية بكرة', { limit: 3 });
-    assert.strictEqual(nothing.found, false, 'مفيش حاجة عن القطر، والاسترجاع لازم يقول كده');
-    assert.strictEqual(nothing.confident, false);
-    st.db.close();
-  });
-
-  await test('١٢٥. الكلام اللي خرج من السياق: البحث بيرجّع الرسالة نفسها مش تخمين', async () => {
-    const dir = tmpdir('mem-');
-    const st = openMemoryStore(path.join(dir, 'm.db'));
-    const conv = st.conversations.openConversation({ chatId: '111' });
-    st.conversations.addMessage({ conversationId: conv.id, chatId: '111', role: 'user', content: 'الخطة إننا نعمل سكريبت مزامنة بيشتغل كل ساعة على السيرفر' });
-    // ٤٠ رسالة بعدها بتزقّها بره نافذة العشرين
-    for (let i = 0; i < 40; i++) {
-      st.conversations.addMessage({ conversationId: conv.id, chatId: '111', role: i % 2 ? 'assistant' : 'user', content: `رسالة رقم ${i} عن حاجة تانية خالص` });
-    }
-    const window = st.conversations.messages('111', 20);
-    assert.ok(!window.some((m) => String(m.content).includes('سكريبت مزامنة')), 'الرسالة القديمة لازم تكون بره نافذة السياق');
-
-    const found = st.conversations.search('اللي قلتلك عليه عن المزامنة', { chatId: '111', limit: 3 });
-    assert.ok(found.found, 'لازم يلاقي الكلام القديم');
-    assert.ok(String(found.items[0].content).includes('سكريبت مزامنة'), 'اللي رجع لازم يكون الرسالة نفسها: ' + found.items[0].content);
-    assert.ok(!String(found.items[0].content).includes('حاجة تانية'), 'مش رسالة حشو');
-
-    const self = st.conversations.addMessage({ conversationId: conv.id, chatId: '111', role: 'user', content: 'اللي قلتلك عليه عن المزامنة' });
-    const excluding = st.conversations.search('اللي قلتلك عليه عن المزامنة', { chatId: '111', limit: 3, excludeIds: [self] });
-    assert.ok(!excluding.items.some((i) => i.id === self), 'الرسالة الحالية مستثناة من البحث');
-    st.db.close();
-  });
-
-  await test('١٢٦. الذاكرة مابتكبرش بلا سقف: التقليم بيحافظ على المثبّت', async () => {
-    const dir = tmpdir('mem-');
-    const st = openMemoryStore(path.join(dir, 'm.db'), { memory: { maxActive: 20, maxAgeDays: 400 } });
-    st.memory.remember({ subject: 'الاسم', body: 'اسمه معاذ', kind: 'fact', pinned: true });
-    for (let i = 0; i < 60; i++) {
-      st.memory.remember({ subject: `حاجة ${i}`, body: `قيمة ${i}`, kind: 'event' });
-    }
-    const before = st.memory.stats().byStatus.active;
-    assert.ok(before > 20, 'البداية أكبر من السقف: ' + before);
-    const out = st.memory.prune();
-    const after = st.db.get("SELECT COUNT(*) AS n FROM memories WHERE status = 'active' AND pinned = 0");
-    assert.ok(Number(after.n) <= 20, `بعد التقليم لازم يبقى ${after.n} <= 20`);
-    assert.ok(out.trimmed > 0, 'التقليم شال حاجة');
-    const pinned = st.db.get("SELECT COUNT(*) AS n FROM memories WHERE subject = 'الاسم' AND status = 'active'");
-    assert.strictEqual(Number(pinned.n), 1, 'المثبّت مايتشالش');
-    st.db.close();
-  });
-
-  await test('١٢٧. قناة تانية: اللي قاله على واتساب بيتلاقى وهو بيكتب على تليجرام', async () => {
-    const dir = tmpdir('mem-');
-    const st = openMemoryStore(path.join(dir, 'm.db'));
-    const wa = st.conversations.openConversation({ chatId: '201017545857@s.whatsapp.net' });
-    st.conversations.addMessage({
-      conversationId: wa.id, chatId: '201017545857@s.whatsapp.net', role: 'user',
-      content: 'الخاتم محتاج بورد جديد بستة وثلاثين جنيه من باب اللوق'
-    });
-    st.memory.remember({ subject: 'الخاتم', body: 'قرر يبني بورد جديد بدل ما يصلح القديم', kind: 'decision', channel: 'whatsapp' });
-
-    const tgChat = st.conversations.openConversation({ chatId: '111' });
-    st.conversations.addMessage({ conversationId: tgChat.id, chatId: '111', role: 'user', content: 'صباح الخير' });
-    const gathered = st.recall.gather('فاكر موضوع الخاتم والبورد؟', { chatId: '111' });
-    assert.ok(gathered.memories.length, 'الذاكرة عامة على القنوات');
-    assert.strictEqual(gathered.memories[0].subject, 'الخاتم');
-    const fromOther = st.conversations.search('بورد جديد باب اللوق', { chatId: '111', limit: 3 });
-    assert.ok(fromOther.found, 'كلام القناة التانية لازم يتلاقى');
-    assert.strictEqual(fromOther.items[0].sameChat, false, 'ولازم يبان إنه من شات تاني');
-    assert.ok(String(fromOther.items[0].content).includes('باب اللوق'));
-    st.db.close();
-  });
-
-  await test('١٢٨. الالتقاط التلقائي: اللي اتعمل واللي فشل بيتكتبوا من غير موديل', async () => {
-    const dir = tmpdir('mem-');
-    const st = openMemoryStore(path.join(dir, 'm.db'));
-    st.memory.captureTask({
-      chatId: '111', channel: 'telegram', objective: 'جهز لي سكريبت مزامنة',
-      reply: 'عملت سكريبت المزامنة وحفظته في /home/x/sync.sh', status: 'done', taskId: 7,
-      errors: [{ tool_name: 'browser_open', error: 'الموقع رفض الوصول (403)' }]
-    });
-    const events = st.memory.recall('سكريبت مزامنة', { scope: 'chat:111' });
-    assert.ok(events.found, 'المهمة اللي خلصت لازم تتلاقى بعدين');
-    const failures = st.memory.recall('browser_open فشل', { scope: 'chat:111' });
-    assert.ok(failures.found, 'الفشل لازم يتفتكر: ' + JSON.stringify(failures.items.map((i) => i.subject)));
-    assert.ok(failures.items.some((i) => i.kind === 'failure'), 'النوع لازم يبقى failure');
-    // المهمة الفاشلة مش بتتكتب كإنجاز
-    const before = st.memory.stats().byKind.event || 0;
-    st.memory.captureTask({ chatId: '111', objective: 'حاجة فشلت', reply: 'مقدرتش', status: 'failed' });
-    assert.strictEqual(st.memory.stats().byKind.event || 0, before, 'المهمة اللي فشلت مش إنجاز');
-    st.db.close();
-  });
-
   await test('١٢٩. التقليم مابيمسحش القرارات ولا المعلّق — الأحداث بس', async () => {
     const dir = tmpdir('mem-');
     const st = openMemoryStore(path.join(dir, 'm.db'), { memory: { maxActive: 20, maxAgeDays: 1 } });
@@ -3871,6 +3745,208 @@ module.exports = {
   });
 
   await test('١٣١. الحقائق القديمة: كتابة واحدة لكل مفتاح حتى لو اتكتبت مرتين', async () => {
+    const dir = tmpdir('mem-');
+    const st = openMemoryStore(path.join(dir, 'm.db'));
+    st.db.run('INSERT INTO memory_records (key, value, kind, created_at, updated_at) VALUES (?,?,?,?,?)',
+      ['city', 'الجيزة', 'fact', new Date().toISOString(), new Date().toISOString()]);
+    const facts = require('../src/memory/facts').createFacts(st.db);
+    facts.remember({ key: 'city', value: 'القاهرة' });
+    const rows = st.db.all("SELECT * FROM memory_records WHERE key = 'city'");
+    assert.strictEqual(rows.length, 1, 'مفتاح واحد = سطر واحد: ' + rows.length);
+    assert.strictEqual(rows[0].value, 'القاهرة', 'القيمة الأحدث هي اللي تفضل');
+    st.db.close();
+  });
+
+  await test('١٣٢. الذاكرة بتعيش بعد إعادة التشغيل: قرار اتاخد قبل القطع بيتفتكر بعده', async () => {
+    const dir = tmpdir('mem-bot-');
+    const dbFile = path.join(dir, 'agent.db');
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([
+      fakes.toolCall('c1', 'remember', { key: 'قرار_الاستضافة', value: 'قررنا نrent سيرفر Vast.ai بالساعة مش شهري', kind: 'decision' }),
+      { role: 'assistant', content: 'تمام، حفظت القرار.' }
+    ]);
+    let bot = spawnBot(baseEnv({ TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('خلي بالك من قرار الاستضافة');
+      await tg.waitForSend((m) => String(m.text || '').includes('حفظت القرار'), 15000);
+    } finally {
+      await bot.stop('SIGKILL'); // موت مفاجئ، زي نهاية التشغيل
+    }
+
+    // تشغيل جديد على نفس القاعدة: الموديل لازم يشوف القرار في البرومبت
+    model.state.script = [{ role: 'assistant', content: 'القرار اللي اتاخد إننا نأجر بالساعة.' }];
+    model.state.served = 0;
+    model.state.requests = [];
+    bot = spawnBot(baseEnv({ TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('فاكر قرار الاستضافة اللي اتاخد؟');
+      await tg.waitForSend((m) => String(m.text || '').includes('نأجر بالساعة'), 15000);
+      const prompt = JSON.stringify(model.state.requests[0].messages[0]);
+      assert.ok(prompt.includes('Vast.ai'), 'القرار المحفوظ قبل القطع لازم يوصل للموديل بعده: ' + prompt.slice(0, 300));
+      assert.ok(/\[قرار/.test(prompt), 'لازم يوصل كنوعه (قرار) من الذاكرة: ' + prompt.slice(0, 600));
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 80))).slice(0, 600));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('١٣٣. إعادة تشغيل بقاعدة فاضية: "اللي قلتلك عليه" بتقابل "مش معايا" مش تخمين', async () => {
+    const dir = tmpdir('mem-bot-');
+    const dbFile = path.join(dir, 'agent.db');
+    const tg = await fakes.startFakeTelegram();
+    // موديل بيخمّن بثقة مرتين ورا بعض — بالظبط العيب اللي بيتصلح
+    const confident = { role: 'assistant', content: 'أيوه زي ما قلتلك، الخطة كانت إننا نعمل سكريبت مزامنة الساعة ٣ ونرفعه على السيرفر.' };
+    const model = await fakes.startFakeModel([confident, confident, confident]);
+    const bot = spawnBot(baseEnv({ TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('اللي قلتلك عليه امبارح عن الخطة');
+      const reply = await tg.waitForSend((m) => String(m.text || '').includes('مش هخمّن') || String(m.text || '').includes('مش معايا'), 15000);
+      assert.ok(/مفيش عندي|مش معايا/.test(reply.text), 'الرد لازم يعترف: ' + reply.text);
+      assert.ok(!/زي ما قلتلك/.test(reply.text), 'مفيش تخمين في الرد النهائي: ' + reply.text);
+      // حاجز واحد على الأقل نادى الموديل تاني برسالة "مفيش عندك حاجة"
+      const nudged = model.state.requests.some((r) => JSON.stringify(r.messages).includes('مفيش عندك أي حاجة'));
+      assert.ok(nudged, 'لازم يبقى فيه تنبيه للموديل إنه مش فاكر');
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 90))).slice(0, 800));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('١٣٤. "نفس اللي عملته امبارح": الكلام القديم بيرجع للسياق من غير إعادة تشغيل', async () => {
+    const dir = tmpdir('mem-bot-');
+    const dbFile = path.join(dir, 'agent.db');
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'تمام.' }]);
+    const bot = spawnBot(baseEnv({ TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('اعمل سكريبت مزامنة الملفات على السيرفر كل ساعة');
+      await tg.waitForSend((m) => String(m.text || '').includes('تمام'), 15000);
+      // ٢٤ رسالة بعدها بقت في السجل: الرسالة الأصلية بقت بره نافذة السياق
+      // (بنتكتبها في القاعدة على طول عشان الاختبار يقيس السياق مش سرعة الشات)
+      const filler = openStore(dbFile);
+      const conv = filler.conversations.openConversation({ chatId: '111' });
+      for (let i = 0; i < 24; i++) {
+        filler.conversations.addMessage({ conversationId: conv.id, chatId: '111', role: i % 2 ? 'assistant' : 'user', content: `كلام عادي رقم ${i} عن حاجة تانية` });
+      }
+      const history = filler.conversations.messages('111', 20);
+      filler.db.close();
+      assert.ok(!history.some((m) => String(m.content).includes('سكريبت مزامنة')), 'الرسالة القديمة بره النافذة');
+
+      model.state.script = [{ role: 'assistant', content: 'آه، سكريبت المزامنة كل ساعة.' }];
+      model.state.served = 0;
+      model.state.requests = [];
+      tg.pushMessage('نفس اللي عملته امبارح، عايز تعدله');
+      await tg.waitForSend((m) => String(m.text || '').includes('سكريبت المزامنة'), 15000);
+      const flat = JSON.stringify(model.state.requests[0].messages);
+      assert.ok(flat.includes('سكريبت مزامنة الملفات'), 'الكلام القديم لازم يرجع للسياق: ' + flat.slice(0, 500));
+      assert.ok(/آخر حاجة اشتغلنا عليها/.test(flat), 'لازم يبان إنه رجّع آخر شغل، مش تخمين: ' + flat.slice(0, 800));
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 60))).slice(0, 600));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('١٢٣. الذاكرة: القيمة الجديدة بتحل محل القديمة من غير ما تمسح تاريخها', async () => {
+    const dir = tmpdir('mem-');
+    const st = openMemoryStore(path.join(dir, 'm.db'));
+    const first = st.memory.remember({ subject: 'قرار_الاستضافة', body: 'اختار Vast.ai للساعة', kind: 'decision' });
+    assert.ok(first && first.created, 'أول حفظ لازم ينشئ سطر');
+    const same = st.memory.remember({ subject: 'قرار_الاستضافة', body: 'اختار Vast.ai للساعة', kind: 'decision' });
+    assert.strictEqual(same.created, false, 'نفس القيمة تاني مش سطر جديد');
+    assert.strictEqual(st.memory.bySubject('قرار_الاستضافة').length, 1, 'التكرار اتمنع');
+
+    const second = st.memory.remember({ subject: 'قرار_الاستضافة', body: 'رجع في كلامه واختار Railway', kind: 'decision' });
+    assert.ok(second.superseded, 'القرار الجديد لازم يقفل اللي قبله');
+    const history = st.memory.bySubject('قرار_الاستضافة');
+    assert.strictEqual(history.length, 2, 'التاريخ بيتحفظ: ' + history.length);
+    assert.strictEqual(history.filter((r) => r.status === 'active').length, 1, 'سطر واحد بس شغال');
+    const standing = st.memory.standing(10);
+    const bodies = standing.map((r) => r.body).join(' | ');
+    assert.ok(bodies.includes('Railway'), 'الجديد لازم يبقى في البرومبت');
+    assert.ok(!bodies.includes('Vast.ai'), 'القديم مينفعش يتخانق مع الجديد في البرومبت');
+    st.db.close();
+  });
+
+  await test('١٢٤. قناة تانية: اللي قاله على واتساب بيتلاقى وهو بيكتب على تليجرام', async () => {
+    const dir = tmpdir('mem-');
+    const st = openMemoryStore(path.join(dir, 'm.db'));
+    const wa = st.conversations.openConversation({ chatId: '201017545857@s.whatsapp.net' });
+    st.conversations.addMessage({
+      conversationId: wa.id, chatId: '201017545857@s.whatsapp.net', role: 'user',
+      content: 'الخاتم محتاج بورد جديد بستة وثلاثين جنيه من باب اللوق'
+    });
+    st.memory.remember({ subject: 'الخاتم', body: 'قرر يبني بورد جديد بدل ما يصلح القديم', kind: 'decision', channel: 'whatsapp' });
+
+    const tgChat = st.conversations.openConversation({ chatId: '111' });
+    st.conversations.addMessage({ conversationId: tgChat.id, chatId: '111', role: 'user', content: 'صباح الخير' });
+    const gathered = st.recall.gather('فاكر موضوع الخاتم والبورد؟', { chatId: '111' });
+    assert.ok(gathered.memories.length, 'الذاكرة عامة على القنوات');
+    assert.strictEqual(gathered.memories[0].subject, 'الخاتم');
+    const fromOther = st.conversations.search('بورد جديد باب اللوق', { chatId: '111', limit: 3 });
+    assert.ok(fromOther.found, 'كلام القناة التانية لازم يتلاقى');
+    assert.strictEqual(fromOther.items[0].sameChat, false, 'ولازم يبان إنه من شات تاني');
+    assert.ok(String(fromOther.items[0].content).includes('باب اللوق'));
+    st.db.close();
+  });
+
+  await test('١٢٥. الالتقاط التلقائي: اللي اتعمل واللي فشل بيتكتبوا من غير موديل', async () => {
+    const dir = tmpdir('mem-');
+    const st = openMemoryStore(path.join(dir, 'm.db'));
+    st.memory.captureTask({
+      chatId: '111', channel: 'telegram', objective: 'جهز لي سكريبت مزامنة',
+      reply: 'عملت سكريبت المزامنة وحفظته في /home/x/sync.sh', status: 'done', taskId: 7,
+      errors: [{ tool_name: 'browser_open', error: 'الموقع رفض الوصول (403)' }]
+    });
+    const events = st.memory.recall('سكريبت مزامنة', { scope: 'chat:111' });
+    assert.ok(events.found, 'المهمة اللي خلصت لازم تتلاقى بعدين');
+    const failures = st.memory.recall('browser_open فشل', { scope: 'chat:111' });
+    assert.ok(failures.found, 'الفشل لازم يتفتكر: ' + JSON.stringify(failures.items.map((i) => i.subject)));
+    assert.ok(failures.items.some((i) => i.kind === 'failure'), 'النوع لازم يبقى failure');
+    // المهمة الفاشلة مش بتتكتب كإنجاز
+    const before = st.memory.stats().byKind.event || 0;
+    st.memory.captureTask({ chatId: '111', objective: 'حاجة فشلت', reply: 'مقدرتش', status: 'failed' });
+    assert.strictEqual(st.memory.stats().byKind.event || 0, before, 'المهمة اللي فشلت مش إنجاز');
+    st.db.close();
+  });
+
+  await test('١٢٦. التقليم مابيمسحش القرارات ولا المعلّق — الأحداث بس', async () => {
+    const dir = tmpdir('mem-');
+    const st = openMemoryStore(path.join(dir, 'm.db'), { memory: { maxActive: 20, maxAgeDays: 1 } });
+    st.memory.remember({ subject: 'قرار_الدفع', body: 'هيدفع بفيزا الراجل مش بكارت دولار', kind: 'decision' });
+    st.memory.remember({ subject: 'معلّق_الخاتم', body: 'مستني رد بتاع الإلكترونيات على سعر البورد', kind: 'pending' });
+    for (let i = 0; i < 60; i++) {
+      st.memory.remember({ subject: `حدث ${i}`, body: `حصل ${i}`, kind: 'event' });
+    }
+    st.memory.prune();
+    const live = st.db.all("SELECT subject, kind FROM memories WHERE status = 'active'");
+    const subjects = live.map((r) => r.subject);
+    assert.ok(subjects.includes('قرار_الدفع'), 'القرار لازم يعيش: ' + JSON.stringify(subjects));
+    assert.ok(subjects.includes('معلّق_الخاتم'), 'المعلّق لازم يعيش: ' + JSON.stringify(subjects));
+    assert.ok(subjects.filter((x) => x.startsWith('حدث')).length <= 20, 'الأحداث هي اللي بتتقلم: ' + subjects.length);
+    st.db.close();
+  });
+
+  await test('١٢٧. القناة بتتحدّث: نفس الهوية بقت من قناة تانية', async () => {
+    const dir = tmpdir('mem-');
+    const st = openMemoryStore(path.join(dir, 'm.db'));
+    const first = st.conversations.ensureUser({ externalId: '555', channel: 'telegram' });
+    assert.strictEqual(first.channel, 'telegram');
+    const again = st.conversations.ensureUser({ externalId: '555', channel: 'whatsapp' });
+    assert.strictEqual(again.channel, 'whatsapp', 'القناة الجديدة لازم تتسجل مش تفضل القديمة');
+    st.db.close();
+  });
+
+  await test('١٢٨. الحقائق القديمة: كتابة واحدة لكل مفتاح حتى لو اتكتبت مرتين', async () => {
     const dir = tmpdir('mem-');
     const st = openMemoryStore(path.join(dir, 'm.db'));
     st.db.run('INSERT INTO memory_records (key, value, kind, created_at, updated_at) VALUES (?,?,?,?,?)',

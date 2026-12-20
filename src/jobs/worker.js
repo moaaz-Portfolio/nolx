@@ -11,6 +11,9 @@ const database = require('../memory/database');
 const { createJobs } = require('../memory/jobs');
 const { createTasks } = require('../memory/tasks');
 const { createFacts } = require('../memory/facts');
+const { createMemory } = require('../memory/store');
+const { createRecall } = require('../memory/recall');
+const { createConversations } = require('../memory/conversations');
 const { createRecovery } = require('../memory/recovery');
 const { createLoops } = require('../memory/loops');
 const { createResume } = require('../memory/resume');
@@ -24,7 +27,6 @@ const { createCostTracker } = require('../services/cost_tracker');
 const { isWhatsAppKey } = require('../bot/whatsapp');
 const registryLib = require('../tools');
 const stats = require('./stats');
-const copy = require('../bot/copy');
 
 const JOB_ID = Number(process.env.JOB_ID || 0);
 
@@ -38,10 +40,10 @@ function stepPrompt({ job, step, index, total, userReply }) {
     ``,
     `دي الخطوة ${index + 1} من ${total}: ${step}`,
     ``,
-    'نفّذ الخطوة دي بس. متبعتش رسالة في الآخر — الرسالة بتتبعت مرة واحدة لما الشغل كله يخلص.',
+    'نفّذ الخطوة دي بس. متبعتش رسالة لصاحبك في الآخر — الرسالة بتتبعت مرة واحدة لما الشغل كله يخلص.',
     'لو محتاج معلومة منه، استخدم ask_user، ولو مش عارف تكمل قول بصراحة إيه اللي وقفك.'
   ];
-  if (userReply) lines.push('', `الرد على اللي كان مستني: ${userReply}`);
+  if (userReply) lines.push('', `صاحبك رد على اللي كان مستني: ${userReply}`);
   return lines.join('\n');
 }
 
@@ -49,15 +51,15 @@ function stepPrompt({ job, step, index, total, userReply }) {
 // من الناتج — عشان يعرف إيه اللي وصله من غير ما يفتح حاجة.
 function resultMessage(job, text, files = []) {
   const clean = String(text || '').trim();
-  const lines = [copy.jobs.resultHeader({ goal: job.goal })];
-  if (files.length) lines.push(copy.jobs.resultFile({ names: files }));
+  const lines = [`✅ خلصت: ${String(job.goal).slice(0, 160)}`];
+  if (files.length) lines.push(`الملف: ${files.slice(0, 3).join('، ')}`);
   if (clean) {
     const first = clean.split(/\n+/).filter(Boolean).slice(0, 3).join('\n');
     lines.push('', first.slice(0, 600));
   } else if (!files.length) {
-    lines.push('', copy.jobs.resultNoOutput);
+    lines.push('', 'الشغل خلص من غير نص ومن غير ملف — مفيش ناتج ملموس أبعته.');
   } else {
-    lines.push('', copy.jobs.resultFileOnly);
+    lines.push('', 'الناتج في الملف اللي فوق.');
   }
   return lines.join('\n');
 }
@@ -80,7 +82,7 @@ function filesOf(db, taskId) {
 }
 
 function stoppedMessage(job, reason) {
-  return copy.jobs.stopped({ goal: job.goal, reason });
+  return `⚠️ وقفت الشغل: ${String(job.goal).slice(0, 160)}\n${String(reason).slice(0, 500)}\n\nابعت أي رد لو تحب نكمل.`;
 }
 
 async function main() {
@@ -134,6 +136,10 @@ async function main() {
 
   const tasks = createTasks(db);
   const facts = createFacts(db);
+  // نفس الذاكرة بتاعت البوت الأساسي: الشغل في الخلفية بيحفظ فيها وبيدوّر
+  // فيها، عشان اللي اتعلمه في شغل يفضل معاه بعدين.
+  const memory = createMemory({ db, config, logger });
+  const recall = createRecall({ memory, conversations: createConversations(db), config });
   const recovery = createRecovery({ db, tasks });
   const provider = createProvider(config, logger);
   const loops = createLoops({ db, config });
@@ -163,7 +169,7 @@ async function main() {
   };
   const agent = createAgent({
     config, logger, db, tasks, facts, recovery, provider, registry, approvals,
-    tg: channels, cost, loops, resume, asks, jobs,
+    tg: channels, cost, loops, resume, asks, jobs, memory, recall,
     ask: async () => ({ ok: false, reason: 'no_channel' })
   });
 
@@ -261,7 +267,7 @@ async function main() {
       );
       if (dead) {
         jobs.fail(job.id, 'الموافقة انتهت من غير رد — الشغل اتقفل. ابعت الطلب تاني لو لسه محتاجه.');
-        await notify(copy.jobs.approvalDead);
+        await notify(`⚠️ شغل #${job.id} اتقفل: الموافقة انتهت من غير رد.\nابعت الطلب تاني لو لسه محتاجه.`);
         db.close();
         return;
       }
@@ -270,7 +276,7 @@ async function main() {
         chatId, kind: 'question', summary: `شغل #${job.id} مستني منك: ${why.slice(0, 200)}`,
         ask: why.slice(0, 200), dueInMinutes: 60, taskId: task.id
       });
-      await notify(copy.jobs.waiting({ goal: job.goal, why }));
+      await notify(`⚠️ وقفت في: ${String(job.goal).slice(0, 140)}\n${why.slice(0, 600)}\n\nرد على السؤال ده هنا عشان أكمل، أو /unstick لو عايز تقفل الشغل.`);
     } else {
       jobs.fail(job.id, why);
       await notify(stoppedMessage(job, why));
@@ -285,6 +291,15 @@ async function main() {
     wallMs: Date.now() - startedAt, browserMs: measured.stats.browserMs
   }));
   logger.info(stats.peakRssLine(job.id));
+  // الشغل اللي خلص بيتكتب في الذاكرة مرة واحدة: الهدف والنتيجة. عشان لو
+  // صاحبك رجع بعد أسبوع يسأل "اللي عملته امبارح"، الشغل يبقى مذكور.
+  try {
+    memory.captureTask({
+      chatId: originChat, channel: originChannel, objective: `شغل: ${job.goal}`,
+      reply: lastText, status: 'done', taskId: task.id,
+      errors: tasks.unresolvedErrors(task.id).slice(0, 3)
+    });
+  } catch (err) { logger.warn('worker: كتابة الذاكرة فشلت — ' + err.message); }
   await notify(resultMessage(job, lastText, filesOf(db, task.id)));
   logLine('خلص');
   db.close();

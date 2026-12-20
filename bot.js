@@ -13,6 +13,8 @@ const database = require('./src/memory/database');
 const { createTasks } = require('./src/memory/tasks');
 const { createConversations } = require('./src/memory/conversations');
 const { createFacts } = require('./src/memory/facts');
+const { createMemory } = require('./src/memory/store');
+const { createRecall } = require('./src/memory/recall');
 const { createRecovery } = require('./src/memory/recovery');
 const { createProvider } = require('./src/ai/provider');
 const { createAgent } = require('./src/ai/agent');
@@ -38,7 +40,6 @@ const { qrToPng } = require('./src/bot/whatsapp-auth');
 const { deleteQuietly } = require('./src/utils/files');
 const fs = require('fs');
 const { RISK } = require('./src/security/permissions');
-const copy = require('./src/bot/copy');
 
 function fail(message) {
   logger.error(message);
@@ -57,8 +58,7 @@ async function receiveFile(tg, msg, caption) {
   const MAX_BYTES = 20 * 1024 * 1024;
   const label = (doc && (doc.file_name || doc.file_id)) || 'ملف';
   if (doc.file_size && doc.file_size > MAX_BYTES) {
-    const note = copy.model.fileTooBig({ name: label, mb: 20 });
-    return caption ? `${caption}\n${note}` : note;
+    return `${caption}\n[صاحبك بعت ملف أكبر من 20 ميجا (${label})، مش هينفع أستلمه من تليجرام.]`;
   }
   const rawName = doc.file_name || (isPhoto ? `photo-${msg.message_id}.jpg` : `file-${msg.message_id}`);
   // اسم الملف بييجي من برّه: بنشيل أي حاجة تصلح مسار، وبنقصّره
@@ -72,13 +72,12 @@ async function receiveFile(tg, msg, caption) {
     const got = await tg.downloadFile(doc.file_id, dest);
     logger.info(`ملف داخل اتحفظ: ${rel} (${got.bytes} بايت)`);
     const note = isPhoto
-      ? copy.model.fileSavedPhoto({ rel, bytes: got.bytes })
-      : copy.model.fileSavedDoc({ rel, bytes: got.bytes });
-    return caption ? `${caption}\n${note}` : note;
+      ? `[صاحبك بعت صورة اتحفظت عندك: ${rel} — ${got.bytes} بايت. استخدم view_image بالمسار ده عشان تشوفها.]`
+      : `[ملف من صاحبك اتحفظ عندك: ${rel} — ${got.bytes} بايت. استخدم read_file بالمسار ده عشان تقراه.]`;
+    return caption ? `${caption}\n${note}` : `${note} قولي إيه اللي فيه.`;
   } catch (err) {
     logger.warn('تنزيل الملف فشل —', err.message);
-    const note = copy.model.fileDownloadFailed({ kind: isPhoto ? 'الصورة' : 'الملف', reason: err.message });
-    return caption ? `${caption}\n${note}` : note;
+    return `${caption}\n[صاحبك بعت ${isPhoto ? 'صورة' : 'ملف'} (${label}) بس التنزيل فشل: ${err.message}]`;
   }
 }
 
@@ -118,6 +117,18 @@ async function main() {
   const tasks = createTasks(db);
   const conversations = createConversations(db);
   const facts = createFacts(db);
+  // الذاكرة الدائمة + الاسترجاع. الاتنين بيتعملوا مرة واحدة وبيتوّزعوا على
+  // الوكيل والمعالج وأوامر الشات، عشان كلهم يقراوا من نفس المكان.
+  const memory = createMemory({ db, config, logger });
+  const recall = createRecall({ memory, conversations, config });
+  const boot = memory.markBoot();
+  logger.info(`الذاكرة: تشغيل #${boot.boots}، أول تشغيل ${String(boot.firstBoot).slice(0, 16)}`);
+  try {
+    const pruned = memory.prune();
+    const trimmed = conversations.prune();
+    const st = memory.stats();
+    logger.info(`الذاكرة: ${JSON.stringify(st.byKind)} | سجل الرسايل ${st.messages} | اتقلم ${pruned.trimmed + pruned.archived} ذكرى و${trimmed.deleted} رسالة`);
+  } catch (err) { logger.warn('تقليم الذاكرة فشل — ' + err.message); }
   const recovery = createRecovery({ db, tasks });
   const provider = createProvider(config, logger);
   const tg = useTelegram ? createTelegram(config, logger) : null;
@@ -135,7 +146,7 @@ async function main() {
       onQr: (qr, meta) => deliverQr(qr, meta),
       onPairingCode: (code, meta) => deliverPairingCode(code, meta),
       onQrBlocked: (info) => deliverQrBlocked(info),
-      onReady: (info) => notifyOwner(info && info.isNewLogin ? copy.services.whatsappNewDevice : copy.services.whatsappConnected),
+      onReady: (info) => notifyOwner(`✅ واتساب اتوصل${info && info.isNewLogin ? ' (جهاز جديد اتضاف)' : ''}. ابعت رسالتك عادي.`),
       onFatal: (reason) => onWhatsAppFatal(reason),
       // سجل القناة في نفس جدول التدقيق: كل وصل وقطع وسبب، عشان يبان بعدين
       // ليه الجلسة قفلت من غير ما حد يقرا لوج Actions.
@@ -164,7 +175,7 @@ async function main() {
   logger.info(`الأدوات: ${[...tools.keys()].join(', ') || '(مفيش)'}`);
 
   const ask = async (chatId, question, timeoutMs) => {
-    await channels.sendMessage(chatId, copy.chat.askPrefix(question));
+    await channels.sendMessage(chatId, `❓ ${question}`);
     return human.waitFor(`ask:${chatId}`, timeoutMs);
   };
 
@@ -178,14 +189,14 @@ async function main() {
   const jobsRunner = createRunner({ db, config, logger, jobs, channels });
 
   const agent = createAgent({
-    config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg: channels, cost, ask, loops, resume, asks, jobs, jobsRunner
+    config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg: channels, cost, ask, loops, resume, asks, jobs, jobsRunner, memory, recall
   });
 
   const scheduler = createScheduler({ db, config, agent, tasks, tg: channels, logger });
   scheduler.start(30000);
 
   const commands = createCommands({
-    config, tasks, facts, conversations, cost, registry, recovery, approvals, agent, tg: channels, logger, progress
+    config, tasks, facts, conversations, cost, registry, recovery, approvals, agent, tg: channels, logger, progress, memory
   });
 
   // المتابعة: رسالة واحدة أول التشغيل لو فيه حلقة مستحقة، وبعدها مؤقّت بيسكت لو مفيش حاجة.
@@ -194,7 +205,7 @@ async function main() {
   nudger.start();
 
   const handler = createHandler({
-    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human, loops, resume, deploy, jobs, jobsRunner
+    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human, loops, resume, deploy, jobs, jobsRunner, memory, recall
   });
   handlerRef = handler;
 
@@ -260,7 +271,11 @@ async function main() {
     conversations.setSession('db_corrupt_notice', db.corruption.movedTo || '1');
   }
   if (tg && conversations.getSession('db_corrupt_notice')) {
-    await notifyOwner(copy.services.dbCorrupt);
+    await notifyOwner([
+      '⚠️ قاعدة البيانات كانت تالفة في التشغيل ده، فبدأت واحدة جديدة نضيفة.',
+      'الشغل والملاحظات القديمة اللي كانت جواها مش موجودة دلوقتي.',
+      'لو حصل تاني هقولك.'
+    ].join('\n'));
     conversations.setSession('db_corrupt_notice', '');
   }
 
@@ -269,7 +284,14 @@ async function main() {
   async function deliverPairingCode(code, meta) {
     const number = config.whatsapp.pairNumber;
     const pretty = String(code || '').trim();
-    await notifyOwner(copy.services.pairingCode({ code: pretty, number }));
+    await notifyOwner([
+      `📲 كود ربط واتساب: ${pretty}`,
+      '',
+      `على الموبايل اللي فيه الرقم ${number}:`,
+      'واتساب ← الإعدادات ← الأجهزة المرتبطة ← ربط جهاز ← ربط برقم الهاتف ← اكتب الكود.',
+      '',
+      'الكود بيبقى صالح دقايق قليلة. لو انتهى قبل ما تكتبه، هبعتلك واحد جديد لوحده.'
+    ].join('\n'));
     logger.info(`واتساب: كود الربط اتبعت على تليجرام (محاولة ${meta && meta.attempt})`);
   }
 
@@ -277,7 +299,12 @@ async function main() {
   // وإيه اللي محتاجينه — من غير صورة يمسحها.
   async function deliverQrBlocked(info) {
     const reason = info && info.reason ? ` (السبب: ${info.reason})` : '';
-    await notifyOwner(copy.services.qrBlocked({ reason: (info && info.reason) || '' }));
+    await notifyOwner([
+      '🔒 واتساب محتاج ربط جديد، وكود الربط مشتغلش' + reason + '.',
+      '',
+      'مش هبعتلك صورة QR — إنت طلبت كود. لو عايز تمسح الصورة، فعّل WA_QR_FALLBACK=1.',
+      'غير كده: استنى التشغيل الجاي وأنا هحاول أبعت كود ربط جديد.'
+    ].join('\n'));
   }
 
   async function deliverQr(qr, meta) {
@@ -318,7 +345,14 @@ async function main() {
   }
 
   async function onWhatsAppFatal(reason) {
-    const map = copy.services.whatsappFatal;
+    const map = {
+      loggedOut: 'واتساب: الجلسة اتلغت من الموبايل (الجهاز اتشال من الأجهزة المرتبطة). مش هعيد المحاولة بجلسة ميتة — التشغيل الجاي بيطلع QR جديد تمسحه.',
+      forbidden: 'واتساب: الحساب مرفوض (403). غالبًا الرقم محظور. مش هعيد المحاولة.',
+      multideviceMismatch: 'واتساب: مشكلة توافق في الجهاز المرتبط (411). لازم مسح جديد.',
+      connectionReplaced: 'واتساب: نسخة تانية فتحت بنفس الجلسة (440). قفلت القناة عشان الاتنين ميتخانقوش.',
+      reconnectLimit: 'واتساب: الاتصال بيفصل ورا بعضه. وقفت المحاولات في التشغيل ده بدل ما أفضل أعيد وأخلي الرقم يتحظر. التشغيل الجاي هيحاول من الأول.',
+      pairTimeout: 'واتساب: الـQR ماتمسحش في الوقت المحدد. قفلت القناة بدل ما أفضل أطلب مسح. شغّل تاني لما تكون جاهز تمسح.'
+    };
     await notifyOwner(map[reason] || `واتساب قفل: ${reason}`);
   }
 

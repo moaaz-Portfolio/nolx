@@ -1,95 +1,77 @@
 'use strict';
 // أوامر تليجرام. كل أمر بيرجع نص جاهز للإرسال (أو بينفذ مهمة في حالة /resume).
-// كل نص هنا من src/bot/copy.js، ومكتوب بصيغة المخاطب ومن غير لغة داخلية.
 
 const control = require('../services/control');
-const copy = require('./copy');
 
-const HELP = copy.HELP;
+const HELP = [
+  'الأوامر:',
+  '/start — بداية وترحيب',
+  '/help — الأوامر دي',
+  '/status — المهمة الحالية ووصلت فين',
+  '/new — مهمة جديدة من الأول',
+  '/stop — وقف المهمة الحالية',
+  '/unstick — فصل أي شغل عالق أو موافقة مستنية (مفتاح الطوارئ)',
+  '/resume — استكمال مهمة اتقطعت',
+  '/history — آخر المهام',
+  '/memory — الحقائق المحفوظة',
+  '/clear — مسح سياق المحادثة',
+  '/tools — الأدوات المتاحة',
+  '/cost — الاستهلاك والتكلفة',
+  '',
+  'ابعت أي طلب عادي وأنا هنفذه بالأدوات. لو محتاج موافقة، هتوصلك أزرار.'
+].join('\n');
 
-// حالة المهمة بالعربي: "running" مش كلمة بيقراها صاحبه.
-const STATE_WORDS = {
-  running: 'شغالة',
-  queued: 'مستنية دورها',
-  waiting: 'واقفة مستنية ردك',
-  blocked: 'واقفة مستنية حاجة منك',
-  paused: 'وقفت مؤقتًا',
-  interrupted: 'اتقطعت',
-  done: 'خلصت',
-  failed: 'وقفت بمشكلة',
-  cancelled: 'اتلغت'
-};
-
-const RISK_WORDS = { 0: 'قراءة بس', 1: 'تعديل محلي', 2: 'حساس', 3: 'مش هينفع أرجعه' };
-
-function stateWord(status) {
-  return STATE_WORDS[String(status || '')] || 'شغالة';
-}
-
-// من كام دقيقة/ساعة/يوم — بدل تاريخ ISO
-function sinceWord(iso) {
-  const t = Date.parse(iso || '');
-  if (!Number.isFinite(t)) return '';
-  const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
-  if (mins < 1) return '';
-  if (mins < 60) return `من ${mins === 1 ? 'دقيقة' : mins === 2 ? 'دقيقتين' : `${mins} دقيقة`}`;
-  const hours = Math.round(mins / 60);
-  if (hours < 24) return `من ${hours === 1 ? 'ساعة' : hours === 2 ? 'ساعتين' : `${hours} ساعة`}`;
-  const days = Math.round(hours / 24);
-  return days === 1 ? 'من يوم' : `من ${days} أيام`;
-}
-
-function createCommands({ config, tasks, facts, conversations, cost, registry, recovery, approvals, agent, tg, logger, progress }) {
+function createCommands({ config, tasks, facts, conversations, cost, registry, recovery, approvals, agent, tg, logger, progress, memory = null }) {
   async function handle(command, ctx) {
     const { chatId } = ctx;
     switch (command) {
-      case '/start':
-        return copy.commands.start;
+      case '/start': {
+        return [
+          'أهلاً 👋',
+          '',
+          'أنا مساعدك. ابعتلي طلب بأي لغة، وأنا هنفذه بالأدوات المتاحة عندي: بحث، قراءة صفحات، متصفح حقيقي، ملفات، وذاكرة.',
+          '',
+          HELP
+        ].join('\n');
+      }
       case '/help':
         return HELP;
 
       case '/status': {
         const task = tasks.current(chatId);
-        if (!task) return copy.commands.statusNone;
+        if (!task) return 'مفيش مهمة شغالة دلوقتي. ابعت طلبك وأنا أبدأ.';
         const p = tasks.progress(task.id);
+        const lines = [
+          `المهمة #${task.id}: ${task.objective}`,
+          `الحالة: ${task.status}`,
+          `الخطوات المسجلة: ${p.steps}`,
+          `أدوات اتنفذت: ${p.toolCalls} — فشل: ${p.failedCalls}`,
+          `بدأت: ${task.created_at}`
+        ];
+        if (task.last_success) lines.push(`آخر نجاح: ${String(task.last_success).slice(0, 200)}`);
+        if (task.last_error) lines.push(`آخر خطأ: ${String(task.last_error).slice(0, 200)}`);
         const pending = ctx.db.get(
           `SELECT * FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [String(chatId)]
         );
-        let pendingText = null;
-        if (pending) {
-          let args = {};
-          try { args = JSON.parse(pending.args_json || '{}'); } catch (_) {}
-          const tool = registry.get(pending.tool_name);
-          pendingText = copy.approvals.actionFor({ name: pending.tool_name, args, description: tool && tool.description });
-        }
+        if (pending) lines.push(`⏳ موافقة مستنية ردك: ${pending.tool_name} (خطر ${pending.risk})`);
         const errs = tasks.unresolvedErrors(task.id);
-        return copy.commands.status({
-          objective: task.objective,
-          state: stateWord(task.status),
-          steps: p.steps,
-          toolCalls: p.toolCalls,
-          failed: p.failedCalls,
-          since: sinceWord(task.created_at),
-          lastOk: task.last_success || '',
-          lastError: task.last_error || '',
-          pending: pendingText,
-          openErrors: errs.length
-        });
+        if (errs.length) lines.push(`أخطاء مش محلولة: ${errs.length} — /status بيوري آخر واحد: ${String(errs[0].error).slice(0, 150)}`);
+        return lines.join('\n');
       }
 
       case '/new':
         conversations.closeConversations(chatId);
-        return copy.commands.newPage;
+        return 'تمام، بدأنا صفحة جديدة. ابعت المهمة الجديدة.';
 
       case '/stop': {
         const task = tasks.current(chatId);
-        if (!task) return copy.commands.stopNone;
+        if (!task) return 'مفيش مهمة شغالة عشان أوقفها.';
         // العلم ده هو اللي الحلقة بتقراه. من غيره المهمة كانت بتكمّل شغل
         // والحالة في قاعدة البيانات بس هي اللي بتتغير.
         control.cancel(task.id);
         tasks.setStatus(task.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' });
         approvals.audit(task.id, 'task.stopped', 'by owner', 'owner');
-        return copy.commands.stopDone;
+        return `وقفت المهمة #${task.id}.`;
       }
 
       case '/unstick': {
@@ -118,14 +100,14 @@ function createCommands({ config, tasks, facts, conversations, cost, registry, r
           ctx.db.run("UPDATE tasks SET status = 'cancelled', ended_at = ?, updated_at = ? WHERE id = ?", [ts, ts, t.id]);
         }
         const n = jobRows.length + taskRows.length + Number(appr.changes || 0);
-        if (!n) return copy.commands.unstickNone;
-        return copy.commands.unstickDone({ jobs: jobRows.length, tasks: taskRows.length, approvals: Number(appr.changes || 0) });
+        if (!n) return 'مفيش حاجة عالقة أصلاً. ابعت طلبك عادي.';
+        return `فصلت كل حاجة عالقة: ${jobRows.length} شغل، ${taskRows.length} مهمة، ${Number(appr.changes || 0)} موافقة مستنية.\nابعت طلبك من جديد.`;
       }
 
       case '/resume': {
         const task = tasks.current(chatId);
-        if (!task) return copy.commands.resumeNone;
-        if (task.status === 'running') return copy.commands.resumeRunning;
+        if (!task) return 'مفيش مهمة محفوظة أقدر أكملها.';
+        if (task.status === 'running') return `المهمة #${task.id} شغالة بالفعل.`;
         control.clear(task.id);
         tasks.setStatus(task.id, 'running');
         approvals.audit(task.id, 'task.resumed', `من حالة ${task.status}`, 'owner');
@@ -141,60 +123,55 @@ function createCommands({ config, tasks, facts, conversations, cost, registry, r
 
       case '/history': {
         const rows = tasks.recent(chatId, 10);
-        if (!rows.length) return copy.commands.historyNone;
-        return [copy.commands.historyHeader].concat(rows.map((t) => copy.commands.historyRow({
-          objective: t.objective,
-          state: stateWord(t.status),
-          when: sinceWord(t.ended_at || t.updated_at || t.created_at)
-        }))).join('\n');
+        if (!rows.length) return 'مفيش مهام سابقة.';
+        return rows.map((t) => `#${t.id} [${t.status}] ${String(t.objective).slice(0, 70)} — ${t.created_at.slice(0, 16)}`).join('\n');
       }
 
       case '/memory': {
-        const rows = facts.list(30);
-        if (!rows.length) return copy.commands.memoryEmpty;
-        return [copy.commands.memoryHeader, ...rows.map((r) => `- ${r.key}: ${String(r.value).slice(0, 200)}`)].join('\n');
+        if (!memory) {
+          const rows = facts.list(30);
+          if (!rows.length) return 'الذاكرة فاضية. قول لي حاجة تحب أفتكرها وأنا أحفظها.';
+          return ['🧠 الذاكرة:', ...rows.map((r) => `- ${r.key}: ${String(r.value).slice(0, 200)}`)].join('\n');
+        }
+        // /memory بيوري اللي حد كان في الكلام هيفتكره: تفضيلات، قرارات،
+        // مرفوض، معلّق — مش آخر ٣٠ حقيقة اتكتبت.
+        const st = memory.stats();
+        const standing = memory.standing(12);
+        const open = memory.openItems(ctx.chatId, 6);
+        if (!standing.length && !open.length) {
+          return 'الذاكرة فاضية. قول لي حاجة تحب أفتكرها وأنا أحفظها.';
+        }
+        const labels = { fact: 'معلومة', preference: 'تفضيل', decision: 'قرار', rejection: 'مرفوض', failure: 'فشل', pending: 'معلّق', event: 'حصل' };
+        const lines = ['🧠 الذاكرة:' ];;
+        for (const m of standing) lines.push(`- [${labels[m.kind] || m.kind}] ${m.subject}: ${String(m.body).slice(0, 160)}`);
+        if (open.length) {
+          lines.push('', '⏳ لسه معلّق:');
+          for (const m of open) lines.push(`- ${m.subject}: ${String(m.body).slice(0, 160)}`);
+        }
+        lines.push('', `المجموع: ${JSON.stringify(st.byKind)} | رسايل في السجل: ${st.messages}`);
+        return lines.join('\n');
       }
 
       case '/clear': {
         const n = conversations.clearMessages(chatId);
         conversations.closeConversations(chatId);
-        return copy.commands.cleared(n);
+        return `مسحت ${n} رسالة من سياق المحادثة. الذاكرة والحقائق زي ما هي.`;
       }
 
       case '/tools': {
         const list = registry.list();
-        if (!list.length) return copy.commands.toolsNone;
-        const lines = [copy.commands.toolsHeader];
+        if (!list.length) return 'مفيش أدوات محملة.';
+        const lines = ['🧰 الأدوات:'];
         for (const t of list) {
-          // اسم الأداة + الفعل بالعربي. وصف الأداة مكتوب للموديل وفيه صيغة
-          // غائب، فمش بيتطبع هنا.
-          lines.push(copy.commands.toolsRow({
-            name: t.name,
-            label: copy.agent.toolStatus(t.name),
-            riskWord: RISK_WORDS[Number(t.risk)] || ''
-          }));
+          lines.push(`- ${t.name} [خطر ${t.risk}] — ${t.description}`);
         }
         lines.push('');
-        lines.push(copy.commands.toolsGrant(config.permissions.defaultGrant));
+        lines.push(`أعلى خطر مسموح من غير موافقة: ${config.permissions.defaultGrant}`);
         return lines.join('\n');
       }
 
-      case '/cost': {
-        const rep = cost.budgetStatus();
-        const kinds = cost.monthByKind ? cost.monthByKind() : [];
-        const labels = { chat: 'المحادثة', search: 'البحث', fetch: 'قراءة الصفحات' };
-        return copy.commands.cost({
-          dayReq: rep.day.requests,
-          dayCost: rep.day.cost,
-          dayLimit: rep.dayLimit,
-          monthReq: rep.month.requests,
-          monthCost: rep.month.cost,
-          monthLimit: rep.monthLimit,
-          egyptian: rep.month.cost * 48.5,
-          warning: rep.warning ? Math.max(rep.dayRatio, rep.monthRatio) : 0,
-          rows: kinds.map((r) => ({ label: labels[r.kind] || r.kind, requests: r.requests, cost: r.cost }))
-        });
-      }
+      case '/cost':
+        return cost.report();
 
       default:
         return null;
@@ -204,4 +181,4 @@ function createCommands({ config, tasks, facts, conversations, cost, registry, r
   return { handle, HELP };
 }
 
-module.exports = { createCommands, HELP, stateWord, sinceWord };
+module.exports = { createCommands, HELP };

@@ -4,7 +4,6 @@
 //
 // الحاجز مش بيعتمد على كلمات محفوظة بس: بيقارن الرد بالبرومبت الحقيقي اللي
 // اتبعت في الجولة دي. أي جملة طويلة متطابقة معاه = تسريب.
-const copy = require('../bot/copy');
 
 // علامات صريحة. دي بتشتغل حتى لو البرومبت مش متاح (زي نص محفوظ في الشات).
 const MARKERS = [
@@ -19,7 +18,7 @@ const MARKERS = [
 ];
 
 // كلمات الشغل الحقيقي. لو مفيش ولا واحدة فيهم، الرسالة بتتعامل على إنها كلام عادي.
-const TASK_WORDS = /(ابحث|دور على|هات|جيب|نزّل|نزل|حمّل|حمل|اعمل|اعملي|سجّل|سجل|احجز|بعت|ابعت|لخّص|لخص|ترجم|اشرح|اكتب|راجع|قارن|حلّل|حلل|افتح|شوف|شوفلي|وريني|قوليلي|قولّي|عايز اعرف|عايز أعرف|معلومات عن|رابط|لينك|سعر|بكام|إزاي|ازاي|طريقة|خطوات|احسب|خطة|تقرير|ايميل|إيميل|رسالة ل|search|find|book|order|download|summar)/i;
+const TASK_WORDS = /(ابحث|دور على|هات|جيب|نزّل|نزل|حمّل|حمل|اعمل|اعملي|سجّل|سجل|احجز|بعت|ابعت|لخّص|لخص|ترجم|اشرح|اكتب|راجع|قارن|حلّل|حلل|افتح|قوليلي عن|عايز اعرف|عايز أعرف|معلومات عن|رابط|لينك|سعر|بكام|إزاي|ازاي|طريقة|خطوات|احسب|خطة|تقرير|ايميل|إيميل|رسالة ل|search|find|book|order|download|summar)/i;
 
 // كلام عادي: لعب، سلام، هزار، ردود قصيرة. ده مش شغل ومش محتاج أدوات.
 const CASUAL = /^(x|o|×|او|أو|اكس|دوري|العب|العبي|لعبت|خد|خدت|كسبت|كسبان|خسرت|يلا|يلّا|تمام|ماشي|اه|أه|لأ|لا|ايوه|أيوه|هه+|هههه+|هاها+|hi|hey|hello|ok|okay|lol|nice|good|👍|🙂|😂|❤️|شكرا|شكراً|تسلم|صباح|مساء|ازيك|إزيك|عامل ايه|إيه الأخبار|اخبارك)[\s!؟?.,،…]*$/i;
@@ -107,7 +106,7 @@ function looksLikeResearch(text) {
   return RESEARCH_ASK.test(String(text || ''));
 }
 
-const NO_SOURCE_LINE = copy.agent.noSource;
+const NO_SOURCE_LINE = 'مفيش مصادر أقدر أتحقق منها، فمش هكتب بحث من دماغي. لو تحب أجرب بحث تاني قولي وأنا أحاول.';
 
 // أرقام عربية -> لاتينية عشان نلاقي المبالغ بأي كتابة
 function toLatinDigits(text) {
@@ -145,7 +144,7 @@ function claimsWithoutProof(draftText, toolText) {
 }
 
 // كل المحاولات فشلت والرد كان بيدّعي نتيجة برقم: ده اللي بيوصل لصاحبك بدالها.
-const NO_EVIDENCE_LINE = copy.agent.noEvidence;
+const NO_EVIDENCE_LINE = 'مش قادر أوصل للمعلومة دي من مصدر، ومش هبعتلك أرقام من غير ما أتأكد منها. لو عندك لينك تاني أو تحب أجرب تاني قولي.';
 
 // سؤال عن الحالة: "وصلت لفين"، "شغال على إيه"، "عملت إيه". ده مش طلب جديد،
 // ده سؤال بيتجاوب من حالة الشغل الحالية على طول.
@@ -155,19 +154,12 @@ function looksLikeStatusQuestion(text) {
   return STATUS_ASK.test(String(text || ''));
 }
 
-<<<<<<< HEAD
 // كلام عادي مش محتاج أدوات: قصير ومفيهوش كلمة شغل.
 // حاجات مينفعش تكون "كلام عادي" حتى لو قصيرة: فلوس، لينك، سؤال، وقت/موعد.
 // الكلام العادي بيشتغل من غير أدوات، فلو دخل فيه سؤال عن فلوس الإجابة تبقى
 // تخمين من غير ما أي أداة تشتغل.
 const NOT_CASUAL = /(جنيه|ج\.م|دولار|ريال|درهم|دينار|يورو|egp|usd|sar|aed|eur|https?:\/\/|www\.|\?|؟|بكام|سعر|رصيد|حسابي|فلوس|امتى|إمتى|فين|ازاي|إزاي|كام)/i;
 
-=======
-// كلام عادي مش محتاج أدوات: تحية أو رد قصير معروف، أو سطر من كلمة لتلاتة
-// مفيهوش أي كلمة طلب. القاعدة القديمة كانت بتخلي أي رسالة لحد ١٢ كلمة من غير
-// كلمة من قايمة معينة "كلام عادي"، فطلب زي "شوفلي عروض لابتوب مستعمل" كان
-// بياخد رد اجتماعي قصير من غير ولا أداة.
->>>>>>> 285f265 (chat: every line he reads is second person, state-aware and free of internal language)
 function isCasual(text) {
   const t = normalize(text);
   if (NOT_CASUAL.test(t)) return false;
@@ -175,6 +167,7 @@ function isCasual(text) {
   if (CASUAL.test(t)) return true;
   const w = words(t);
   if (w.length <= 3 && !TASK_WORDS.test(t)) return true;
+  if (w.length <= 12 && !TASK_WORDS.test(t)) return true;
   return false;
 }
 
@@ -191,9 +184,19 @@ function sanitizeHistory(history, systemPrompt = '') {
   return kept;
 }
 
-const NEUTRAL = copy.agent.neutral;
+const NEUTRAL = 'معلش، مش هقدر أرد على ده. تحب نجرب حاجة تانية؟';
+
+// الاعتراف الصريح: "مش معايا"، "مش فاكر"، "معنديش". ده الرد الصح لما صاحبك
+// يشاور على كلام قديم ومفيش عنه أي حاجة — وده اللي بيمنع البوت إنه يخمّن
+// بثقة ويضحك عليه.
+const HONEST_ADMISSION = /(مش\s*(معايا|فاكر|فاكرة|متذكر|متذكرة|عارف|عارفة|عندي|متأكد)|معنديش|مفيش\s*عندي|مفيش\s*حاجة\s*(عندي|محفوظة)|مش\s*قادر\s*(أفتكر|افتكر|أتذكر)|مش\s*واضح\s*ليا|قولي\s*(ليا)?\s*(إنت\s*)?(كنت\s*)?بتتكلم|i\s*(don'?t|do\s*not)\s*(have|remember|know|recall)|no\s*(record|memory)\s*of|not\s*sure\s*what)/i;
+
+function admitsNotKnowing(text) {
+  return HONEST_ADMISSION.test(String(text || ''));
+}
 
 module.exports = {
   MARKERS, TASK_WORDS, NEUTRAL,
-  looksLikeInstructionDump, isCasual, sanitizeHistory, hasMarker, looksNumbered, sharedShingles, looksLikeStatusQuestion, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits, claimsWithoutProof, CLAIM_RULES, isMistake, PERSONA_DRIFT
+  looksLikeInstructionDump, isCasual, sanitizeHistory, hasMarker, looksNumbered, sharedShingles, looksLikeStatusQuestion, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits, claimsWithoutProof, CLAIM_RULES, isMistake, PERSONA_DRIFT,
+  HONEST_ADMISSION, admitsNotKnowing
 };

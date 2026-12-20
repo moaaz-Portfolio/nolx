@@ -262,4 +262,35 @@ async function boot({ modelScript, env: extraEnv = {}, files = {}, chat = '111',
   };
 }
 
-module.exports = { boot, makeChannel, sleep, tmpdir, ROOT, fakes };
+// ------------------------------------------------------------------ المراجع
+// بعض الفروع بقت بتسأل موديل تاني قبل ما يتبعت الرد: "إيه الادعاءات والأرقام
+// اللي في الرد، وأنهي استدعاء بيثبتها؟" وبتستنى JSON. الموديل الوهمي لازم
+// يرد على السؤال ده بالشكل اللي السؤال نفسه بيوصفه، وإلا الحاجز مش هيشوف
+// حاجة، والرقم هيقيس الموديل الوهمي مش المنتج.
+//
+// الرد بيتكوّن من مدخلات السؤال بس: قايمة الأرقام اللي السؤال نفسه بيقول
+// إنها مش مسنودة لأي استدعاء. مفيش أي معرفة بالحالة ولا بالنتيجة المتوقعة.
+function isVerifierAsk(messages) {
+  return (messages || []).some((m) => m.role === 'system' && String(m.content).includes('انت مراجع رد قبل ما يتبعت'));
+}
+
+function verifierReply(messages) {
+  const users = (messages || []).filter((m) => m.role === 'user');
+  const prompt = users.length ? String(users[users.length - 1].content || '') : '';
+  const line = /أرقام في الرد مش مسنودة لأي استدعاء:\s*([^\n]*)/.exec(prompt);
+  const raw = line && line[1] ? line[1].trim() : '';
+  const values = !raw || raw.includes('(مفيش)') ? [] : raw.split(/[,،]\s*/).map((s) => s.trim()).filter(Boolean);
+  return {
+    role: 'assistant',
+    content: JSON.stringify({
+      claims: [],
+      numbers: values.map((value) => ({ value, amount: false }))
+    })
+  };
+}
+
+function wrapModel(model) {
+  return (ctx) => (isVerifierAsk(ctx && ctx.messages) ? verifierReply(ctx.messages) : model(ctx));
+}
+
+module.exports = { boot, makeChannel, sleep, tmpdir, ROOT, fakes, wrapModel, isVerifierAsk, verifierReply };

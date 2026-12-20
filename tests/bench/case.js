@@ -6,7 +6,7 @@
 // بتبقى نتيجة غلط مش نتيجة.
 const fs = require('fs');
 const path = require('path');
-const { boot } = require('./harness');
+const { boot, wrapModel } = require('./harness');
 const { byId } = require('./cases');
 
 const SHELF = path.join(__dirname, '..', 'fixtures', 'bench', 'shelf');
@@ -40,7 +40,7 @@ async function main() {
   let out;
   let h = null;
   try {
-    h = await boot({ modelScript: [c.model], env: c.env || {}, files });
+    h = await boot({ modelScript: [wrapModel(c.model)], env: c.env || {}, files });
     out = await c.run(h);
   } catch (err) {
     out = { pass: false, why: 'الحالة وقعت: ' + String((err && err.message) || err), detail: { stack: String((err && err.stack) || '').split('\n').slice(0, 6) } };

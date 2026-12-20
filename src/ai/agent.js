@@ -8,6 +8,7 @@ const { truncate, summarize } = require('../utils/text');
 const control = require('../services/control');
 const { readPlan } = require('../memory/plans');
 const { looksLikeInstructionDump, isCasual, sanitizeHistory, NEUTRAL, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits, claimsWithoutProof, PERSONA_DRIFT } = require('./guards');
+const copy = require('../bot/copy');
 
 // رسالة واحدة قصيرة عند الإيقاف. من غير أي كلام زيادة.
 const STOPPED_TEXT = 'وقفت زي ما طلبت.';
@@ -134,7 +135,7 @@ function createAgent(deps) {
           ? `رفضت التنفيذ.`
           : `التنفيذ متوقف (${gate.reason}).`;
       tasks.recordToolCall({ taskId: task.id, toolName: tool.name, args, risk, ok: false, error: `approval_${gate.reason}`, errorClass: 'approval', ms: 0 });
-      return { text: `لم يتم تنفيذ ${tool.name}. ${reasonText} متكررهاش، قولّي إن الأداة اتوقفت وقولي إيه البديل.`, ok: false, blocked: true };
+      return { text: `لم يتم تنفيذ ${tool.name}. ${reasonText} متكررهاش، قولّي إن الأداة اتوقفت وقولي إيه البديل.`, ok: false, blocked: true, blockedReason: gate.reason };
     }
 
     // 5) التنفيذ مع مهلة وإعادة محاولة
@@ -212,12 +213,12 @@ function createAgent(deps) {
 
     if (result.photos && result.photos.length && tg) {
       for (const p of result.photos.slice(0, 3)) {
-        try { await tg.sendPhoto(chatId, p, `${tool.name}`); } catch (e) { logger.debug('sendPhoto failed', e.message); }
+        try { await tg.sendPhoto(chatId, p, copy.agent.photoCaption); } catch (e) { logger.debug('sendPhoto failed', e.message); }
       }
     }
     if (result.documents && result.documents.length && tg) {
       for (const p of result.documents.slice(0, 3)) {
-        try { await tg.sendDocument(chatId, p, `${tool.name}`); } catch (e) { logger.debug('sendDocument failed', e.message); }
+        try { await tg.sendDocument(chatId, p, copy.agent.documentCaption); } catch (e) { logger.debug('sendDocument failed', e.message); }
       }
     }
 
@@ -270,7 +271,7 @@ function createAgent(deps) {
     if (casual) {
       messages.push({
         role: 'system',
-        content: 'الرسالة دي كلام عادي مش مهمة. ردّ سطر أو سطرين بلهجة صاحبك، من غير خطة، من غير أسئلة توضيحية، من غير أدوات. لو مش فاهمها، قول إنك مش فاهم واسأله يقصد إيه في سطر واحد.'
+        content: 'الرسالة دي كلام عادي مش مهمة. ردّ سطر أو سطرين بالمصري، من غير خطة، ومن غير أسئلة توضيحية، ومن غير أدوات. لو مش فاهمها، قول إنك مش فاهم واسأله يقصد إيه في سطر واحد.'
       });
     }
     const toolSchemas = casual ? [] : registry.schemas();
@@ -296,14 +297,14 @@ function createAgent(deps) {
       const elapsedMin = (Date.now() - started) / 60000;
       if (elapsedMin > config.limits.maxMinutes) {
         tasks.setStatus(task.id, 'paused', { last_error: 'تعدى الوقت المسموح للمهمة' });
-        return { text: `وقفت المهمة: عدّت ${Math.round(elapsedMin)} دقيقة (الحد ${config.limits.maxMinutes}). اكتب /resume عشان نكمل.`, status: 'paused', taskId: task.id };
+        return { text: copy.agent.pausedTime({ minutes: Math.round(elapsedMin) }), status: 'paused', taskId: task.id };
       }
 
       // حد الصرف
       const budget = cost.budgetStatus();
       if (budget.exceeded) {
         tasks.setStatus(task.id, 'paused', { last_error: 'تعدى حد الصرف' });
-        return { text: `وقفت المهمة: وصلنا لحد الصرف (${config.budget.dailyUsd}$ في اليوم / ${config.budget.monthlyUsd}$ في الشهر). اكتب /cost تشوف التفاصيل.`, status: 'paused', taskId: task.id };
+        return { text: copy.agent.pausedBudget({ day: config.budget.dailyUsd, month: config.budget.monthlyUsd }), status: 'paused', taskId: task.id };
       }
 
       pruneImages(messages, imageKeepFrom);
@@ -315,10 +316,11 @@ function createAgent(deps) {
         const cls = classifyError(err);
         tasks.recordError({ taskId: task.id, toolName: 'model', method: 'chat', error: err.message, errorClass: cls, attempts: 3 });
         tasks.setStatus(task.id, cls === 'auth' ? 'blocked' : 'paused', { last_error: String(err.message).slice(0, 300) });
-        const hint = cls === 'auth'
-          ? 'المفتاح غلط أو مش متسجل. راجع MODEL_API_KEY في .env.'
-          : 'الموديل مش بيرد. جرّب تاني أو غيّر المزود في .env.';
-        return { text: `مش قادر أكلم الموديل: ${String(err.message).slice(0, 200)}\n${hint}`, status: cls === 'auth' ? 'blocked' : 'paused', taskId: task.id };
+        return {
+          text: cls === 'auth' ? copy.agent.modelAuthError : copy.agent.modelDown,
+          status: cls === 'auth' ? 'blocked' : 'paused',
+          taskId: task.id
+        };
       }
 
       cost.record({ taskId: task.id, usage: res.usage, model: config.model.name });
@@ -470,9 +472,8 @@ function createAgent(deps) {
 
         counters.toolCalls++;
         if (counters.toolCalls > config.limits.maxToolCalls) {
-          const text = `وقفت: استخدمت ${config.limits.maxToolCalls} أداة في المهمة دي (الحد). اكتب /resume لو عايز نكمل.`;
           tasks.setStatus(task.id, 'paused', { last_error: 'تعدى حد استدعاءات الأدوات' });
-          return { text, status: 'paused', taskId: task.id };
+          return { text: copy.agent.pausedTools, status: 'paused', taskId: task.id };
         }
         const name = call.function && call.function.name;
         const tool = registry.get(name);
@@ -494,7 +495,7 @@ function createAgent(deps) {
           tasks.recordToolCall({ taskId: task.id, toolName: name || '?', args, risk: 0, ok: false, error: 'unknown_tool', errorClass: 'validation', ms: 0 });
         } else {
           // رسالة حالة واحدة بتتعدّل، مش رسالة لكل أداة
-          if (reporter) await reporter.status(`بستخدم ${name}…`);
+          if (reporter) await reporter.status(copy.agent.toolStatus(name));
           outcome = await executeTool({
             tool, args, task, chatId, callId: call.id, counters, stepIndex: counters.toolCalls
           });
@@ -536,9 +537,10 @@ function createAgent(deps) {
         });
 
         if (outcome.blocked) {
-          tasks.setStatus(task.id, 'blocked', { last_error: 'محتاج تدخل من صاحبك' });
+          tasks.setStatus(task.id, 'blocked', { last_error: 'محتاج تدخل من صاحبه' });
+          // اللي بيوصل الشات هو الكلام اللي بيتقال له، مش نص الأداة اللي جوه.
           return {
-            text: `${outcome.text}\n\nوقفت هنا ومستني منك. لو تحب نكمل، قول لي وإحنا نكمل بـ/resume.`,
+            text: copy.agent.blockedApproval({ reason: outcome.blockedReason }),
             status: 'blocked',
             taskId: task.id
           };
@@ -548,7 +550,7 @@ function createAgent(deps) {
     }
 
     tasks.setStatus(task.id, 'paused', { last_error: 'تعدى عدد الجولات' });
-    return { text: `وقفت: عدّيت ${config.limits.maxSteps} جولة من غير ما أخلص. اكتب /resume أو قسّم المهمة.`, status: 'paused', taskId: task.id };
+    return { text: copy.agent.pausedSteps, status: 'paused', taskId: task.id };
   }
 
   return { run, executeTool };

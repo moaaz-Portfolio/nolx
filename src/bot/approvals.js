@@ -2,6 +2,7 @@
 // بوابة الموافقة. أي أداة فوق تصريح المهمة مبتنفذش قبل ما صاحبك يضغط موافق.
 // كل قرار بيتكتب في audit_log، والسكوت مش موافقة.
 const { RISK, label, describe, requiresApproval, sanitizeArgs } = require('../security/permissions');
+const copy = require('./copy');
 
 const now = () => new Date().toISOString();
 
@@ -25,38 +26,21 @@ function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
     );
     const approvalId = r.lastInsertRowid;
 
-    const preview = JSON.stringify(sanitizeArgs(args), null, 2).slice(0, 1200);
     // واتساب مفيهوش أزرار جوه الرسالة، فالطلب بيقول له يكتب الكلمة. تليجرام
     // بيفضل بالأزرار زي ما هو.
     const canButtons = typeof tg.supportsButtons === 'function' ? tg.supportsButtons(chatId) : true;
-    const lines = [
-      `⚠️ محتاج موافقتك على: تنفيذ ${tool.name}`,
-      ``,
-      `الأداة: ${tool.name}`,
-      `درجة الخطر: ${risk} — ${label(risk)}`,
-      `${describe(risk)}`,
-      ``,
-      `المهمة #${task.id}: ${String(task.objective).slice(0, 160)}`,
-      ``,
-      `البيانات:`,
-      '```',
-      preview,
-      '```',
-      ``,
-      `عندك ${seconds} ثانية. لو مردتش، الطلب بيقفل ومفيش تنفيذ.`
-    ];
-    lines.push('');
-    // خطر 3 (فلوس، إرسال، حذف): الكلمة لوحدها مش كفاية — لازم رقم الطلب
-    // معاها، عشان "موافق" متتحسبش على طلب تاني مفتوح في نفس الوقت.
-    if (canButtons) {
-      lines.push('دوس على زرار موافق أو رفض.');
-    } else if (risk >= 3) {
-      lines.push(`اكتب: موافق ${approvalId} — أو — رفض ${approvalId}.`);
-      lines.push('الرقم ده بيخص الطلب ده بالظبط، ومينفعش يتنفذ من غير ما تكتبه.');
-    } else {
-      lines.push('اكتب: موافق — أو — رفض. أي كلمة تانية بتتحسب إنك مردتش.');
-    }
-    const text = lines.join('\n');
+    // الطلب بكلام عادي: إيه اللي هيتعمل، وإيه اللي هيتغير، ومن غير اسم أداة
+    // ولا درجة خطر ولا JSON خام. التفاصيل سطور قصيرة تحت الفعل.
+    const action = copy.approvals.actionFor({ name: tool.name, args, description: tool.description });
+    const text = copy.approvals.request({
+      action,
+      details: copy.approvals.detailLines({ args: sanitizeArgs(args), action }),
+      riskWord: copy.approvals.riskWord(risk),
+      minutes: Math.max(1, Math.round(seconds / 60)),
+      canButtons,
+      risk,
+      id: approvalId
+    });
 
     let sent = null;
     try {
@@ -168,16 +152,16 @@ function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
     if (!m) return { handled: false };
     const approvalId = Number(m[1]);
     const row = db.get('SELECT * FROM approvals WHERE id = ?', [approvalId]);
-    if (!row) return { handled: true, ok: false, text: 'الطلب مش موجود' };
+    if (!row) return { handled: true, ok: false, text: copy.approvals.callbackMissing };
     if (String(fromUserId) !== String(config.telegram.ownerId)) {
       audit(row.task_id, 'approval.rejected_foreign_user', { approvalId, fromUserId });
-      return { handled: true, ok: false, text: 'مش مسموح' };
+      return { handled: true, ok: false, text: copy.approvals.callbackForeign };
     }
-    if (row.status !== 'pending') return { handled: true, ok: false, text: `الطلب اتقرر خلاص: ${row.status}` };
+    if (row.status !== 'pending') return { handled: true, ok: false, text: copy.approvals.callbackDecided };
     const decision = m[2] === 'yes' ? 'yes' : 'no';
     decide(approvalId, decision, 'owner');
     human.resolve(`approval:${approvalId}`, decision);
-    return { handled: true, ok: true, text: decision === 'yes' ? 'ماشي، بنفذ' : 'اترفض، مش هنفذ', approvalId, decision };
+    return { handled: true, ok: true, text: decision === 'yes' ? copy.approvals.callbackYes : copy.approvals.callbackNo, approvalId, decision };
   }
 
   return { gate, request, handleCallback, decide, audit, sweep };

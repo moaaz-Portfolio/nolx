@@ -321,7 +321,7 @@ async function main() {
     }
     // الرد بيتقسم على أكتر من رسالة لو طال، فبنجمعهم قبل الفحص
     const toolsReply = tg1.state.sent.map((m) => String(m.text || '')).join('\n');
-    assert.ok(toolsReply.includes('🧰 الأدوات'), 'قائمة الأدوات مش ظاهرة');
+    assert.ok(toolsReply.includes('الأدوات اللي معايا'), 'قائمة الأدوات مش ظاهرة');
     assert.ok(toolsReply.includes('web_search'), 'قائمة الأدوات ناقصة');
   });
 
@@ -741,7 +741,7 @@ module.exports = {
       facts: [{ key: 'city', value: 'القاهرة' }],
       tools: [{ function: { name: 'browser_fill_form', description: 'تعبئة فورم كامل مرة واحدة' } }]
     });
-    assert.ok(/رد نهائي واحد/.test(prompt), 'الرد النهائي الواحد مش واضح');
+    assert.ok(/رد واحد في آخر المهمة/.test(prompt), 'الرد النهائي الواحد مش واضح');
     assert.ok(/الدليل/.test(prompt) && /دوست الزرار/.test(prompt), 'قاعدة الدليل ناقصة');
     assert.ok(/لو قال وقف/.test(prompt), 'قاعدة الإيقاف ناقصة');
     assert.ok(/من غير مقدمات/.test(prompt), 'قاعدة الاختصار ناقصة');
@@ -768,8 +768,8 @@ module.exports = {
       tg.pushMessage('مهمة طويلة');
       await fakes.waitUntil(() => model.state.served >= 2, 10000);
       tg.pushMessage('/stop');
-      const stopped = await tg.waitForSend((m) => String(m.text || '').includes('وقفت المهمة'), 10000);
-      assert.ok(stopped.text.includes('وقفت المهمة'));
+      const stopped = await tg.waitForSend((m) => String(m.text || '').includes('وقفتها'), 10000);
+      assert.ok(stopped.text.includes('وقفتها'));
       await sleep(1200); // لو الحلقة كانت بتكمّل، هتبان هنا
 
       const served = model.state.served;
@@ -810,8 +810,8 @@ module.exports = {
       tg.pushMessage('مهمة طويلة');
       await fakes.waitUntil(() => model.state.served >= 2, 10000);
       tg.pushMessage('بس');
-      const stopped = await tg.waitForSend((m) => String(m.text || '').includes('وقفت المهمة'), 10000);
-      assert.ok(stopped.text.includes('وقفت المهمة'));
+      const stopped = await tg.waitForSend((m) => String(m.text || '').includes('وقفتها'), 10000);
+      assert.ok(stopped.text.includes('وقفتها'));
       await sleep(1000);
       assert.ok(model.state.served < 5, `الموديل اتنادى ${model.state.served} مرات بعد "بس"`);
 
@@ -1226,7 +1226,7 @@ module.exports = {
 
     // الخطة بتظهر في البرومبت
     const prompt = buildSystemPrompt({ config: {}, facts: [], tools: [], plan: readPlan(store.db, task.id) });
-    assert.ok(prompt.includes('خطة المهمة اللي انت ماشي عليها'), 'الخطة مش في البرومبت');
+    assert.ok(prompt.includes('الخطة اللي انت ماشي عليها'), 'الخطة مش في البرومبت');
     assert.ok(prompt.includes('افتح الموقع'), 'خطوات الخطة مش في البرومبت');
     store.db.close();
   });
@@ -1815,7 +1815,7 @@ module.exports = {
     assert.ok(first, 'مفيش رسالة اتبعتت');
     assert.strictEqual(second, null);
     assert.strictEqual(sent.length, 1, `رسالة واحدة بس، اتبعت ${sent.length}`);
-    assert.ok(sent[0].text.includes('كنا واقفين عند'), sent[0].text);
+    assert.ok(sent[0].text.includes('آخر حاجة كنا فيها'), sent[0].text);
     assert.ok(sent[0].text.includes('ملف القرض'), sent[0].text);
     store.db.run("UPDATE sessions SET v = '2020-01-01T00:00:00.000Z' WHERE k = 'nudge:last_at'");
     const again = await nudger.tick();
@@ -2293,7 +2293,7 @@ module.exports = {
     try {
       tg.pushMessage('اعمل تقرير عن السوق');
       // موافقة انتهت من غير رد = الشغل بيتقفل، مش يفضل واقف للأبد
-      const stopped = await tg.waitForSend((m) => String(m.text || '').includes('اتقفل'), 45000);
+      const stopped = await tg.waitForSend((m) => String(m.text || '').includes('قفلت الشغل'), 45000);
       assert.ok(String(stopped.text).includes('الموافقة انتهت'), stopped.text);
       const store = openStore(dbFile);
       const job = store.db.get('SELECT * FROM jobs');
@@ -2927,11 +2927,11 @@ module.exports = {
       await fakes.waitUntil(() => model.state.served >= 1, 20000);
       const t0 = Date.now();
       tg.pushMessage('وصلت لفين؟');
-      const answer = await tg.waitForSend((m) => String(m.text || '').includes('شغال دلوقتي على'), 10000);
+      const answer = await tg.waitForSend((m) => String(m.text || '').includes('شغال على'), 10000);
       const took = Date.now() - t0;
       assert.ok(took < 8000, `الرد اتأخر ${took}ms — لازم يجاوب على طول`);
       assert.ok(String(answer.text).includes('أسعار الشحن'), 'لازم يقول شغال على إيه: ' + answer.text);
-      assert.ok(/أداة|خطوة/.test(String(answer.text)), 'لازم يقول وصل فين: ' + answer.text);
+      assert.ok(/خطوة/.test(String(answer.text)), 'لازم يقول وصل فين: ' + answer.text);
       assert.strictEqual(model.state.served, 1, 'الرد مجاش من الموديل — من حالة المهمة على طول');
     } finally {
       debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 100))).slice(0, 900));
@@ -2956,8 +2956,9 @@ module.exports = {
       tg.pushMessage('اعمل بحث عن الأسعار');
       await fakes.waitUntil(() => model.state.served >= 1, 20000);
       tg.pushMessage('وبعدين هاتلي ملخص');
-      const ack = await tg.waitForSend((m) => String(m.text || '').includes('وصلتني'), 6000);
-      assert.ok(String(ack.text).includes('هبدأ فيها'), ack.text);
+      const ack = await tg.waitForSend((m) => String(m.text || '').includes('وصلني'), 6000);
+      assert.ok(String(ack.text).includes('هبدأ فيه'), ack.text);
+      assert.ok(String(ack.text).includes('وبعدين هاتلي ملخص'), 'التأكيد لازم يذكر الطلب نفسه: ' + ack.text);
       const second = await tg.waitForSend((m) => String(m.text || '').includes('نفذت التانية'), 30000);
       assert.ok(String(second.text).includes('نفذت التانية'), second.text);
       const texts = tg.state.sent.map((m) => String(m.text || ''));
@@ -3349,11 +3350,11 @@ module.exports = {
 
     const p = approvals.gate({ task, tool: { name: 'pay_invoice', risk: 3 }, args: { amount: 500 }, chatId: '111' });
     await fakes.waitUntil(() => sent.length === 1);
-    const tail = sent[0].text.split('اكتب:')[1] || '';
+    const tail = sent[0].text.split('اكتب:')[1] || sent[0].text;
     const id = Number((/(\d+)/.exec(tail) || [])[1]);
     assert.ok(id > 0, 'الطلب لازم يقول له يكتب رقم الطلب: ' + sent[0].text);
     assert.ok(sent[0].text.includes('موافق ' + id), 'صيغة الموافقة لازم تبقى موافق + الرقم');
-    assert.ok(sent[0].text.includes('pay_invoice'), 'اسم الأداة لازم يبان');
+    assert.ok(!sent[0].text.includes('pay_invoice'), 'الكارت بيتكلم بكلام عادي، مش باسم الأداة: ' + sent[0].text);
     assert.ok(sent[0].text.includes('محتاج موافقتك'), 'لازم يقول له محتاج موافقتك: ' + sent[0].text.slice(0, 120));
     assert.ok(!sent[0].text.includes('صاحبك'), 'الطلب مبيتكلمش عنه بصيغة الغائب: ' + sent[0].text.slice(0, 120));
     assert.ok(sent[0].text.includes('500'), 'المبلغ لازم يبان');
@@ -3384,9 +3385,9 @@ module.exports = {
       await fakes.waitUntil(() => tg.state.sent.length >= before + 3, 8000);
 
       const replies = tg.state.sent.slice(before).map((m) => String(m.text || ''));
-      const acks = replies.filter((t) => t.includes('هبدأ فيها أول ما أخلص'));
+      const acks = replies.filter((t) => t.includes('وصلني «'));
       assert.ok(acks.length <= 1, 'التأكيد اتبعت ' + acks.length + ' مرات: ' + JSON.stringify(replies));
-      const statuses = replies.filter((t) => t.includes('شغال دلوقتي على'));
+      const statuses = replies.filter((t) => t.includes('شغال على'));
       assert.ok(statuses.length >= 1, 'سؤال الحالة لازم يتجاوب بحالة حقيقية: ' + JSON.stringify(replies));
       assert.strictEqual(new Set(replies).size, replies.length, 'مفيش جملة متطابقة مرتين: ' + JSON.stringify(replies));
 
@@ -3396,7 +3397,7 @@ module.exports = {
       tg.pushMessage('/resume');
       await sleep(1500);
       const resumed = tg.state.sent.slice(-1)[0];
-      assert.ok(!String(resumed.text).includes('هبدأ فيها أول ما أخلص'), '/resume اتحط في الطابور: ' + String(resumed.text));
+      assert.ok(!String(resumed.text).includes('وصلني «'), '/resume اتحط في الطابور: ' + String(resumed.text));
       const tasksAfter = store.db.get("SELECT count(*) AS n FROM tasks").n;
       assert.strictEqual(Number(tasksAfter), Number(tasksBefore), '/resume عمل مهمة جديدة');
       store.db.close();
@@ -3703,6 +3704,85 @@ module.exports = {
     const g = await gate;
     assert.strictEqual(g.allowed, true);
     store.db.close();
+  });
+
+  await test('١٢٣. كل نص بيوصل لصاحبه: مخاطبة على طول، من غير لغة داخلية، والسطور اللي اشتكى منها', async () => {
+    const copy = require('../src/bot/copy');
+    const all = copy.__all();
+    assert.ok(all.length >= 60, `النصوص اللي اتقرت قليلة: ${all.length}`);
+
+    const THIRD = /(صاحبك|صاحبه|صاحب البوت|المستخدم|المالك|الوكيل)/;
+    const INTERNAL = [
+      [/\b[a-z][a-z0-9]*_[a-z0-9_]+\b/, 'اسم أداة'],
+      [/#\d+/, 'رقم مهمة'],
+      [/\b(running|queued|paused|blocked|failed|done|cancelled)\b/, 'حالة إنجليزي'],
+      [/\d{4}-\d{2}-\d{2}T/, 'تاريخ ISO'],
+      [/خطر\s*\d/, 'درجة خطر'],
+      [/```/, 'بلوك كود'],
+      [/(البرومبت|تعليمات النظام|system prompt)/i, 'تعليمات داخلية']
+    ];
+    for (const row of all) {
+      assert.ok(!THIRD.test(row.text), `${row.key}: بيتكلم عنه بصيغة الغائب — ${row.text.slice(0, 100)}`);
+      if (row.meta) continue;
+      for (const [re, why] of INTERNAL) {
+        assert.ok(!re.test(row.text), `${row.key}: ${why} — ${row.text.slice(0, 100)}`);
+      }
+    }
+
+    // البرومبت نفسه: مفيش الكلمة اللي كانت بتتسرب، وفيه قاعدة المخاطبة
+    const { buildSystemPrompt } = require('../src/ai/prompts');
+    const prompt = buildSystemPrompt({ config: {}, facts: [{ key: 'k', value: 'v' }], tools: [] });
+    assert.ok(!THIRD.test(prompt), 'البرومبت لسه بيعلّمه صيغة الغائب');
+    assert.ok(/بصيغة المخاطب/.test(prompt), 'البرومبت لازم يقول يتكلم معه على طول');
+    assert.ok(!/قواعد شغلي|system prompt/i.test(prompt), 'البرومبت مفيهوش علامات تسريب');
+
+    // السطور اللي اشتكى منها بالتحديد
+    const queuedWhileApproval = copy.chat.queuedAck({ request: 'هاتلي ملخص', state: 'approval' });
+    assert.ok(queuedWhileApproval.includes('موافقتك'), 'وهو مستني موافقة، التأكيد لازم يقول كده: ' + queuedWhileApproval);
+    assert.ok(!queuedWhileApproval.includes('أول ما أخلص اللي في إيدي'), 'الجملة الجاهزة القديمة لسه موجودة');
+    for (const state of ['running', 'idle', 'paused']) {
+      assert.ok(copy.chat.queuedAck({ request: 'هاتلي ملخص', state }).includes('هاتلي ملخص'), `تأكيد ${state} لازم يذكر الطلب`);
+    }
+
+    // الشات الحقيقي: موافقة مستنية + رسالة جديدة، وكلام عادي وسط الشغل
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([
+      fakes.toolCall('d1', 'run_command', { command: 'rm -rf /tmp/nolx-persona-test' }),
+      { __hang: true }
+    ]);
+    const dbFile = path.join(tmpdir('persona-'), 'p.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile,
+      NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0', APPROVAL_TIMEOUT_SEC: '60'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('امسح الفولدر المؤقت');
+      const card = await tg.waitForSend((m) => m.reply_markup && JSON.stringify(m.reply_markup).includes('ap:'), 20000);
+      assert.ok(card.text.includes('محتاج موافقتك'), card.text);
+      assert.ok(!/run_command|خطر \d|```/.test(card.text), 'الكارت فيه لغة داخلية: ' + card.text);
+
+      tg.pushMessage('وبعدين هاتلي ملخص');
+      const ack = await tg.waitForSend((m) => String(m.text || '').includes('وصلني'), 10000);
+      assert.ok(String(ack.text).includes('موافقتك'), 'وهو مستني موافقته، التأكيد لازم يقول كده: ' + ack.text);
+      assert.ok(!String(ack.text).includes('أول ما أخلص اللي في إيدي'), String(ack.text));
+
+      tg.pushMessage('ازيك');
+      const casual = await tg.waitForSend((m) => String(m.text || '').includes('وسط شغل'), 10000);
+      assert.ok(String(casual.text).includes('وسط شغل'), 'الكلام العادي بيتجاوب عليه بكلام: ' + String(casual.text));
+      assert.ok(!/خطوة|شغال على:/.test(String(casual.text)), 'الكلام العادي مبيتجاوبش بحالة شغل: ' + String(casual.text));
+
+      const texts = tg.state.sent.map((m) => String(m.text || ''));
+      for (let i = 1; i < texts.length; i++) {
+        assert.notStrictEqual(texts[i], texts[i - 1], 'نفس الرسالة اتبعتت مرتين ورا بعض: ' + texts[i].slice(0, 80));
+      }
+      for (const t of texts) assert.ok(!THIRD.test(t), 'سطر بصيغة الغائب وصل له: ' + t.slice(0, 120));
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 90))).slice(0, 1200));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
   });
 
   // ------------------------------------------------------------ التقرير

@@ -6286,7 +6286,6 @@ module.exports = {
       'الرد اتبعت كإجابة على سؤال الشغل: ' + JSON.stringify(delivered));
   });
 
-<<<<<<< HEAD
   await test('١٩٠. واتساب رفض الطرد: الجروب بيقرا إن حاجة ما اتعملتش، مش «اتنفذ: طرد»', async () => {
     const h = groupFixture();
     await h.wa.start();
@@ -6347,9 +6346,6 @@ module.exports = {
   });
 
   await test('١٩٣. أدوات إدارة الجروب: الاسم بيتأكد باسم الجروب، واللينك بيروح للخاص مش للجروب', async () => {
-=======
-  await test('١٨٦. أدوات إدارة الجروب: الاسم بيتأكد باسم الجروب، واللينك بيروح للخاص مش للجروب', async () => {
->>>>>>> 6c48f8a (merge: group tools stack on main — 0007-0011 محسومة بإيد صاحبها، والفلتر والذاكرة والقراءة بموافقة)
     const h = groupFixture();
     await h.wa.start();
     const toBot = [`${WA_BOT}@s.whatsapp.net`];

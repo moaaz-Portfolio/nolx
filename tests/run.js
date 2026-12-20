@@ -46,6 +46,17 @@ function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 // مش PASS كدبة، ومش FAIL يوهم إن الكود بايظ. الحكم على الخطأ نفسه (كود أو نص
 // المتصفح الناقص) مش على اسم التيست، فمفيش تيست بيتخطى إلا لو السبب متصفح.
 // مع BROWSER_TESTS=1 التخطي بيتقفل: غياب المتصفح فشل حقيقي.
+// التيست اللي محتاج متصفح بيقول كده في أوله، مش في قايمة برّه: لو مفيش درايفر
+// بيرمي BROWSER_MISSING والهارنس بيحوله SKIP بسببه. لو فيه درايفر بيكمّل عادي.
+function requireBrowser() {
+  for (const name of ['patchright', 'playwright']) {
+    try { require(name); return name; } catch (_) {}
+  }
+  const e = new Error('مفيش patchright ولا playwright مثبتين');
+  e.code = 'BROWSER_MISSING';
+  throw e;
+}
+
 function isBrowserMissing(err) {
   const seen = new Set();
   let e = err;
@@ -587,6 +598,7 @@ module.exports = {
 
   // ------------------------------------------------------- 18) المتصفح الحقيقي
   await test('١٩. متصفح: فتح، كتابة، ضغط، قراءة، صورة (patchright)', async () => {
+    requireBrowser();
     const site = await fakes.startTestSite();
     process.env.BROWSER_HEADLESS = '1';
     process.env.BROWSER_CHANNEL = '';
@@ -1070,6 +1082,7 @@ module.exports = {
 
   // --------------------------- 32) لقطة الصفحة الحقيقية للموديل (مصغّرة)
   await test('٣٢. browser_screenshot بيرجّع صورة مصغّرة للموديل + الملف لصاحبك', async () => {
+    requireBrowser();
     const site = await fakes.startTestSite();
     process.env.BROWSER_HEADLESS = '1';
     process.env.BROWSER_CHANNEL = '';
@@ -1118,6 +1131,7 @@ module.exports = {
 
   // ------------------- 33) الأدوات الجديدة على متصفح حقيقي (استنى/تحقق/استخرج/اختار/ارفع/سكرول/تابات)
   await test('٣٣. أدوات المتصفح الجديدة: wait_for, expect, extract, select, upload, scroll, tabs', async () => {
+    requireBrowser();
     const site = await fakes.startTestSite();
     process.env.BROWSER_HEADLESS = '1';
     process.env.BROWSER_CHANNEL = '';
@@ -2554,6 +2568,7 @@ module.exports = {
 
   // ------------------------------------------- الكتابة في المواقع الحقيقية
   await test('٨١. خانة بترفض القيمة المباشرة: الكتابة بأحداث كيبورد بتنجح وبتتحقق', async () => {
+    requireBrowser();
     const site = await fakes.startStrictFormSite();
     process.env.BROWSER_HEADLESS = '1';
     process.env.BROWSER_CHANNEL = '';
@@ -2591,6 +2606,7 @@ module.exports = {
   });
 
   await test('٨٢. خانة بترفض كل حاجة: رسالة طلب واضحة بدل الفشل الساكت', async () => {
+    requireBrowser();
     const site = await fakes.startStrictFormSite();
     process.env.BROWSER_HEADLESS = '1';
     process.env.BROWSER_CHANNEL = '';
@@ -2617,6 +2633,7 @@ module.exports = {
   });
 
   await test('٨٣. كود التحقق: رقم في كل خانة، والتحقق على الخانات كلها', async () => {
+    requireBrowser();
     const site = await fakes.startStrictFormSite();
     process.env.BROWSER_HEADLESS = '1';
     process.env.BROWSER_CHANNEL = '';

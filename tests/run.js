@@ -3374,6 +3374,8 @@ module.exports = {
     assert.ok(id > 0, 'الطلب لازم يقول له يكتب رقم الطلب: ' + sent[0].text);
     assert.ok(sent[0].text.includes('موافق ' + id), 'صيغة الموافقة لازم تبقى موافق + الرقم');
     assert.ok(sent[0].text.includes('pay_invoice'), 'اسم الأداة لازم يبان');
+    assert.ok(sent[0].text.includes('محتاج موافقتك'), 'لازم يقول له محتاج موافقتك: ' + sent[0].text.slice(0, 120));
+    assert.ok(!sent[0].text.includes('صاحبك'), 'الطلب مبيتكلمش عنه بصيغة الغائب: ' + sent[0].text.slice(0, 120));
     assert.ok(sent[0].text.includes('500'), 'المبلغ لازم يبان');
     human.resolve(`approval:${id}`, 'no');
     const out = await p;
@@ -3420,6 +3422,57 @@ module.exports = {
       store.db.close();
     } finally {
       debugBag.push('busyAck sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 80))).slice(0, 1200));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('١١١. كلام عادي vs رسالة بالغلط: تصنيف صريح', async () => {
+    const g = require('../src/ai/guards');
+    assert.strictEqual(g.isMistake('كتبتها بالغلط'), true);
+    assert.strictEqual(g.isMistake('متجاهلها خلاص'), true);
+    assert.strictEqual(g.isMistake('مش قاصد'), true);
+    assert.strictEqual(g.isMistake('اعمل بحث عن الأسعار'), false);
+    assert.strictEqual(g.isCasual('zxcvbn'), true, 'كلمة لاتينية قصيرة = كلام عادي');
+    assert.strictEqual(g.isCasual('تمام'), true);
+    assert.strictEqual(g.isCasual('اعمل بحث عن الأسعار'), false);
+    assert.ok(g.PERSONA_DRIFT.test('تعالى نقعد على الكنبة ونتكلم'), 'كلام القعدة لازم يتلقط');
+    assert.ok(!g.PERSONA_DRIFT.test('الفاتورة اتدفعت خلاص'), 'الكلام العادي مش انحراف');
+  });
+
+  await test('١١٢. رسالة غلط مبتعملش مهمة، والكلام العادي بيرد عليه من غير شغل، وكلام الصحبة بيتشال', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'مش فاهم، تقصد إيه؟' }]);
+    const dbFile = path.join(tmpdir('intent-'), 'i.db');
+    const bot = spawnBot(baseEnv({ TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NUDGE_ENABLED: '0' }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('zxcvbn');
+      await tg.waitForSend((m) => String(m.text || '').includes('مش فاهم'), 12000);
+      const req = model.state.requests[model.state.requests.length - 1];
+      assert.ok(!JSON.stringify(req.tools || []).includes('web_search'), 'الكلام العادي مش بياخد أدوات');
+
+      const store = openStore(dbFile);
+      const before = Number(store.db.get('SELECT count(*) AS n FROM tasks').n);
+
+      tg.pushMessage('كتبتها بالغلط');
+      const done = await tg.waitForSend((m) => String(m.text || '').includes('مشيت عليها'), 8000);
+      assert.ok(String(done.text).includes('مفيش حاجة مستنية'), 'الرد لازم يقول إن مفيش حاجة مستنية: ' + done.text);
+      const after = Number(store.db.get('SELECT count(*) AS n FROM tasks').n);
+      assert.strictEqual(after, before, 'رسالة الغلط عملت مهمة جديدة');
+
+      model.state.script = [
+        { role: 'assistant', content: 'الملف موجود في المجلد.\nتعالى نقعد على الكنبة ونتكلم شوية.' },
+        { role: 'assistant', content: 'الملف موجود في المجلد.' }
+      ];
+      model.state.served = 0;
+      tg.pushMessage('فين الملف؟');
+      const reply = await tg.waitForSend((m) => String(m.text || '').includes('الملف موجود في المجلد'), 12000);
+      assert.ok(!String(reply.text).includes('الكنبة'), 'كلام الصحبة وصل لصاحبه: ' + reply.text);
+      store.db.close();
+    } finally {
+      debugBag.push('intent sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 70))).slice(0, 900));
       await bot.stop();
       await tg.close();
       await model.close();

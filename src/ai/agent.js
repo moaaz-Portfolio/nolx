@@ -7,7 +7,7 @@ const { classifyError } = require('../utils/retry');
 const { truncate, summarize } = require('../utils/text');
 const control = require('../services/control');
 const { readPlan } = require('../memory/plans');
-const { looksLikeInstructionDump, isCasual, sanitizeHistory, NEUTRAL, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits, claimsWithoutProof } = require('./guards');
+const { looksLikeInstructionDump, isCasual, sanitizeHistory, NEUTRAL, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits, claimsWithoutProof, PERSONA_DRIFT } = require('./guards');
 
 // رسالة واحدة قصيرة عند الإيقاف. من غير أي كلام زيادة.
 const STOPPED_TEXT = 'وقفت زي ما طلبت.';
@@ -129,9 +129,9 @@ function createAgent(deps) {
     const gate = await approvals.gate({ task, tool, args, chatId, risk });
     if (!gate.allowed) {
       const reasonText = gate.reason === 'timeout'
-        ? `مفيش رد من صاحبك خلال الوقت المسموح، فالطلب اتقفل.`
+        ? `مردتش في الوقت المسموح، فالطلب اتقفل.`
         : gate.reason === 'denied'
-          ? `صاحبك رفض التنفيذ.`
+          ? `رفضت التنفيذ.`
           : `التنفيذ متوقف (${gate.reason}).`;
       tasks.recordToolCall({ taskId: task.id, toolName: tool.name, args, risk, ok: false, error: `approval_${gate.reason}`, errorClass: 'approval', ms: 0 });
       return { text: `لم يتم تنفيذ ${tool.name}. ${reasonText} متكررهاش، قولّي إن الأداة اتوقفت وقولي إيه البديل.`, ok: false, blocked: true };
@@ -224,7 +224,7 @@ function createAgent(deps) {
     return { text: content, ok: true, photos: result.photos, images: result.images, status: result.status };
   }
 
-  async function run({ task, chatId, userText = null, resume = false, history = [], reporter = null, background = false }) {
+  async function run({ task, chatId, userText = null, resume = false, history = [], reporter = null, background = false, casual = false }) {
     const started = Date.now();
     const counters = { calls: new Map(), toolCalls: 0, toolOk: 0 };
     // حاجز التسريب: مرة واحدة نعيد التوليد، وبعدها سطر محايد.
@@ -234,6 +234,8 @@ function createAgent(deps) {
     let evidenceNudged = false;
     // بحث من غير ولا مصدر: مرة ندفعه يبحث، وبعدها بنقول الحقيقة.
     let researchNudged = false;
+    // انحراف الشخصية: كلام صحبة/قعدة — البوت مساعد مش رفيق
+    let personaNudged = false;
     const system = buildSystemPrompt({
       config,
       facts: facts.forPrompt(),
@@ -264,7 +266,14 @@ function createAgent(deps) {
       }
     }
 
-    const toolSchemas = registry.schemas();
+    // كلام عادي: مفيش أدوات ومفيش خطة — رد واحد قصير وبس
+    if (casual) {
+      messages.push({
+        role: 'system',
+        content: 'الرسالة دي كلام عادي مش مهمة. ردّ سطر أو سطرين بلهجة صاحبك، من غير خطة، من غير أسئلة توضيحية، من غير أدوات. لو مش فاهمها، قول إنك مش فاهم واسأله يقصد إيه في سطر واحد.'
+      });
+    }
+    const toolSchemas = casual ? [] : registry.schemas();
     let lastText = '';
     // لو المزود رفض الصور مرة، مبنبعتش تاني في نفس المهمة
     let imagesAllowed = true;
@@ -331,7 +340,7 @@ function createAgent(deps) {
       if (!msg.tool_calls || !msg.tool_calls.length) {
         // حاجز ضد الاستسلام: لو الموديل بيرد بسؤال أو بـ"مش قادر" من غير ما يستخدم
         // ولا أداة، بنرجّعه خطوة واحدة نجبره يشتغل الأول. مرة واحدة بس في المهمة.
-        const draft = String(msg.content || '');
+        let draft = String(msg.content || '');
         // حاجز التسريب الأول: تعليمات البوت مينفعش تطلع في الشات.
         const leak = looksLikeInstructionDump(draft, system);
         if (leak.leaked) {
@@ -380,6 +389,26 @@ function createAgent(deps) {
           lastText = NO_SOURCE_LINE;
           tasks.setStatus(task.id, 'done', { last_success: 'مفيش مصادر' });
           return { text: lastText, status: 'done', taskId: task.id };
+        }
+        // انحراف الشخصية: كلام عن قعدة/صحبة/جسد. البوت مساعد شغل، مش رفيق.
+        if (PERSONA_DRIFT.test(draft)) {
+          if (!personaNudged) {
+            personaNudged = true;
+            logger.warn('agent: كلام صحبة في الرد — طلب إعادة صياغة');
+            messages.push({
+              role: 'user',
+              content: 'الرد فيه كلام صحبة/قعدة (زي القعدة مع بعض أو الكنبة). إنت مساعد شغل مش رفيق: قول المعلومة أو الخطوة اللي محتاجة تتعمل، وشيل الكلام الشخصي ده.'
+            });
+            tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: انحراف شخصية', payload: { draft: draft.slice(0, 200) } });
+            continue;
+          }
+          // تاني مرة: السطر نفسه بيتشال، مش الرسالة كلها
+          draft = draft.split('\n').filter((line) => !PERSONA_DRIFT.test(line)).join('\n').trim();
+          if (!draft) {
+            lastText = NEUTRAL;
+            tasks.setStatus(task.id, 'done', { last_success: 'رد مش مناسب' });
+            return { text: lastText, status: 'done', taskId: task.id };
+          }
         }
         // حاجز الأحداث: الرد بيقول إن حاجة اتحصلت برّه (إرسال، كود، تسجيل،
         // حذف)، ومفيش أداة في المهمة دي رجّعت أي أثر ليها. الكلام ده مش حدث.

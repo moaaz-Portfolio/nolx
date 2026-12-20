@@ -30,7 +30,7 @@ function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
     // بيفضل بالأزرار زي ما هو.
     const canButtons = typeof tg.supportsButtons === 'function' ? tg.supportsButtons(chatId) : true;
     const lines = [
-      `⚠️ طلب موافقة`,
+      `⚠️ محتاج موافقتك على: تنفيذ ${tool.name}`,
       ``,
       `الأداة: ${tool.name}`,
       `درجة الخطر: ${risk} — ${label(risk)}`,

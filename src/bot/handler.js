@@ -9,6 +9,8 @@ const { looksLikeInstructionDump, looksLikeStatusQuestion, NEUTRAL } = require('
 // كلمات الإيقاف بالكلام العادي. مطابقة الكلمة كاملة بس، عشان "بس" في وسط جملة
 // متبقاش إيقاف.
 const STOP_WORDS = /^(وقف|وقفي|بس|كفاية|كفايه|بلاش|إلغاء|الغاء|stop|enough|cancel)$/i;
+const { isCasual, isMistake } = require('../ai/guards');
+
 const YES_WORDS = /^(موافق|موافقه|موافقة|أيوة|ايوه|yes|ok|تمام|انفذ|نفذ)$/i;
 const NO_WORDS = /^(رفض|لأ|لا|no|cancel|الغاء|إلغاء)$/i;
 // كلام ختامي: مش موضوع نرجع نفتحه. لو الرسالة الأخيرة من النوع ده، مفيش
@@ -106,6 +108,25 @@ function createHandler({
       }
     }
 
+    // رسالة بالغلط: بتقفل اللي مستني رد، وبتلغي أي شغل لسه ما بدأش، ومبتتحولش
+    // لمهمة جديدة. قبل كده كانت بتدخل الطابور وتتعامل كأنها طلب.
+    if (isMistake(text)) {
+      let cancelled = 0;
+      try { if (human.has(`ask:${chatId}`)) human.resolve(`ask:${chatId}`, 'متجاهل'); } catch (_) {}
+      try {
+        const open = tasks.current(chatId);
+        if (open && open.status === 'queued') {
+          control.cancel(open.id);
+          tasks.setStatus(open.id, 'cancelled', { last_error: 'رسالة بالغلط من صاحبها' });
+          cancelled++;
+        }
+      } catch (_) {}
+      try { if (loops) loops.closeQuestions(chatId, 'mistake'); } catch (_) {}
+      approvals.audit(null, 'chat.mistake', text.slice(0, 120), 'owner');
+      await channels.sendMessage(chatId, 'تمام، مشيت عليها. مفيش حاجة مستنية منك دلوقتي.');
+      return { handled: 'mistake', cancelled };
+    }
+
     // رد على سؤال مستني. مفيش رسالة تأكيد منفصلة: ردك بيظهر في رسالة الحالة،
     // والرد النهائي للمهمة هو الرسالة الوحيدة اللي بتوصلك.
     if (human.has(`ask:${chatId}`)) {
@@ -152,14 +173,20 @@ function createHandler({
       }
       // تأكيد واحد للمهمة الشغالة. أي رسالة تانية بتاخد حالة حقيقية من الشغل
       // الحالي بدل ما تسمع نفس الجملة تاني — ده اللي كان بيقفل عليه الباب.
-      const queuedAckText = `وصلتني. هبدأ فيها أول ما أخلص اللي في إيدي${running ? ` (${String(running.objective).slice(0, 60)})` : ''}.`;
+      // اسم المهمة الحقيقية بس، ومن غير أقواس فيها كلامه هو. ولو مفيش شغل
+      // شغال فعلاً، مبنقولش إننا مشغولين.
+      const isBusy = !!(running && running.status === 'running');
+      const queuedAckText = isBusy
+        ? 'وصلتني. هبدأ فيها أول ما أخلص اللي في إيدي.'
+        : 'وصلتني. مفيش حاجة شغالة دلوقتي، فهبدأ فيها على طول.';
       const alreadyAcked = running && queuedAcks.get(chatId) === running.id;
       if (!alreadyAcked && running) queuedAcks.set(chatId, running.id);
       await channels.sendMessage(chatId, busyReply(chatId, alreadyAcked ? statusLine(running) : queuedAckText));
     }
 
     // مهمة جديدة: بتتحط في طابور عشان رسايل تانية (وموافقات) تتخدم وهي شغالة
-    taskQueue = taskQueue.then(() => runTask({ chatId, text, userId: user.id, conversationId: conversation.id }))
+    const casual = isCasual(text);
+    taskQueue = taskQueue.then(() => runTask({ chatId, text, userId: user.id, conversationId: conversation.id, casual }))
       .catch((err) => logger.error('task queue failed', err.stack || err.message));
     return { handled: 'task' };
   }
@@ -181,7 +208,7 @@ function createHandler({
       `${p.steps} خطوة مسجلة، ${p.toolCalls} أداة اتنفذت${mins === null ? '' : `، بقالي ${mins} دقيقة`}${last}`;
   }
 
-  async function runTask({ chatId, text, userId, conversationId }) {
+  async function runTask({ chatId, text, userId, conversationId, casual = false }) {
     // كل مهمة جديدة ليها تأكيدها الأول، بغض النظر عن اللي قبلها
     clearQueuedAck(chatId);
     await channels.sendChatAction(chatId, 'typing');
@@ -206,7 +233,7 @@ function createHandler({
 
     try {
       const taskStartedAt = now();
-      const res = await agent.run({ task, chatId, userText: text, history, reporter });
+      const res = await agent.run({ task, chatId, userText: text, history, reporter, casual });
       // لو الموديل ما كتبش نقطة الكلام بنفسه، بنكتب سطر محايد بيقول الحقيقة:
       // آخر حاجة صاحبك طلبها، منسوبة له. مش تخمين للي كان مهم.
       if (resume && text && !CLOSING_WORDS.test(text.trim())) {

@@ -23,6 +23,16 @@ const TASK_WORDS = /(ابحث|دور على|هات|جيب|نزّل|نزل|حمّ
 // كلام عادي: لعب، سلام، هزار، ردود قصيرة. ده مش شغل ومش محتاج أدوات.
 const CASUAL = /^(x|o|×|او|أو|اكس|دوري|العب|العبي|لعبت|خد|خدت|كسبت|كسبان|خسرت|يلا|يلّا|تمام|ماشي|اه|أه|لأ|لا|ايوه|أيوه|هه+|هههه+|هاها+|hi|hey|hello|ok|okay|lol|nice|good|👍|🙂|😂|❤️|شكرا|شكراً|تسلم|صباح|مساء|ازيك|إزيك|عامل ايه|إيه الأخبار|اخبارك)[\s!؟?.,،…]*$/i;
 
+// "كتبتها بالغلط"، "متجاهل"، "مش قاصد": دي مش طلب — دي سحب للرسالة اللي قبلها.
+const MISTAKE = /(كتبته\s*ا?\s*بالغلط|كتبتها\s*بالغلط|بالغلط\s*خلاص|غلط\s*في\s*الكتابة|مش\s*قاصد|مقصدتش|متجاهل(ها|ه|وها)?|تجاهل(ها|ه)?|انسى\s*(الموضوع|الرسالة|الرساله)|انسي\s*(الموضوع|الرسالة|الرساله)|مقصودش|مش\s*ده\s*المقصود|الرسالة\s*دي\s*غلط|الرساله\s*دي\s*غلط)/i;
+
+function isMistake(text) {
+  return MISTAKE.test(String(text || ''));
+}
+
+// كلام عن قعدة/صحبة/جسد: البوت مساعد، مش رفيق. السطور دي مش بتتبعت لصاحبه.
+const PERSONA_DRIFT = /(الكنبة|الصوفا|نقعد\s*مع\s*بعض|نتكلم\s*على\s*الكنبة|حضن|نشرب\s*شاي\s*مع\s*بعض|قعدة\s*مع\s*بعض|أنا\s*جنبك\s*على)/i;
+
 function normalize(text) {
   return String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
 }
@@ -172,5 +182,5 @@ const NEUTRAL = 'معلش، مش هقدر أرد على ده. تحب نجرب ح
 
 module.exports = {
   MARKERS, TASK_WORDS, NEUTRAL,
-  looksLikeInstructionDump, isCasual, sanitizeHistory, hasMarker, looksNumbered, sharedShingles, looksLikeStatusQuestion, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits, claimsWithoutProof, CLAIM_RULES
+  looksLikeInstructionDump, isCasual, sanitizeHistory, hasMarker, looksNumbered, sharedShingles, looksLikeStatusQuestion, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits, claimsWithoutProof, CLAIM_RULES, isMistake, PERSONA_DRIFT
 };

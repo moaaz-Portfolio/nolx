@@ -180,7 +180,7 @@ function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
     return { handled: true, ok: true, text: decision === 'yes' ? 'ماشي، بنفذ' : 'اترفض، مش هنفذ', approvalId, decision };
   }
 
-  return { gate, request, handleCallback, decide, audit };
+  return { gate, request, handleCallback, decide, audit, sweep };
 }
 
 module.exports = { createApprovals };

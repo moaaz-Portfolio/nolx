@@ -2280,7 +2280,9 @@ module.exports = {
     }
   });
 
-  await test('٧٤. شغل محتاج حاجة من صاحبك: waiting_on_user، ورسالة واحدة، وبيرجع من ردّه', async () => {
+  // (المسار الأصلي «رد صاحبك بيرجّع الشغل ويكمّله» اتنقل لتيست منفصل رقم ١٢١،
+  // والده بقى بيثبت الحاجة اللي بقى بيعملها فعلاً: موافقة انتهت = الشغل يتقفل)
+  await test('٧٤. موافقة انتهت من غير رد: الشغل بيتقفل برسالة واضحة مش يفضل واقف', async () => {
     const tg = await fakes.startFakeTelegram();
     const { router, seen } = jobRouter({ risky: true });
     const model = await fakes.startFakeModel([router]);
@@ -2663,31 +2665,20 @@ module.exports = {
     assert.ok(!fs.existsSync(path.join(back, 'state.enc')), 'الملف المشفر لازم يتشال بعد الفك');
   });
 
-  await test('٨٥. الوركفلو: مسارات الكاش متطابقة، وفيه رجوع للكاش القديم', async () => {
+  await test('٨٥. الوركفلو: مسارات الكاش متطابقة، ومفيش رجوع للكاش القديم غير المشفر', async () => {
     const wf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'bot.yml'), 'utf8');
     const script = fs.readFileSync(path.join(ROOT, 'scripts', 'state-cache.sh'), 'utf8');
 
-    // المسارات اللي بتتحزم
     const packList = /STATE_PATHS=\(([^)]*)\)/.exec(script);
     assert.ok(packList, 'مفيش قايمة مسارات في السكربت');
-    const packPaths = packList[1].trim().split(/\s+/);
-    assert.deepStrictEqual(packPaths, ['data', 'profiles', 'wa-auth'], 'قايمة المسارات اتغيرت: ' + packPaths.join(','));
+    assert.deepStrictEqual(packList[1].trim().split(/\s+/), ['data', 'profiles', 'wa-auth'], 'قايمة المسارات اتغيرت');
 
-    // الكاش المشفر بيعتمد على state.enc
     assert.ok(/name: restore state\b[\s\S]{0,200}?path: state\.enc/.test(wf), 'الكاش المشفر لازم يكون على state.enc');
     assert.ok(/run: bash scripts\/state-cache\.sh pack/.test(wf), 'الحزم لازم يمشي على السكربت');
     assert.ok(/run: bash scripts\/state-cache\.sh unpack/.test(wf), 'الفك لازم يمشي على السكربت');
 
-    // ومحاولة رجوع بالمسارات القديمة بنفس الترتيب (نفس نسخة الكاش)
-    const legacy = /restore state \(legacy plaintext layout\)([\s\S]*?)\n      - name:/.exec(wf);
-    assert.ok(legacy, 'مفيش خطوة رجوع للكاش القديم');
-    const legacyPaths = /path: \|\n((?:\s+\S+\n)+)/.exec(legacy[1]);
-    assert.ok(legacyPaths, 'مفيش قايمة مسارات في خطوة الرجوع');
-    const list = legacyPaths[1].trim().split(/\n/).map((l) => l.trim());
-    assert.deepStrictEqual(list, packPaths, 'مسارات الرجوع لازم تكون نفس مسارات الحزمة بنفس الترتيب: ' + list.join(','));
-    // بترجع بس لما الكاش المشفر ملقاش حاجة
-    assert.ok(/steps\.restore\.outputs\.cache-matched-key == ''/.test(legacy[1]), 'الرجوع لازم يكون شرطي');
-    assert.ok(/steps\.restore\.outputs\.cache-matched-key != '' \|\| steps\.restore_legacy\.outputs\.cache-matched-key != ''/.test(wf), 'الفك لازم يشتغل مع أي كاش اتطابق');
+    // قرار: الكاش القديم غير المشفر اتشال، والكاشات القديمة اتمسحت من الإعدادات.
+    assert.ok(!/legacy plaintext layout/.test(wf), 'خطوة الرجوع للكاش القديم لسه موجودة');
   });
 
   await test('٨٦. كود ربط بس: مفيش صورة QR غير لما WA_QR_FALLBACK=1', async () => {
@@ -3625,6 +3616,51 @@ module.exports = {
     assert.strictEqual(g.isCasual('بكام؟'), false);
     assert.strictEqual(g.isCasual('zxcvbn'), true);
     assert.strictEqual(g.isCasual('تمام'), true);
+  });
+
+  await test('١٢٠. البرومبت بيقول للموديل ساعة القاهرة الحقيقية، مش UTC', async () => {
+    const { buildSystemPrompt } = require('../src/ai/prompts');
+    const prompt = buildSystemPrompt({ config: {}, facts: [], tools: [] });
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).format(new Date()).split('/');
+    const dd = parts[0];
+    const mm = parts[1];
+    const yyyy = parts[2];
+    assert.ok(prompt.includes(yyyy + '-' + mm + '-' + dd) || prompt.includes(dd + '/' + mm + '/' + yyyy),
+      'تاريخ القاهرة مش في البرومبت: ' + (prompt.match(/وقت دلوقتي:[^\n]*/) || [''])[0]);
+    const cairoHour = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', hour12: false }).format(new Date());
+    const utcHour = String(new Date().getUTCHours()).padStart(2, '0');
+    if (cairoHour !== utcHour) {
+      assert.ok(!prompt.includes(new Date().toISOString().slice(0, 13) + ':'),
+        'البرومبت لسه بيقول UTC: ' + (prompt.match(/وقت دلوقتي:[^\n]*/) || [''])[0]);
+    }
+    assert.ok(/توقيت القاهرة/.test(prompt), 'لازم يقول إن ده توقيت القاهرة');
+  });
+
+  await test('١٢١. شغل بيرجع من رد صاحبك ويكمّل لآخره برسالة نتيجة واحدة', async () => {
+    const store = openStore(path.join(tmpdir('resume-'), 'r.db'));
+    const { createJobs } = require('../src/memory/jobs');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const jobs = createJobs({ db: store.db, config: {}, logger: quiet });
+    const chatId = '111';
+    const ts = new Date().toISOString();
+    store.db.run("INSERT INTO jobs (chat_id, channel, goal, plan_json, status, step_index, last_heartbeat, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+      [chatId, 'telegram', 'تقرير عن السوق', '[]', 'waiting_on_user', 1, ts, ts, ts]);
+    const jobId = store.db.get('SELECT id FROM jobs ORDER BY id DESC LIMIT 1').id;
+
+    assert.strictEqual(jobs.onOwnerMessage(chatId, 'كمّل'), 1, 'الرد لازم يروح للشغل');
+    const row = store.db.get('SELECT * FROM jobs WHERE id = ?', [jobId]);
+    assert.strictEqual(row.status, 'queued', 'الشغل لازم يرجع الطابور');
+    assert.strictEqual(row.user_reply, 'كمّل');
+
+    jobs.claim(jobId);
+    jobs.completeStep(jobId, 1);
+    jobs.finish(jobId, 'التقرير جاهز');
+    const done = store.db.get('SELECT * FROM jobs WHERE id = ?', [jobId]);
+    assert.strictEqual(done.status, 'done');
+    assert.strictEqual(done.result, 'التقرير جاهز');
+    store.db.close();
   });
 
   // ------------------------------------------------------------ التقرير

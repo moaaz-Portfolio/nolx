@@ -2,7 +2,9 @@ name: nolx-bot
 
 on:
   schedule:
-    - cron: '0 */6 * * *'
+    # :07 و:37 مش :00 — GitHub بيقول إن أول الدقيقة أسوأ وقت (زحمة، والتشغيل ممكن يتوه).
+    # التاني بيستنى في طابور الـconcurrency ويبدأ بعد الأول بكام دقيقة.
+    - cron: '7,37 */6 * * *'
   # كل commit بيشغّل البوت — بس لما المتغير BOT_ENABLED يبقى 1. الافتراضي
   # (المتغير مش موجود) = مطفّي، عشان commit عادي ميشغّلش البوت من غير طلب.
   push:
@@ -30,7 +32,9 @@ jobs:
       - name: install deps
         run: npm install --omit=dev --no-audit --no-fund
       - name: install browser
-        run: npx --yes patchright install --with-deps chromium || npx --yes playwright install --with-deps chromium
+        # النسخة مثبتة على نفس نسخة playwright في package.json: لو patchright
+        # نزل كروم أحدث، كل أدوات المتصفح بتتكسر في نفس اليوم
+        run: npx --yes patchright@1.66.1 install --with-deps chromium || npx --yes playwright install --with-deps chromium
       - name: restore state
         id: restore
         uses: actions/cache/restore@v4
@@ -42,21 +46,8 @@ jobs:
       # GitHub بيحسب "نسخة" الكاش من قايمة المسارات: تغيير القايمة بيخلي كل
       # الكاشات القديمة مش بتتطابق. الكاشات اللي قبل التشفير اتكتبت بمسارات
       # data/profiles/wa-auth، فبنحاول نرجعها بمحاولة تانية بنفس القايمة دي.
-      # من غير السطر ده، أول تشغيل بعد التشفير بيبدأ من غير جلسة واتساب.
-      - name: restore state (legacy plaintext layout)
-        id: restore_legacy
-        if: steps.restore.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            data
-            profiles
-            wa-auth
-          key: nolx-state-${{ github.run_id }}
-          restore-keys: |
-            nolx-state-
       - name: unpack state
-        if: always() && (steps.restore.outputs.cache-matched-key != '' || steps.restore_legacy.outputs.cache-matched-key != '')
+        if: always()
         env:
           STATE_CACHE_KEY: ${{ secrets.STATE_CACHE_KEY }}
         run: bash scripts/state-cache.sh unpack

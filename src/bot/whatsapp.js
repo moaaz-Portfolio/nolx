@@ -287,6 +287,7 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
             const addressed = addressedToBot(msg);
             await onGroupMessage({
               groupJid: jid,
+              groupName: chatScope.subjectOf(jid) || '',
               senderJid,
               senderNumber: chatScope.bareNumber(senderJid),
               senderName: msg.pushName || null,
@@ -472,6 +473,16 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
         }
       } catch (err) {
         logger.warn('واتساب: تحويل أسماء الجروبات فشل —', err.message);
+      }
+      // اسم كل جروب مسموح بيتقرا مرة عند الاتصال: التأكيد بيسمّي الجروب،
+      // والغلط في الجروب الغلط أغلب من الغلط في الفعل.
+      if (typeof sock.groupMetadata === 'function') {
+        for (const jid of chatScope.allowedGroups) {
+          try {
+            const meta = await sock.groupMetadata(jid);
+            if (meta && meta.subject) chatScope.allowGroup(jid, meta.subject);
+          } catch (_) {}
+        }
       }
       return;
     }

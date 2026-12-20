@@ -271,11 +271,94 @@ function createGroupApi({ getSock, logger, ownerNumbers = [], normalize = defaul
     return { action: 'revoke_invite', revoked: true, hasNewLink: !!fresh };
   }
 
-  async function inviteCode(jid) {
+  // لينك الدعوة الحالي. اللينك ده باب دخول، فبيرجع لللي طلبه في الشات الخاص
+  // بس (اللي بينادي بيتصرف في التوصيل)، ومش بيتكتب في اللوج.
+  async function inviteLink(jid) {
     const meta = await metadata(jid);
     await assertBotAdmin(meta);
     const code = await sock().groupInviteCode(jid);
-    return { action: 'invite_code', hasCode: !!code };
+    logger.info(`واتساب: لينك الدعوة اتقرا لجروب ${jid}`);
+    return { action: 'invite_link', code: code || null, hasLink: !!code };
+  }
+
+  // ------- تغيير الجروب نفسه: الاسم والوصف والصورة والكتابة -------
+  async function updateSubject(jid, subject) {
+    const text = String(subject || '').trim();
+    if (!text) throw fail(CODES.BAD_TARGET, 'مفيش اسم جديد');
+    const meta = await metadata(jid);
+    await assertBotAdmin(meta);
+    await sock().groupUpdateSubject(jid, text.slice(0, 100));
+    return { action: 'subject', subject: text.slice(0, 100) };
+  }
+
+  async function updateDescription(jid, description) {
+    const meta = await metadata(jid);
+    await assertBotAdmin(meta);
+    const text = String(description == null ? '' : description).slice(0, 500);
+    await sock().groupUpdateDescription(jid, text || undefined);
+    return { action: 'description', description: text };
+  }
+
+  // الصورة: رابط أو مسار ملف. المكتبة بتاخد وسيط وسائط، والمسار بيتقري هنا.
+  async function updatePhoto(jid, photo) {
+    const meta = await metadata(jid);
+    await assertBotAdmin(meta);
+    const value = String(photo || '').trim();
+    if (!value) throw fail(CODES.BAD_TARGET, 'مفيش صورة محددة');
+    let content;
+    if (/^https?:\/\//i.test(value)) content = { url: value };
+    else {
+      const fs = require('fs');
+      if (!fs.existsSync(value)) throw fail(CODES.BAD_TARGET, 'مش لاقي ملف الصورة ده');
+      content = fs.readFileSync(value);
+    }
+    await sock().updateProfilePicture(jid, content);
+    return { action: 'photo' };
+  }
+
+  // الكتابة: الأدمن بس ولا الكل. نفس الدالة اللي كانت موجودة، بس بأسماء واضحة.
+  async function setAnnouncement(jid, on) {
+    const meta = await metadata(jid);
+    await assertBotAdmin(meta);
+    await sock().groupSettingUpdate(jid, on ? 'announcement' : 'not_announcement');
+    return { action: on ? 'announce' : 'open_group', on: !!on };
+  }
+
+  // ------- طلبات الانضمام -------
+  async function joinRequests(jid) {
+    const meta = await metadata(jid);
+    await assertBotAdmin(meta);
+    const list = await sock().groupRequestParticipantsList(jid);
+    return {
+      action: 'join_requests',
+      requests: (list || []).map((r) => ({ jid: r.jid || '', number: numberIn(r.jid || '') })).filter((r) => r.jid)
+    };
+  }
+
+  async function decideJoinRequest(jid, target, approve) {
+    const meta = await metadata(jid);
+    await assertBotAdmin(meta);
+    const t = await resolvePerson(target, jid);
+    const res = await sock().groupRequestParticipantsUpdate(jid, [t.jid], approve ? 'approve' : 'reject');
+    const status = Array.isArray(res) && res[0] ? String(res[0].status || '') : '';
+    return { action: approve ? 'approve_join' : 'reject_join', target: { jid: t.jid, number: t.number, name: t.name }, status: status || 'sent' };
+  }
+
+  // إضافة عضو: واتساب بيقبلها بس لو الرقم معروف للحساب (عندك محادثة معاه أو
+  // في جهات الاتصال). لو مش معروف بيرجع خطأ، وبنقوله زي ما هو بدل ما ندّعي نجاح.
+  async function addParticipant(jid, target) {
+    const meta = await metadata(jid);
+    await assertBotAdmin(meta);
+    const t = await resolvePerson(target, jid);
+    if (t.isBot) throw fail(CODES.TARGET_SELF, 'ده البوت نفسه');
+    if (t.isOwner) throw fail(CODES.TARGET_OWNER, 'ده صاحب البوت');
+    const res = await sock().groupParticipantsUpdate(jid, [t.jid], 'add');
+    const row = Array.isArray(res) && res[0] ? res[0] : {};
+    const status = String(row.status || '');
+    if (status && status !== '200') {
+      throw fail(CODES.NOT_FOUND, 'واتساب رفض الإضافة — الرقم غالبًا مش معروف للحساب', { status });
+    }
+    return { action: 'add', target: { jid: t.jid, number: t.number, name: t.name }, status: status || 'sent' };
   }
 
   async function mention(jid, text, targets) {
@@ -350,7 +433,13 @@ function createGroupApi({ getSock, logger, ownerNumbers = [], normalize = defaul
       restrictMember: false,
       restrictGroup: true,
       revokeInvite: true,
-      inviteCode: true,
+      inviteLink: true,
+      updateSubject: true,
+      updateDescription: true,
+      updatePhoto: true,
+      announcement: true,
+      joinRequests: true,
+      addParticipant: true,
       mention: true,
       deleteMessage: true,
       pin: true,
@@ -375,7 +464,14 @@ function createGroupApi({ getSock, logger, ownerNumbers = [], normalize = defaul
     restrict,
     announce,
     revokeInvite,
-    inviteCode,
+    inviteLink,
+    updateSubject,
+    updateDescription,
+    updatePhoto,
+    setAnnouncement,
+    joinRequests,
+    decideJoinRequest,
+    addParticipant,
     mention,
     deleteMessage,
     pin,

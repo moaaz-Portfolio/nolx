@@ -460,7 +460,26 @@ function createFakeWhatsAppSocket({ lidFor = {}, groups = {}, me = '994400000000
       return 'NEW-INVITE-CODE';
     },
     async groupInviteCode(jid) {
+      state.groupOps.push({ jid, action: 'invite_code' });
       return 'INVITE-CODE';
+    },
+    async groupUpdateSubject(jid, subject) {
+      state.groupOps.push({ jid, action: 'subject', subject });
+      if (groupState[jid]) groupState[jid].subject = subject;
+    },
+    async groupUpdateDescription(jid, description) {
+      state.groupOps.push({ jid, action: 'description', description });
+    },
+    async updateProfilePicture(jid, content) {
+      state.groupOps.push({ jid, action: 'photo', kind: typeof content });
+    },
+    async groupRequestParticipantsList(jid) {
+      state.groupOps.push({ jid, action: 'join_list' });
+      return [{ jid: '201000000007@s.whatsapp.net' }];
+    },
+    async groupRequestParticipantsUpdate(jid, ids, action) {
+      state.groupOps.push({ jid, action: `join_${action}`, ids: [...ids] });
+      return ids.map((id) => ({ status: '200', jid: id }));
     },
     async groupFetchAllParticipating() {
       const out = {};

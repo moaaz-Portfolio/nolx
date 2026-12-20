@@ -345,6 +345,16 @@ const jobs = {
 const GROUP_VERBS = {
   kick: 'طرد',
   ban: 'طرد وحظر',
+  subject: 'تغيير اسم الجروب',
+  description: 'تغيير وصف الجروب',
+  photo: 'تغيير صورة الجروب',
+  announce: 'قفل الكتابة للأدمن',
+  open_group: 'فتح الكتابة للكل',
+  approve_join: 'قبول طلب انضمام',
+  reject_join: 'رفض طلب انضمام',
+  add: 'إضافة عضو',
+  invite_link: 'عرض لينك الدعوة',
+  join_requests: 'عرض طلبات الانضمام',
   block: 'حظر',
   unblock: 'فك حظر',
   restrict: 'تقييد',
@@ -417,12 +427,12 @@ const services = {
 
   // ------------- أوامر الجروب -------------
   // كل سطر هنا بيتقال في الجروب، فمخاطبة مباشرة ومفيش أي لغة داخلية.
-  groupConfirmRequest: ({ actions = [], minutes = 2 } = {}) => {
+  groupConfirmRequest: ({ actions = [], minutes = 2, group = '' } = {}) => {
     const list = actions
       .map((a) => `• ${GROUP_VERBS[a.action] || 'أمر'}${a.target ? ' ' + String(a.target) : ''}`)
       .join('\n');
     return [
-      'هعمل ده:',
+      group ? `هعمل ده في «${group}»:` : 'هعمل ده:',
       list,
       '',
       'رد «أيوه» لو ده اللي عايزه، أو «لأ» لو مش عايزه.',
@@ -433,6 +443,19 @@ const services = {
   groupCancelled: 'تمام، لغيت الطلب. مفيش حاجة اتنفذت.',
   groupCantRead: 'مش فاهم الرسالة دي كأمر. اكتبها أوضح، زي: اطرد محمد.',
   groupNotAnOrder: 'دي مش أمر إداري، فمفيش حاجة هتتنفذ.',
+  // لينك الدعوة بيتقال في الشات الخاص بس، ومفيش نسخة منه في الجروب.
+  groupInviteLink: ({ link = '' } = {}) => [
+    `لينك الدعوة: ${link}`,
+    'اللينك ده باب دخول الجروب، فمتبعتوش لحد مش عايزه يدخل.'
+  ].join('\n'),
+  groupJoinRequests: ({ requests = [] } = {}) => {
+    if (!requests.length) return 'مفيش طلبات انضمام مستنية.';
+    return ['طلبات الانضمام المستنية:', ...requests.map((r) => `• ${r.number || r.jid || ''}`)].join('\n');
+  },
+  groupInviteNotSent: () => 'مقدرتش أبعتلك لينك الدعوة في الخاص. مش هبعته هنا؛ جرّب تطلبه تاني.',
+  groupInviteSent: ({ hasLink = false } = {}) => (hasLink
+    ? 'لينك الدعوة بعته لك في الخاص، مش في الجروب.'
+    : 'مقدرتش أجيب لينك الدعوة دلوقتي.'),
   groupWarn: ({ name = '', count = 1, limit = 3 } = {}) => `تحذير لـ ${name} (${count} من ${limit}).`,
   groupWarnRemoved: ({ name = '', count = 3, limit = 3 } = {}) => `${name} وصل ${count} من ${limit} تحذيرات، فطردته.`,
   groupWarnThreshold: ({ name = '', count = 1, limit = 3 } = {}) => `وصل تحذير ${name} للحد (${limit}). أطرده؟ رد «أيوه» أو «لأ».`,
@@ -505,6 +528,10 @@ const SAMPLES = {
   'services.scheduledDone': { text: 'خلصت' },
   'services.groupConfirmRequest': { actions: [{ action: 'kick', target: 'محمد' }], minutes: 2 },
   'services.groupDone': { actions: ['kick', 'mention'] },
+  'services.groupInviteLink': { link: 'https://chat.whatsapp.com/XXXX' },
+  'services.groupInviteSent': { hasLink: true },
+  'services.groupInviteNotSent': {},
+  'services.groupJoinRequests': { requests: [{ number: '201000000007' }] },
   'services.groupWarn': { name: 'محمد', count: 1, limit: 3 },
   'services.groupWarnThreshold': { name: 'محمد', count: 3, limit: 3 },
   'services.groupWarnRemoved': { name: 'محمد', count: 3, limit: 3 },

@@ -198,6 +198,8 @@ async function main() {
     warnings: groupWarnings,
     // الرد بيرجع للجروب نفسه، بمفتاح الشات اللي القناة بتفهمه.
     send: (jid, text) => channels.sendMessage(chatKeyOf(jid), text),
+    // بلاغات الجروب (لينك الدعوة، الرفض، القراءة) بتروح لشات صاحبه هو.
+    notifyOwner,
     note: waNote
   });
   groupCommandsRef = groupCommands;

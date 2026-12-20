@@ -17,7 +17,11 @@
 // هو اللي بيقفل الباب فعلاً، والأداة بتقول كده بصراحة بدل ما تدّعي حظر.
 const copy = require('../bot/copy');
 
-const ACTIONS = ['remove', 'mention', 'reset_link', 'block', 'unblock', 'warn', 'warnings', 'reset_warnings'];
+const ACTIONS = [
+  'remove', 'mention', 'reset_link', 'block', 'unblock', 'warn', 'warnings', 'reset_warnings',
+  'subject', 'description', 'photo', 'announce', 'open_group',
+  'join_requests', 'approve_join', 'reject_join', 'add', 'invite_link'
+];
 
 function deps(ctx) {
   const wa = (ctx.config && ctx.config.whatsapp) || {};
@@ -172,6 +176,43 @@ async function resetWarnings(args, d) {
   }
 }
 
+async function simple(args, d, run, ok) {
+  try {
+    const res = await run();
+    return ok(res || {});
+  } catch (err) {
+    return copy.services.groupFailure({ code: err.code || '' });
+  }
+}
+
+function joinList(args, d) {
+  return simple(args, d, () => d.api.joinRequests(d.groupJid), (res) => {
+    const list = (res.requests || []).map((r) => `• ${r.number || r.jid}`);
+    return list.length ? [`طلبات الانضمام في ${d.groupName}:`, ...list].join('\n') : `مفيش طلبات انضمام في ${d.groupName}.`;
+  });
+}
+
+function joinDecide(args, d, approve) {
+  const target = String(args.target || '').trim();
+  if (!target) return copy.services.groupFailure({ code: 'bad_target' });
+  return simple(args, d,
+    () => (approve ? d.api.decideJoinRequest(d.groupJid, target, true) : d.api.decideJoinRequest(d.groupJid, target, false)),
+    () => (approve ? `قبلت ${target} في ${d.groupName}.` : `رفضت طلب ${target} في ${d.groupName}.`));
+}
+
+function addMember(args, d) {
+  const target = String(args.target || '').trim();
+  if (!target) return copy.services.groupFailure({ code: 'bad_target' });
+  return simple(args, d, () => d.api.addParticipant(d.groupJid, target),
+    (res) => `ضفت ${(res.target && (res.target.number || res.target.name)) || target} لـ ${d.groupName}.`);
+}
+
+function inviteLink(args, d) {
+  return simple(args, d, () => d.api.inviteLink(d.groupJid), (res) => (res.code
+    ? copy.services.groupInviteLink({ link: `https://chat.whatsapp.com/${res.code}` })
+    : 'مقدرتش أجيب لينك الدعوة دلوقتي.'));
+}
+
 module.exports = {
   name: 'whatsapp_group',
   description: 'أوامر واتساب من شاتك أنت: طرد عضو من الجروب (remove)، حظر رقم (block) أو فك الحظر (unblock)، منشن عضو (mention)، أو تصفير لينك الدعوة (reset_link). الطرد والحظر وتصفير اللينك بيطلبوا موافقتك قبل التنفيذ.',
@@ -181,7 +222,7 @@ module.exports = {
   retryable: false,
   riskFor(args) {
     const a = String((args && args.action) || '');
-    if (a === 'mention' || a === 'warnings') return 1;
+    if (a === 'mention' || a === 'warnings' || a === 'invite_link' || a === 'join_requests') return 1;
     if (a === 'unblock' || a === 'warn' || a === 'reset_warnings') return 2;
     return 3;
   },
@@ -210,6 +251,16 @@ module.exports = {
     if (action === 'block') return blockTarget(args, d);
     if (action === 'unblock') return unblockTarget(args, d);
     if (action === 'warn') return warnTarget(args, d);
+    if (action === 'subject') return simple(args, d, () => d.api.updateSubject(d.groupJid, args.text || args.target), (r) => `اسم ${d.groupName} بقى «${r.subject}».`);
+    if (action === 'description') return simple(args, d, () => d.api.updateDescription(d.groupJid, args.text || ''), () => `وصف ${d.groupName} اتغير.`);
+    if (action === 'photo') return simple(args, d, () => d.api.updatePhoto(d.groupJid, args.target || args.text), () => `صورة ${d.groupName} اتغيرت.`);
+    if (action === 'announce') return simple(args, d, () => d.api.setAnnouncement(d.groupJid, true), () => `الكتابة في ${d.groupName} بقت للأدمن بس.`);
+    if (action === 'open_group') return simple(args, d, () => d.api.setAnnouncement(d.groupJid, false), () => `الكتابة في ${d.groupName} بقت للكل.`);
+    if (action === 'join_requests') return joinList(args, d);
+    if (action === 'approve_join') return joinDecide(args, d, true);
+    if (action === 'reject_join') return joinDecide(args, d, false);
+    if (action === 'add') return addMember(args, d);
+    if (action === 'invite_link') return inviteLink(args, d);
     if (action === 'warnings') return listWarnings(args, d);
     if (action === 'reset_warnings') return resetWarnings(args, d);
     return resetLink(args, d);

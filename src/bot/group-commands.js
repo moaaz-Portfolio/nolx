@@ -36,7 +36,7 @@ function parseJsonObject(text) {
 
 const ORDER_SYSTEM = [
   'بتقرا رسالة مكتوبة في جروب واتساب، ومهمتك تحوّلها لأمر إداري.',
-  'الأوامر المتاحة: kick (طرد من الجروب)، ban (طرد وحظر مع بعض)، block (حظر الرقم: مبيعدرش يبعت للبوت في الخاص)، unblock (فك الحظر)، restrict (تقييد)، revoke (تصفير لينك الدعوة عشان اللي اتطرد ميرجعش باللينك القديم)، mention (منشن)، delete (مسح رسالة)، pin (تثبيت رسالة).',
+  'الأوامر المتاحة: kick (طرد)، ban (طرد وحظر مع بعض)، block (حظر الرقم)، unblock (فك الحظر)، restrict (تقييد)، revoke (تصفير لينك الدعوة)، mention (منشن)، delete (مسح رسالة)، pin (تثبيت رسالة)، warn (تحذير)، warnings (اعرض التحذيرات)، reset_warn (صفّر تحذيرات)، subject (غيّر اسم الجروب)، description (غيّر وصف الجروب)، photo (غيّر صورة الجروب)، announce (اقفل الكتابة للأدمن)، open_group (افتح الكتابة للكل)، approve_join (اقبل طلب انضمام)، reject_join (ارفض طلب انضمام)، add (ضيف عضو)، invite_link (لينك الدعوة)، join_requests (طلبات الانضمام).',
   'رجّع JSON بس، بالشكل ده: {"actions":[{"action":"kick","target":"اسم أو رقم"}]}',
   'لو الرسالة فيها أكتر من أمر (مثال: "اطرده واعمله منشن") رجّعهم كلهم في نفس المصفوفة.',
   'لو الرسالة مش أمر إداري، رجّع {"actions":[]}.',
@@ -51,7 +51,7 @@ const CONFIRM_SYSTEM = [
   'التأكيد لازم يكون واضح. لو الرسالة مش بتأكد صراحة، قول new.'
 ].join('\n');
 
-function createGroupCommands({ config, logger, db, provider, authority, groups, warnings, send, note }) {
+function createGroupCommands({ config, logger, db, provider, authority, groups, warnings, send, notifyOwner, note }) {
   const wa = (config && config.whatsapp) || {};
   const g = wa.groups || {};
   const ttlSec = Number(g.confirmTtlSec) > 0 ? Number(g.confirmTtlSec) : 120;
@@ -228,6 +228,16 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
           const cleared = warnings ? warnings.reset(groupJid, t.jid) : 0;
           res = { action: 'reset_warn', target: t, cleared };
         }
+        else if (a.action === 'subject') res = await groups.updateSubject(groupJid, a.text || a.target);
+        else if (a.action === 'description') res = await groups.updateDescription(groupJid, a.text || a.target);
+        else if (a.action === 'photo') res = await groups.updatePhoto(groupJid, a.target || a.text);
+        else if (a.action === 'announce') res = await groups.setAnnouncement(groupJid, true);
+        else if (a.action === 'open_group') res = await groups.setAnnouncement(groupJid, false);
+        else if (a.action === 'join_requests') res = await groups.joinRequests(groupJid);
+        else if (a.action === 'approve_join') res = await groups.decideJoinRequest(groupJid, a.target, true);
+        else if (a.action === 'reject_join') res = await groups.decideJoinRequest(groupJid, a.target, false);
+        else if (a.action === 'add') res = await groups.addParticipant(groupJid, a.target);
+        else if (a.action === 'invite_link') res = await groups.inviteLink(groupJid);
         else if (a.action === 'block') res = await groups.block(a.target, groupJid);
         else if (a.action === 'unblock') res = await groups.unblock(a.target, groupJid);
         else if (a.action === 'revoke') res = await groups.revokeInvite(groupJid);
@@ -267,6 +277,28 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
       // فيه الأرقام نفسها، مش كلمة عامة.
       const lines = [];
       for (const d of done) {
+        // لينك الدعوة باب دخول: بيروح للشات الخاص بس، ومش بيتكتب في الجروب.
+        if (d.result && d.result.action === 'invite_link') {
+          // اللينك بيروح للخاص بس. ولو الإرسال فشل، الجروب مش بيتقال له إنه
+          // اتبعت: الكلمة اللي بتقول «اتبعت» بتبقى كدبة لو الإرسال وقع.
+          let delivered = false;
+          if (d.result.code && notifyOwner) {
+            try {
+              await notifyOwner(copy.services.groupInviteLink({ link: `https://chat.whatsapp.com/${d.result.code}` }));
+              delivered = true;
+            } catch (err) {
+              logger.warn('جروب: لينك الدعوة ما وصلش للخاص —', err && err.message);
+            }
+          }
+          lines.push(delivered
+            ? copy.services.groupInviteSent({ hasLink: true })
+            : copy.services.groupInviteNotSent());
+          continue;
+        }
+        if (d.result && d.result.action === 'join_requests') {
+          lines.push(copy.services.groupJoinRequests({ requests: d.result.requests || [] }));
+          continue;
+        }
         if (d.result && d.result.action === 'warnings') lines.push(copy.services.groupWarnList({ rows: d.result.rows }));
         else if (d.result && d.result.action === 'reset_warn') {
           const t = d.result.target || {};
@@ -279,7 +311,7 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
     return done;
   }
 
-  async function handle({ groupJid, senderJid, senderNumber, senderName, text, quoted, messageId, mentioned = false, replyToBot = false }) {
+  async function handle({ groupJid, groupName = '', senderJid, senderNumber, senderName, text, quoted, messageId, mentioned = false, replyToBot = false, wakeWord = false }) {
     const copy = require('../bot/copy');
     if (!g.enabled) return { ignored: 'disabled' };
     if (!groups.isGroup(groupJid)) return { ignored: 'not_group' };
@@ -354,11 +386,18 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
     const decision = actions.map((a) => authority.decide({ groupJid, senderNumber, action: a.action }));
     const needsConfirm = decision.some((d) => d.needsConfirmation);
     if (needsConfirm) {
+      // اسم الجروب للتأكيد: من الحدث لو معروف، وإلا من ميتاداتا الجروب دلوقتي.
+      let name = groupName;
+      if (!name && groups && typeof groups.metadata === 'function') {
+        try { const meta = await groups.metadata(groupJid); name = (meta && meta.subject) || ''; } catch (_) {}
+      }
       const id = addPending({ groupJid, senderNumber, actions });
       audit(senderNumber, 'wa.group.confirm_requested', { id, actions });
       await send(groupJid, copy.services.groupConfirmRequest({
         actions: actions.map((a) => ({ action: a.action, target: a.target })),
-        minutes: Math.max(1, Math.round(ttlSec / 60))
+        minutes: Math.max(1, Math.round(ttlSec / 60)),
+        // التأكيد بيسمّي الجروب: أغلب الغلط بيحصل في الجروب الغلط مش في الفعل.
+        group: name || ''
       }));
       return { handled: 'confirm_requested', id, actions };
     }

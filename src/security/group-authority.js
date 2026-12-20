@@ -27,6 +27,19 @@ const ACTIONS = {
   warnings: { risk: 1, person: false, verb: 'عرض التحذيرات' },
   // تصفير التحذيرات: قرار منه، مش تصليح تلقائي.
   reset_warn: { risk: 2, person: false, verb: 'تصفير التحذيرات' },
+  // تغيير الجروب نفسه: دي أخطر حاجة تتغلط في الجروب الغلط، فتأكيد دايمًا
+  // والتأكيد بيسمّي الجروب.
+  subject: { risk: 3, person: true, verb: 'تغيير اسم الجروب' },
+  description: { risk: 3, person: true, verb: 'تغيير وصف الجروب' },
+  photo: { risk: 3, person: true, verb: 'تغيير صورة الجروب' },
+  announce: { risk: 3, person: true, verb: 'قفل الكتابة للأدمن' },
+  open_group: { risk: 3, person: true, verb: 'فتح الكتابة للكل' },
+  approve_join: { risk: 3, person: true, verb: 'قبول طلب انضمام' },
+  reject_join: { risk: 3, person: true, verb: 'رفض طلب انضمام' },
+  add: { risk: 3, person: true, verb: 'إضافة عضو' },
+  // قراءة اللينك والطلبات مش فعل، بس اللينك باب دخول فبيتبعت للخاص بس.
+  invite_link: { risk: 1, person: false, verb: 'عرض لينك الدعوة' },
+  join_requests: { risk: 1, person: false, verb: 'عرض طلبات الانضمام' },
   delete: { risk: 2, person: false, verb: 'مسح رسالة' },
   pin: { risk: 2, person: false, verb: 'تثبيت رسالة' },
   // تصفير لينك الدعوة مش فعل على شخص، بس هو اللي بيخلي الطرد يسد الباب:

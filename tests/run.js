@@ -5845,6 +5845,9 @@ module.exports = {
     const inbound = [];
     const notes = [];
     const sent = [];
+    // بلاغات صاحب البوت في الخاص: منفصلة عن رسايل الجروب، عشان الاختبار
+    // يفرّق بين اللي الجروب شافه واللي هو شافه.
+    const ownerNotes = [];
     const h = {
       reply: () => JSON.stringify({ actions: [{ action: 'kick', target: 'محمد' }] }),
       failSend: false
@@ -5883,10 +5886,16 @@ module.exports = {
         sent.push({ jid, text });
         return { message_id: 'X' };
       },
+      // اللي بيوصل لصاحبه في الخاص. failNotify بتحاكي فشل الإرسال نفسه.
+      notifyOwner: async (text) => {
+        if (h.failNotify) throw new Error('owner send failed');
+        ownerNotes.push(text);
+        return { message_id: 'N' };
+      },
       note: (a, d) => notes.push(`${a} ${d || ''}`)
     });
     ref = commands;
-    Object.assign(h, { fake, store, provider, modelCalls, inbound, notes, sent, scope, authority, api, wa, commands, config, warnings, dbFile });
+    Object.assign(h, { fake, store, provider, modelCalls, inbound, notes, sent, ownerNotes, scope, authority, api, wa, commands, config, warnings, dbFile });
     return h;
   }
 
@@ -6315,6 +6324,50 @@ module.exports = {
     assert.strictEqual(h.fake.state.groupOps.filter((o) => o.action === 'remove').length, 0,
       'قائد تاني طرد من غير سؤال: الأتمتة دي لصاحب البوت بس');
     assert.ok(h.sent.some((s) => s.text.includes('أيوه')), 'لازم يسأل قبل الطرد: ' + JSON.stringify(h.sent.slice(-3)));
+    h.store.db.close();
+    h.wa.stop();
+  });
+
+  await test('١٩٣. أدوات إدارة الجروب: الاسم بيتأكد باسم الجروب، واللينك بيروح للخاص مش للجروب', async () => {
+    const h = groupFixture();
+    await h.wa.start();
+    const toBot = [`${WA_BOT}@s.whatsapp.net`];
+    const replyToBot = { quotedId: 'BOT-MSG-11', quotedParticipant: `${WA_BOT}@s.whatsapp.net` };
+    const order = async (text, id) => {
+      h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text, id, participant: `${WA_OWNER}@s.whatsapp.net`, mentions: toBot })] });
+      await sleep(250);
+    };
+
+    h.reply = () => JSON.stringify({ actions: [{ action: 'subject', text: 'اسم جديد' }] });
+    await order('غير اسم الجروب', 'AD1');
+    const confirm = h.sent.find((x) => x.text.includes('أيوه'));
+    assert.ok(confirm, 'مفيش تأكيد: ' + JSON.stringify(h.sent));
+    assert.ok(confirm.text.includes('جروب العيلة'), 'التأكيد مش بيسمّي الجروب: ' + confirm.text);
+    assert.strictEqual(h.fake.state.groupOps.filter((o) => o.action === 'subject').length, 0, 'الاسم اتغير قبل التأكيد');
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'أيوه', id: 'AD2', participant: `${WA_OWNER}@s.whatsapp.net`, ...replyToBot })] });
+    await sleep(300);
+    assert.strictEqual(h.fake.state.groupOps.filter((o) => o.action === 'subject').length, 1, 'الاسم ما اتغيرش بعد التأكيد');
+
+    h.reply = () => JSON.stringify({ actions: [{ action: 'invite_link' }] });
+    const sentBefore = h.sent.length;
+    await order('هات لينك الدعوة', 'AD3');
+    const groupMsgs = h.sent.slice(sentBefore).filter((x) => x.jid === WA_GROUP);
+    assert.ok(groupMsgs.every((m) => !m.text.includes('chat.whatsapp.com')), 'اللينك اتبعت في الجروب: ' + JSON.stringify(groupMsgs));
+    assert.ok(h.ownerNotes.some((n) => n.includes('chat.whatsapp.com')), 'اللينك ما وصلش للخاص');
+    assert.ok(groupMsgs.some((m) => m.text.includes('الخاص')), 'مفيش كلمة تقول إنه بعته في الخاص');
+    // وفشل الإرسال للخاص: الجروب ما يتقالهوش إنه اتبعت.
+    h.failNotify = true;
+    const beforeFail = h.sent.length;
+    await order('هات لينك الدعوة', 'AD3b');
+    const afterFail = h.sent.slice(beforeFail).filter((x) => x.jid === WA_GROUP);
+    assert.ok(afterFail.every((m) => !/بعته لك|اتبعت/.test(m.text)), 'الجروب اتقاله إن اللينك اتبعت وهو ما اتبعتش: ' + JSON.stringify(afterFail));
+    assert.ok(afterFail.some((m) => m.text.includes('مقدرتش')), 'مفيش كلمة بتقول إن الإرسال فشل: ' + JSON.stringify(afterFail));
+    assert.ok(afterFail.every((m) => !m.text.includes('chat.whatsapp.com')), 'اللينك اتبعت في الجروب بعد الفشل');
+    h.failNotify = false;
+
+    h.reply = () => JSON.stringify({ actions: [{ action: 'join_requests' }] });
+    await order('فيه طلبات انضمام؟', 'AD4');
+    assert.ok(h.sent.some((x) => x.text.includes('201000000007')), 'طلبات الانضمام مش ظاهرة: ' + JSON.stringify(h.sent.slice(-2)));
     h.store.db.close();
     h.wa.stop();
   });

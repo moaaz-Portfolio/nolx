@@ -285,7 +285,11 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
     // مش كلمة في قايمة ومش تقدير الموديل: الحقيقة دي بتتقرا من الرسالة نفسها
     // في القناة (mentionedJid / صاحب الرسالة المردود عليها). رسالة عادية في
     // الجروب — حتى من رقم صاحب البوت — مبتوصلش للموديل ولا بتعمل حاجة.
-    if (!mentioned && !replyToBot) return { ignored: 'not_addressed' };
+    // لو فيه طلب مستني تأكيد من نفس الرقم في نفس الجروب، فالبوت هو اللي سأل،
+    // وأي رد منه هو إجابة على السؤال — مش محتاج منشن ولا رد على الرسالة. قبل
+    // كده البوت كان بيقول «رد «أيوه»» و«أيوه» عادية كانت بتتقفل كـnot_addressed
+    // والطلب يموت بعد دقيقتين.
+    if (!mentioned && !replyToBot && !pendingFor(groupJid, senderNumber)) return { ignored: 'not_addressed' };
 
     // ١) الحاجز: مين يحق له يأمر. مفيش موديل، مفيش رد، مفيش تنفيذ.
     if (!authority.isCommander({ groupJid, senderNumber })) {

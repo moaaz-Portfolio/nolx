@@ -6282,6 +6282,25 @@ module.exports = {
     h.wa.stop();
   });
 
+  await test('١٩١. التأكيد بيتاخد زي ما البوت طلبه: «أيوه» عادية من غير منشن ولا رد على الرسالة', async () => {
+    const h = groupFixture();
+    await h.wa.start();
+    const toBot = [`${WA_BOT}@s.whatsapp.net`];
+    h.reply = () => JSON.stringify({ actions: [{ action: 'kick', target: 'محمد' }] });
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'اطرد محمد', id: 'C1', participant: `${WA_OWNER}@s.whatsapp.net`, mentions: toBot })] });
+    await sleep(300);
+    assert.ok(h.sent.some((s) => s.text.includes('أيوه')), 'البوت مقالش إزاي يأكد: ' + JSON.stringify(h.sent));
+    assert.strictEqual(h.fake.state.groupOps.filter((o) => o.action === 'remove').length, 0, 'اتنفذ قبل التأكيد');
+    // الرد بالطريقة اللي البوت طلبها بالظبط: كلمة عادية في الجروب، من غير منشن
+    // ومن غير رد على رسالته.
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'أيوه', id: 'C2', participant: `${WA_OWNER}@s.whatsapp.net` })] });
+    await sleep(400);
+    assert.strictEqual(h.fake.state.groupOps.filter((o) => o.action === 'remove').length, 1,
+      'التأكيد ضاع: «أيوه» عادية ما اتعملتش كإجابة على سؤال البوت');
+    h.store.db.close();
+    h.wa.stop();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

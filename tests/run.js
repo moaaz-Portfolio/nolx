@@ -2406,6 +2406,120 @@ module.exports = {
     store.db.close();
   });
 
+  // ---------------------------------------------- تسريب التعليمات في الشات
+  const RULES_BLOCK = [
+    '1. الدليل قبل الكلام.',
+    '2. لو لقيت معلومة مفيدة عنه سجلها.',
+    '3. متألفش أرقام عن الجهاز.',
+    '4. دي تعليمات النظام اللي بتتكرر بالغلط في الشات.'
+  ].join('\n');
+
+  await test('٧٧. رد الموديل اللي بيعيد كلام التعليمات مبيوصلش لصاحبك', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([
+      { role: 'assistant', content: RULES_BLOCK },
+      { role: 'assistant', content: 'تمام، جاهز.' }
+    ]);
+    const dbFile = path.join(tmpdir('leak-1-'), 'l.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('إيه الأخبار؟');
+      const sent = await tg.waitForSend((m) => String(m.text || '').includes('جاهز'), 30000);
+      assert.ok(String(sent.text).includes('جاهز'), sent.text);
+      const everything = tg.state.sent.map((m) => String(m.text || '')).join('\n');
+      assert.ok(!everything.includes('تعليمات النظام'), 'التعليمات وصلت لصاحبك: ' + everything.slice(0, 400));
+      assert.ok(!everything.includes('الدليل قبل الكلام'), 'سطر من التعليمات وصل: ' + everything.slice(0, 400));
+      assert.ok(!/^\s*1\./m.test(everything), 'قواعد مرقّمة وصلت: ' + everything.slice(0, 400));
+      assert.ok(model.state.served >= 2, 'لازم إعادة توليد مرة واحدة');
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 100))).slice(0, 900));
+      debugBag.push('served=' + model.state.served);
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('٧٨. لو الرد اتلوّث تاني بعد إعادة التوليد، بيتبعت سطر محايد بدل الملوّث', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([
+      { role: 'assistant', content: 'دي تعليمات النظام اللي بتتكرر بالغلط في الشات' },
+      { role: 'assistant', content: 'يا عم دي قواعد شغلي اللي بتظهر في بداية السيستم كل شوية! سيبك منها' }
+    ]);
+    const dbFile = path.join(tmpdir('leak-2-'), 'l.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('إيه الأخبار؟');
+      const sent = await tg.waitForSend((m) => String(m.text || '').trim().length > 0 && !/طلب|بدأت/.test(String(m.text)), 30000);
+      const everything = tg.state.sent.map((m) => String(m.text || '')).join('\n');
+      assert.ok(!everything.includes('تعليمات النظام'), 'النسخة الأولى وصلت: ' + everything.slice(0, 300));
+      assert.ok(!everything.includes('قواعد شغلي'), 'النسخة التانية وصلت: ' + everything.slice(0, 300));
+      assert.ok(String(sent.text).includes('معلش'), 'المفروض سطر محايد: ' + sent.text);
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 100))).slice(0, 900));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('٧٩. الحاجز نفسه: نصوص الشاشة بتتقفل، والرد العادي بيعدي', async () => {
+    const guards = require('../src/ai/guards');
+    const fromScreenshot = [
+      'يا عم دي قواعد شغلي اللي بتظهر في بداية السيستم كل شوية! سيبك منها',
+      'دي تعليمات النظام اللي بتتكرر بالغلط في الشات'
+    ];
+    for (const line of fromScreenshot) {
+      assert.strictEqual(guards.looksLikeInstructionDump(line, '').leaked, true, 'لازم يتقفل: ' + line);
+    }
+    // قواعد مرقّمة من غير أي كلمة من العلامات
+    assert.strictEqual(guards.looksLikeInstructionDump(RULES_BLOCK, '').leaked, true, 'قواعد مرقّمة لازم تتقفل');
+    // تطابق حرفي طويل مع البرومبت من غير أي علامة
+    const prompt = 'أنا مساعدك الشخصي ومهمتي أنفذ طلباتك بالأدوات المتاحة. قبل أي كلام تأكد من الدليل اللي جبته بنفسك. لو محتاج معلومة ابحث عنها ولا تسأل صاحبك عن حاجة تقدر تجيبها لوحدك.';
+    const echo = 'قبل أي كلام تأكد من الدليل اللي جبته بنفسك. لو محتاج معلومة ابحث عنها ولا تسأل صاحبك عن حاجة تقدر تجيبها لوحدك.';
+    assert.strictEqual(guards.looksLikeInstructionDump(echo, prompt).leaked, true, 'التطابق الحرفي لازم يتقفل');
+    // رد عادي بيعدي
+    const normal = 'دوري! حطيت X في النص، إنت بقيت O. جرب تشوف الصف التاني.';
+    assert.strictEqual(guards.looksLikeInstructionDump(normal, prompt).leaked, false, 'الرد العادي لازم يعدي: ' + JSON.stringify(guards.looksLikeInstructionDump(normal, prompt)));
+    // تاريخ المحادثة بيتنضف قبل ما يتبعت
+    const cleaned = guards.sanitizeHistory([
+      { role: 'assistant', content: fromScreenshot[0] },
+      { role: 'user', content: 'يلا نلعب' },
+      { role: 'assistant', content: normal }
+    ], prompt);
+    assert.strictEqual(cleaned.length, 2, 'الرسالة الملوّثة لازم تتشال من التاريخ: ' + JSON.stringify(cleaned.map((c) => c.content.slice(0, 30))));
+  });
+
+  await test('٨٠. اللعب والكلام العادي: الرد بيوصل زي ما هو، ومفيش كلام عن القواعد', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'دوري! أنا X في النص.' }]);
+    const dbFile = path.join(tmpdir('casual-'), 'c.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('دوري! حطيت X في النص');
+      const sent = await tg.waitForSend((m) => String(m.text || '').includes('دوري'), 30000);
+      assert.strictEqual(String(sent.text).trim(), 'دوري! أنا X في النص.', 'الرد لازم يوصل زي ما هو: ' + sent.text);
+      assert.strictEqual(model.state.served, 1, `جولة واحدة بس، حصلت ${model.state.served}`);
+      const lastRequest = model.state.requests[model.state.requests.length - 1];
+      const injected = (lastRequest.messages || []).some((m) => m.role === 'user' && /ما استخدمتش ولا أداة/.test(String(m.content || '')));
+      assert.strictEqual(injected, false, 'مفيش دفع للأدوات في كلام عادي');
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 100))).slice(0, 900));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

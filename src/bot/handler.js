@@ -4,6 +4,7 @@
 // بينادوا نفس الدالة، فالنتيجة: نفس إنشاء المهمة، نفس حلقة الأدوات، نفس
 // بوابة الموافقة، ونفس قاعدة "رسالة داخلة = رد واحد خارج".
 const control = require('../services/control');
+const { looksLikeInstructionDump, NEUTRAL } = require('../ai/guards');
 
 // كلمات الإيقاف بالكلام العادي. مطابقة الكلمة كاملة بس، عشان "بس" في وسط جملة
 // متبقاش إيقاف.
@@ -162,7 +163,13 @@ function createHandler({
           });
         } catch (_) {}
       }
-      const reply = res.text && res.text.trim() ? res.text : 'خلصت، ومفيش حاجة أقولها.';
+      // حاجز أخير قبل الإرسال: لو أي مسار رجّع نص فيه تعليمات البوت،
+      // مبيتبعتش ومبيتحفظش. الحاجز الأساسي في الوكيل، وده شبكة تانية.
+      const leaked = looksLikeInstructionDump(res.text || '');
+      const reply = leaked.leaked
+        ? NEUTRAL
+        : (res.text && res.text.trim() ? res.text : 'خلصت، ومفيش حاجة أقولها.');
+      if (leaked.leaked) logger.warn('handler: رد فيه تعليمات داخلية — اتبدل بسطر محايد (' + leaked.reason + ')');
       if (res.silent) {
         // الإيقاف: أمر /stop (أو كلمة وقف) هو الرد نفسه. مفيش رد تاني.
         await reporter.finish('');

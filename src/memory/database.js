@@ -263,26 +263,70 @@ CREATE TABLE IF NOT EXISTS chat_resume (
   nudged_at TEXT
 );
 
-CREATE TABLE IF NOT EXISTS open_loops (
+-- النتائج المفتوحة: كل طلب أو وعد أو سؤال ليه صف واحد هنا، وهو مصدر الحقيقة
+-- الوحيد للحاجات اللي لسه مفتوحة. الجدول ده بديل open_loops، ومش جدول تاني
+-- جنبه: نفس الصفوف، بس بمالك ومرساة وإضافات واعتماديات ووقت نظرة جاية.
+--
+--   owner   مين دوره: user | world | assistant
+--   anchor  الرسالة اللي الطلب جاي منها (conversation_id + anchor_message_id)
+--   updates سجل ملحق في outcome_updates، مش في دماغ البوت
+--   links   الاعتماديات في outcome_links
+CREATE TABLE IF NOT EXISTS outcomes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   chat_id TEXT NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'telegram',
+  conversation_id INTEGER,
+  anchor_message_id INTEGER,
   task_id INTEGER,
-  kind TEXT NOT NULL DEFAULT 'unfinished',
-  summary TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'request',
+  owner TEXT NOT NULL DEFAULT 'user',
+  title TEXT NOT NULL,
   ask TEXT,
-  due_at TEXT NOT NULL,
-  expires_at TEXT,
+  reason TEXT,
+  stakes TEXT NOT NULL DEFAULT 'normal',
   status TEXT NOT NULL DEFAULT 'open',
+  next_look_at TEXT NOT NULL,
+  look_interval_min INTEGER NOT NULL DEFAULT 120,
   nudges INTEGER NOT NULL DEFAULT 0,
   attempts INTEGER NOT NULL DEFAULT 0,
   declined INTEGER NOT NULL DEFAULT 0,
+  quiet INTEGER NOT NULL DEFAULT 0,
   last_nudge_at TEXT,
+  asked_at TEXT,
+  expires_at TEXT,
   closed_reason TEXT,
   created_at TEXT NOT NULL,
+  updated_at TEXT,
   closed_at TEXT
 );
 
-CREATE INDEX IF NOT EXISTS idx_open_loops_due ON open_loops (status, due_at);
+CREATE INDEX IF NOT EXISTS idx_outcomes_due ON outcomes (status, next_look_at);
+CREATE INDEX IF NOT EXISTS idx_outcomes_chat ON outcomes (chat_id, status);
+
+-- سجل النتيجة: قرار، أو نتيجة، أو ملاحظة، أو حاجز، أو رد من صاحبه. بيضاف
+-- ومبيتعدلش، فإعادة التشغيل مابتضيعش اللي اتعرف قبلها.
+CREATE TABLE IF NOT EXISTS outcome_updates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  outcome_id INTEGER NOT NULL,
+  ts TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  text TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'assistant',
+  task_id INTEGER,
+  -- رسالة صاحبه اللي الإضافة دي جاية منها، لو كانت رد في الشات
+  message_id INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_outcome_updates ON outcome_updates (outcome_id, id);
+
+-- نتيجة مستنية نتيجة تانية. المعلّق بيبان معلّق، ومش بيتكلم عنه البوت
+-- كأنه شغال.
+CREATE TABLE IF NOT EXISTS outcome_links (
+  outcome_id INTEGER NOT NULL,
+  depends_on_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (outcome_id, depends_on_id)
+);
 
 CREATE TABLE IF NOT EXISTS sessions (
   k TEXT PRIMARY KEY,
@@ -342,11 +386,58 @@ function migrate(db) {
   addColumn('users', "channel TEXT DEFAULT 'telegram'");
   // إيقاع المتابعة: مستعجل ولا عادي
   addColumn('chat_resume', "bucket TEXT NOT NULL DEFAULT 'normal'");
-  // الأسئلة المعلّقة: كام مرة اتسأل، وهل اترفض
-  addColumn('open_loops', 'attempts INTEGER NOT NULL DEFAULT 0');
-  addColumn('open_loops', 'declined INTEGER NOT NULL DEFAULT 0');
   // الشغل الطويل: القناة اللي الشغل جاي منها
   addColumn('jobs', "channel TEXT NOT NULL DEFAULT 'telegram'");
+  // outcomes على قاعدة قديمة كانت فيها open_loops: الأعمدة الجديدة بتتضاف
+  // واحدة واحدة، والصفوف القديمة بتتنقل لو الجدول القديم لسه موجود.
+  addColumn('outcomes', "channel TEXT NOT NULL DEFAULT 'telegram'");
+  addColumn('outcomes', 'conversation_id INTEGER');
+  addColumn('outcomes', 'anchor_message_id INTEGER');
+  addColumn('outcomes', "owner TEXT NOT NULL DEFAULT 'user'");
+  addColumn('outcomes', 'reason TEXT');
+  addColumn('outcomes', "stakes TEXT NOT NULL DEFAULT 'normal'");
+  addColumn('outcomes', 'next_look_at TEXT');
+  addColumn('outcomes', 'look_interval_min INTEGER NOT NULL DEFAULT 120');
+  addColumn('outcomes', 'attempts INTEGER NOT NULL DEFAULT 0');
+  addColumn('outcomes', 'declined INTEGER NOT NULL DEFAULT 0');
+  addColumn('outcomes', 'quiet INTEGER NOT NULL DEFAULT 0');
+  addColumn('outcomes', 'asked_at TEXT');
+  addColumn('outcomes', 'updated_at TEXT');
+  addColumn('outcome_updates', 'message_id INTEGER');
+  migrateLoops(db);
+}
+
+// open_loops بقى اسم قديم لنفس الجدول. الصفوف بتتنقل مرة واحدة، والاسم
+// القديم بيفضل view للقراءة بس عشان أي كود قديم أو فرع لسه بيقرا منه.
+function migrateLoops(db) {
+  let legacy = null;
+  try {
+    legacy = db.get("SELECT type FROM sqlite_master WHERE name = 'open_loops'");
+  } catch (_) {
+    return;
+  }
+  if (legacy && legacy.type === 'table') {
+    try {
+      db.exec(`INSERT OR IGNORE INTO outcomes
+        (id, chat_id, task_id, kind, title, ask, next_look_at, expires_at, status, nudges,
+         attempts, declined, last_nudge_at, closed_reason, created_at, closed_at, owner, updated_at)
+        SELECT id, chat_id, task_id, kind, summary, ask, due_at, expires_at, status, nudges,
+               attempts, declined, last_nudge_at, closed_reason, created_at, closed_at,
+               CASE kind WHEN 'question' THEN 'user' WHEN 'unfinished' THEN 'user' ELSE 'assistant' END,
+               created_at
+        FROM open_loops`);
+    } catch (err) {
+      console.error('[db] نقل الحلقات القديمة فشل — بيفضل مكانه: ' + err.message);
+      return;
+    }
+    db.exec('DROP TABLE open_loops');
+  }
+  try {
+    db.exec(`CREATE VIEW IF NOT EXISTS open_loops AS SELECT
+      id, chat_id, task_id, kind, title AS summary, ask, next_look_at AS due_at, expires_at,
+      status, nudges, attempts, declined, last_nudge_at, closed_reason, created_at, closed_at
+      FROM outcomes`);
+  } catch (_) {}
 }
 
 // فحص سريع للقاعدة قبل ما نشتغل عليها. quick_check بيرجع 'ok' لو كل حاجة

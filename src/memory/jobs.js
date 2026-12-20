@@ -182,7 +182,7 @@ function createJobs({ db, config, logger }) {
     const answeredRows = db.all(
       `SELECT j.id FROM jobs j
        WHERE j.status = 'waiting_on_user'
-         AND NOT EXISTS (SELECT 1 FROM open_loops l WHERE l.task_id = j.task_id AND l.status = 'open' AND l.kind = 'question')`
+         AND NOT EXISTS (SELECT 1 FROM outcomes l WHERE l.task_id = j.task_id AND l.status = 'open' AND l.kind = 'question')`
     );
     for (const row of answeredRows) {
       db.run("UPDATE jobs SET status = 'queued', updated_at = ? WHERE id = ?", [now(), row.id]);

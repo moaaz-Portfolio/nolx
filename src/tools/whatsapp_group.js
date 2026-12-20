@@ -20,7 +20,9 @@ const copy = require('../bot/copy');
 const ACTIONS = [
   'remove', 'mention', 'reset_link', 'block', 'unblock', 'warn', 'warnings', 'reset_warnings',
   'subject', 'description', 'photo', 'announce', 'open_group',
-  'join_requests', 'approve_join', 'reject_join', 'add', 'invite_link'
+  'join_requests', 'approve_join', 'reject_join', 'add', 'invite_link',
+  // مفتاح فلتر الشتيمة: لكل جروب، ومش فعل على حد فمفيش تأكيد قبله.
+  'profanity_off', 'profanity_on', 'profanity_status'
 ];
 
 function deps(ctx) {
@@ -222,8 +224,8 @@ module.exports = {
   retryable: false,
   riskFor(args) {
     const a = String((args && args.action) || '');
-    if (a === 'mention' || a === 'warnings' || a === 'invite_link' || a === 'join_requests') return 1;
-    if (a === 'unblock' || a === 'warn' || a === 'reset_warnings') return 2;
+    if (a === 'mention' || a === 'warnings' || a === 'invite_link' || a === 'join_requests' || a === 'profanity_status') return 1;
+    if (a === 'unblock' || a === 'warn' || a === 'reset_warnings' || a === 'profanity_off' || a === 'profanity_on') return 2;
     return 3;
   },
   parameters: {
@@ -232,7 +234,7 @@ module.exports = {
       action: {
         type: 'string',
         enum: ACTIONS,
-        description: 'remove = طرد من الجروب، block = حظر الرقم (مبيعدرش يبعتلك في الخاص)، unblock = فك الحظر، warn = تحذير مسجل، warnings = اعرض العدّ، reset_warnings = صفّر تحذيرات شخص، mention = منشن، reset_link = الغِ لينك الدعوة القديم'
+        description: 'remove = طرد من الجروب، block = حظر الرقم (مبيعدرش يبعتلك في الخاص)، unblock = فك الحظر، warn = تحذير مسجل، warnings = اعرض العدّ، reset_warnings = صفّر تحذيرات شخص، mention = منشن، reset_link = الغِ لينك الدعوة القديم، profanity_off = اقفل فلتر الشتيمة في الجروب، profanity_on = شغّله، profanity_status = حالته'
       },
       target: { type: 'string', description: 'اسم العضو أو رقمه (مطلوب في remove وmention وblock وunblock وwarn وreset_warnings). في الحظر الرقم كافي حتى لو مش في الجروب.' },
       text: { type: 'string', description: 'نص المنشن أو سبب التحذير (اختياري)' },
@@ -262,6 +264,16 @@ module.exports = {
     if (action === 'add') return addMember(args, d);
     if (action === 'invite_link') return inviteLink(args, d);
     if (action === 'warnings') return listWarnings(args, d);
+    if (action === 'profanity_off' || action === 'profanity_on') {
+      if (!d.settings) return 'مفيش مخزن إعدادات في التشغيل ده.';
+      const on = action === 'profanity_on';
+      d.settings.set(d.groupJid, 'profanity', on, { by: d.ownerNumber || '' });
+      return on ? copy.services.groupProfanityOn() : copy.services.groupProfanityOff();
+    }
+    if (action === 'profanity_status') {
+      const on = d.settings ? d.settings.get(d.groupJid, 'profanity', true) !== false : true;
+      return copy.services.groupProfanityStatus({ on });
+    }
     if (action === 'reset_warnings') return resetWarnings(args, d);
     return resetLink(args, d);
   }

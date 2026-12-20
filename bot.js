@@ -23,6 +23,7 @@ const { createGroupAuthority } = require('./src/security/group-authority');
 const { createGroupApi } = require('./src/bot/whatsapp-groups');
 const { createGroupCommands } = require('./src/bot/group-commands');
 const { createGroupWarnings } = require('./src/memory/group-warnings');
+const { createGroupSettings } = require('./src/memory/group-settings');
 const { createChannels } = require('./src/bot/channels');
 const { createHandler } = require('./src/bot/handler');
 const { createApprovals } = require('./src/bot/approvals');
@@ -156,6 +157,8 @@ async function main() {
   const groupAuthority = createGroupAuthority({ config, logger });
   // تحذيرات الأعضاء: في نفس قاعدة البيانات، فبتفضل بعد إعادة التشغيل.
   const groupWarnings = createGroupWarnings({ db });
+  // إعدادات كل جروب (زي مفتاح فلتر الشتيمة): في نفس قاعدة البيانات.
+  const groupSettings = createGroupSettings({ db });
   const groupApi = createGroupApi({
     getSock: () => (whatsapp ? whatsapp.socket : null),
     logger,
@@ -176,6 +179,19 @@ async function main() {
       scope: chatScope,
       // رسالة جروب مسموح: بتروح لمسار أوامر الجروب، مش للموديل على طول.
       onGroupMessage: (event) => (groupCommandsRef ? groupCommandsRef.handle(event) : null),
+      settings: groupSettings,
+      // حذف رسالة فيها شتيمة: بيتبلغ في الخاص، ومفيش أي كلمة في الجروب.
+      onModerated: async (info) => {
+        const to = config.whatsapp.ownerNumbers[0];
+        if (!to) return;
+        try {
+          await channels.sendMessage(chatKeyOf(`${to}@s.whatsapp.net`), copy.services.groupProfanity({
+            from: info.senderName || '',
+            number: info.senderNumber || '',
+            word: info.word
+          }));
+        } catch (err) { logger.warn('بلاغ الحذف ما وصلش —', err && err.message); }
+      },
       onInbound: (event) => handlerRef.handleInbound(event),
       onQr: (qr, meta) => deliverQr(qr, meta),
       onPairingCode: (code, meta) => deliverPairingCode(code, meta),
@@ -196,6 +212,7 @@ async function main() {
     authority: groupAuthority,
     groups: groupApi,
     warnings: groupWarnings,
+    settings: groupSettings,
     // الرد بيرجع للجروب نفسه، بمفتاح الشات اللي القناة بتفهمه.
     send: (jid, text) => channels.sendMessage(chatKeyOf(jid), text),
     // بلاغات الجروب (لينك الدعوة، الرفض، القراءة) بتروح لشات صاحبه هو.
@@ -246,7 +263,7 @@ async function main() {
   const agent = createAgent({
     config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg: channels, cost, ask, loops, resume, asks, jobs, jobsRunner,
     // أدوات الجروب بتاخد العمليات الحقيقية والحاجز من هنا، مش من كلام الموديل.
-    whatsappGroups: { api: groupApi, scope: chatScope, authority: groupAuthority, commands: groupCommands, warnings: groupWarnings }
+    whatsappGroups: { api: groupApi, scope: chatScope, authority: groupAuthority, commands: groupCommands, warnings: groupWarnings, settings: groupSettings }
   });
 
   const scheduler = createScheduler({ db, config, agent, tasks, tg: channels, logger });

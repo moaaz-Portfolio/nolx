@@ -465,6 +465,17 @@ const services = {
     const lines = rows.map((r) => `• ${r.name || r.number || 'عضو'} — ${r.count}`);
     return ['التحذيرات في الجروب:', ...lines].join('\n');
   },
+  // بلاغ الحذف لصاحبه في الخاص: مين، وإيه اللي اتمسح. الحذف نفسه ساكت في
+  // الجروب، فمن غير البلاغ ده محدش يعرف إن حاجة اتمسحت.
+  // الرقم دايماً مع الاسم: الاسم اللي بيكتبه صاحبه مش دليل هو مين، والرقم هو.
+  groupProfanity: ({ from = '', number = '', word = '' } = {}) => {
+    const who = from && number && from !== number ? `${from} (${number})` : (from || number || 'حد');
+    return `مسحت رسالة من ${who} في الجروب: فيها «${word}».`;
+  },
+  // مفتاح الفلتر: بيتقفل ويتشغل بكلامه، والحالة بتتقرا بكلامه كمان.
+  groupProfanityOff: () => 'قفلت فلتر الشتيمة في الجروب ده. مش بمسح حاجة ومش ببلغك.',
+  groupProfanityOn: () => 'شغّلت فلتر الشتيمة في الجروب ده. اللي فيه شتيمة بيتمسح وبيتبلغلك.',
+  groupProfanityStatus: ({ on = true } = {}) => (on ? 'فلتر الشتيمة شغال في الجروب ده.' : 'فلتر الشتيمة مقفول في الجروب ده.'),
   groupNeedClarify: ({ question = '' } = {}) => `محتاج توضيح قبل ما أعمل حاجة: ${question}`,
   // الاحتياطي لما الموديل ما يردش: نفس المعلومات بصيغة ثابتة، ومعلّم إنه احتياطي.
   groupDoneFallback: ({ actions = [] } = {}) => (actions.length
@@ -534,6 +545,10 @@ const SAMPLES = {
   'services.groupConfirmRequest': { actions: [{ action: 'kick', target: 'محمد' }], minutes: 2 },
   'services.groupDone': { actions: ['kick', 'mention'] },
   'services.groupDoneFallback': { actions: ['kick'] },
+  'services.groupProfanity': { from: 'محمد', number: '201000000002', word: 'كلب' },
+  'services.groupProfanityOff': {},
+  'services.groupProfanityOn': {},
+  'services.groupProfanityStatus': { on: false },
   'services.groupNeedClarify': { question: 'أطرده ولا أحظره؟' },
   'services.groupInviteLink': { link: 'https://chat.whatsapp.com/XXXX' },
   'services.groupInviteSent': { hasLink: true },

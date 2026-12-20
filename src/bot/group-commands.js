@@ -16,6 +16,8 @@
 // الموديل بيقرا وبيحوّل، ومش بينفذ. التنفيذ كله في whatsapp-groups، وكل دالة
 // هناك بتتحقق تاني من الأدمن وهوية الهدف.
 const { ACTIONS } = require('../security/group-authority');
+const { parseFixedOrder } = require('./group-orders');
+const { tokenize } = require('../security/wake-words');
 
 function parseJsonObject(text) {
   const raw = String(text == null ? '' : text).trim();
@@ -42,7 +44,9 @@ const ORDER_SYSTEM = [
   'لو مش متأكد بين فعلين (طرد ولا حظر؟)، متختارش لوحدك: رجع {"ask":"السؤال لصاحب البوت"}. طرد غلط مش زي رسالة غلط، مفيش رجوع فيه.',
   'لو الرسالة فيها منشن لحد غير البوت، ده هو المقصود بالفعل، حتى لو فيه واحد تاني بنفس الاسم في الأعضاء.',
   'بتقرا رسالة مكتوبة في جروب واتساب، ومهمتك تحوّلها لأمر إداري.',
-  'الأوامر المتاحة: kick (طرد)، ban (طرد وحظر مع بعض)، block (حظر الرقم)، unblock (فك الحظر)، restrict (تقييد)، revoke (تصفير لينك الدعوة)، mention (منشن)، delete (مسح رسالة)، pin (تثبيت رسالة)، warn (تحذير)، warnings (اعرض التحذيرات)، reset_warn (صفّر تحذيرات)، subject (غيّر اسم الجروب)، description (غيّر وصف الجروب)، photo (غيّر صورة الجروب)، announce (اقفل الكتابة للأدمن)، open_group (افتح الكتابة للكل)، approve_join (اقبل طلب انضمام)، reject_join (ارفض طلب انضمام)، add (ضيف عضو)، invite_link (لينك الدعوة)، join_requests (طلبات الانضمام).',
+  'وفيه مفتاح فلتر الشتيمة، وده قرار منه زي أي قرار تاني: profanity_off (اقفل الفلتر: «اقفل الفلتر»، «بلاش الفلتر»، «متمسحش حاجة»)، profanity_on (شغّله تاني: «شغّل الفلتر»، «رجّع الفلتر»)، profanity_status (حالته: «الفلتر شغال؟»). المفتاح لكل جروب لوحده، وبيفضل زي ما هو بعد إعادة التشغيل.',
+  'ولو سأل عن كلام حد في الجروب («كلام محمد صح؟»، «هو قال إيه؟»)، الفعل read_member وtarget هو الشخص. متجاوبش من دماغك ومتخمنش: القراءة بتحصل بعد موافقته، والرد بيروحله في الخاص.',
+  'الأوامر المتاحة: kick (طرد)، ban (طرد وحظر مع بعض)، block (حظر الرقم)، unblock (فك الحظر)، restrict (تقييد)، revoke (تصفير لينك الدعوة)، mention (منشن)، delete (مسح رسالة)، pin (تثبيت رسالة)، warn (تحذير)، warnings (اعرض التحذيرات)، reset_warn (صفّر تحذيرات)، subject (غيّر اسم الجروب)، description (غيّر وصف الجروب)، photo (غيّر صورة الجروب)، announce (اقفل الكتابة للأدمن)، open_group (افتح الكتابة للكل)، approve_join (اقبل طلب انضمام)، reject_join (ارفض طلب انضمام)، add (ضيف عضو)، invite_link (لينك الدعوة)، join_requests (طلبات الانضمام)، profanity_off (اقفل فلتر الشتيمة)، profanity_on (شغّل فلتر الشتيمة)، profanity_status (حالة فلتر الشتيمة)، read_member (اقرا رسايل عضو).',
   'رجّع JSON بس، بالشكل ده: {"actions":[{"action":"kick","target":"اسم أو رقم"}]} أو {"ask":"سؤال"} لو محتاج توضيح.',
   'لو الرسالة فيها أكتر من أمر (مثال: "اطرده واعمله منشن") رجّعهم كلهم في نفس المصفوفة.',
   'لو الرسالة مش أمر إداري، رجّع {"actions":[]}.',
@@ -57,7 +61,7 @@ const CONFIRM_SYSTEM = [
   'التأكيد لازم يكون واضح. لو الرسالة مش بتأكد صراحة، قول new.'
 ].join('\n');
 
-function createGroupCommands({ config, logger, db, provider, authority, groups, warnings, send, notifyOwner, note }) {
+function createGroupCommands({ config, logger, db, provider, authority, groups, warnings, settings, messages, send, notifyOwner, note }) {
   const wa = (config && config.whatsapp) || {};
   const g = wa.groups || {};
   const ttlSec = Number(g.confirmTtlSec) > 0 ? Number(g.confirmTtlSec) : 120;
@@ -264,6 +268,29 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
         else if (a.action === 'revoke') res = await groups.revokeInvite(groupJid);
         else if (a.action === 'delete') res = await groups.deleteMessage(groupJid, quoted || { messageId });
         else if (a.action === 'pin') res = await groups.pin(groupJid, quoted || { messageId });
+        // مفتاح فلتر الشتيمة: لكل جروب، وبيتخزن في نفس الداتابيز. القفلة
+        // بتتنفذ بأمره من غير تأكيد (مش فعل على حد)، وبتتسجل في نفس سجل
+        // التدقيق عشان يبان إمتى اتقفل ومين قفله.
+        else if (a.action === 'profanity_off' || a.action === 'profanity_on') {
+          if (!settings) throw new Error('مفيش مخزن إعدادات في التشغيل ده');
+          const on = a.action === 'profanity_on';
+          settings.set(groupJid, 'profanity', on, { by: senderNumber });
+          res = { action: a.action, on };
+          log('wa.group.profanity_switch', `${on ? 'on' : 'off'} ${groupJid}`);
+        }
+        else if (a.action === 'read_member') {
+          // القراءة نفسها. مفيش وصول هنا غير بعد موافقة صاحب البوت على الشخص
+          // ده والسؤال ده؛ والصف المستني بيتقفل بعد القرار فمفيش إذن بيتعاد.
+          const t = await groups.resolveTarget(groupJid, a.target);
+          // بنقرا المحادثة كلها بالترتيب — مين قال إيه ورد على مين — والسؤال
+          // بيتجاوب عن الشخص ده من غير ما نعزل رسالته عن سياقها.
+          const rows = messages ? messages.conversation({ groupJid, limit: 100 }) : [];
+          res = { action: 'read_member', target: t, question: a.text || a.question || '', rows };
+        }
+        else if (a.action === 'profanity_status') {
+          const on = settings ? settings.get(groupJid, 'profanity', true) !== false : true;
+          res = { action: 'profanity_status', on };
+        }
         // الطرد/الحظر حصل: تحذيرات الشخص المفتوحة بتتقفل، فمش بيفضل محسوب
         // كإنه لسه في الجروب.
         if (warnings && res && res.target && (a.action === 'kick' || a.action === 'ban')) {
@@ -319,6 +346,37 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
     }
   }
 
+  // الرد على سؤال عن كلام حد: من الرسايل المحفوظة بس. لو مفيش رسايل،
+  // بنقول مفيش — مفيش اختراع ملخص لرسايل البوت ما شفهاش.
+  async function readAnswer({ result }) {
+    const copy = require('../bot/copy');
+    const name = (result.target && (result.target.name || result.target.number)) || 'العضو';
+    const rows = (result && result.rows) || [];
+    if (!rows.length) return copy.services.groupReadNothing({ name });
+    const facts = rows.map((r) => ({
+      from: r.sender_name || r.sender_number || '',
+      about: r.sender_jid === result.target.jid ? 'ده الشخص اللي بيسأل عنه' : '',
+      text: r.text,
+      replying_to: r.reply_to_sender ? `رد على ${r.reply_to_sender}` : ''
+    }));
+    try {
+      if (!provider || typeof provider.chat !== 'function') throw new Error('no model');
+      const out = await provider.chat({
+        messages: [
+          { role: 'system', content: 'عندك محادثة جروب واتساب بالترتيب، وسؤال صاحب الجروب عن كلام عضو معين فيها. جاوب على سؤاله عن الشخص ده من المحادثة دي بس — خد في اعتبارك اللي كان بيرد على مين. متقولش حاجة مش موجودة، ولو المحادثة مش كفاية قول كده. بالمصري، تلات سطور بالكتير.' },
+          { role: 'user', content: JSON.stringify({ question: result.question || '', member: name, messages: facts }) }
+        ],
+        temperature: 0.3
+      });
+      const text = out && out.message && typeof out.message.content === 'string' ? out.message.content.trim() : '';
+      if (!text) throw new Error('empty');
+      return text.slice(0, 800);
+    } catch (err) {
+      logger.warn('جروب: رد القراءة بالموديل مش متاح —', err.message);
+      return facts.map((f) => `- ${f.text}`).join('\n');
+    }
+  }
+
   async function runActions({ groupJid, senderNumber, actions, messageId, quoted, groupName: gname }) {
     const done = await execute({ groupJid, actions, messageId, quoted, senderNumber });
     const name = gname || '';
@@ -329,19 +387,27 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
       // الرد الافتراضي بيسمّي اللي اتنفذ؛ وقراءة التحذيرات وتصفيرها ليهم رد
       // فيه الأرقام نفسها، مش كلمة عامة.
       const lines = [];
+      let onlyRead = false;
       for (const d of done) {
+        // قراءة رسايل عضو: الرد بيروح لصاحبه في الخاص، ومفيش حاجة عن المحتوى
+        // بتتبعت في الجروب.
+        if (d.result && d.result.action === 'read_member') {
+          onlyRead = true;
+          const answer = await readAnswer({ result: d.result });
+          if (notifyOwner) {
+            try { await notifyOwner(answer); } catch (err) { logger.warn('جروب: رد القراءة ما وصلش —', err.message); }
+          }
+          continue;
+        }
         // لينك الدعوة باب دخول: بيروح للشات الخاص بس، ومش بيتكتب في الجروب.
         if (d.result && d.result.action === 'invite_link') {
-          // اللينك بيروح للخاص بس. ولو الإرسال فشل، الجروب مش بيتقال له إنه
-          // اتبعت: الكلمة اللي بتقول «اتبعت» بتبقى كدبة لو الإرسال وقع.
+          // اللينك بيروح للخاص بس، ولو الإرسال فشل الجروب ما يتقالهوش إنه اتبعت.
           let delivered = false;
           if (d.result.code && notifyOwner) {
             try {
               await notifyOwner(copy.services.groupInviteLink({ link: `https://chat.whatsapp.com/${d.result.code}` }));
               delivered = true;
-            } catch (err) {
-              logger.warn('جروب: لينك الدعوة ما وصلش للخاص —', err && err.message);
-            }
+            } catch (err) { logger.warn('جروب: لينك الدعوة ما وصلش للخاص —', err && err.message); }
           }
           lines.push(delivered
             ? copy.services.groupInviteSent({ hasLink: true })
@@ -352,14 +418,17 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
           lines.push(copy.services.groupJoinRequests({ requests: d.result.requests || [] }));
           continue;
         }
-        if (d.result && d.result.action === 'warnings') lines.push(copy.services.groupWarnList({ rows: d.result.rows }));
+        if (d.result && d.result.action === 'profanity_off') lines.push(copy.services.groupProfanityOff());
+        else if (d.result && d.result.action === 'profanity_on') lines.push(copy.services.groupProfanityOn());
+        else if (d.result && d.result.action === 'profanity_status') lines.push(copy.services.groupProfanityStatus({ on: d.result.on !== false }));
+        else if (d.result && d.result.action === 'warnings') lines.push(copy.services.groupWarnList({ rows: d.result.rows }));
         else if (d.result && d.result.action === 'reset_warn') {
           const t = d.result.target || {};
           lines.push(copy.services.groupWarnReset({ name: t.name || t.number || '' }));
         }
       }
-      if (!lines.length) lines.push(await reportLine({ done, groupName: name }));
-      await send(groupJid, lines.join('\n'));
+      if (!lines.length && !onlyRead) lines.push(await reportLine({ done, groupName: name }));
+      if (lines.length) await send(groupJid, lines.join('\n'));
     }
     return done;
   }
@@ -369,20 +438,51 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
     if (!g.enabled) return { ignored: 'disabled' };
     if (!groups.isGroup(groupJid)) return { ignored: 'not_group' };
 
-    // ٠) الشرط البنيوي اللي بيفتح الكلام: منشن للبوت أو رد على رسالة منه.
-    // مش كلمة في قايمة ومش تقدير الموديل: الحقيقة دي بتتقرا من الرسالة نفسها
-    // في القناة (mentionedJid / صاحب الرسالة المردود عليها). رسالة عادية في
-    // الجروب — حتى من رقم صاحب البوت — مبتوصلش للموديل ولا بتعمل حاجة.
-    // لو فيه طلب مستني تأكيد من نفس الرقم في نفس الجروب، فالبوت هو اللي سأل،
-    // وأي رد منه هو إجابة على السؤال — مش محتاج منشن ولا رد على الرسالة. قبل
-    // كده البوت كان بيقول «رد «أيوه»» و«أيوه» عادية كانت بتتقفل كـnot_addressed
-    // والطلب يموت بعد دقيقتين.
-    if (!mentioned && !replyToBot && !pendingFor(groupJid, senderNumber)) return { ignored: 'not_addressed' };
-
+    // ٠) الشرط البنيوي اللي بيفتح الكلام: منشن للبوت، أو رد على رسالة منه،
+    // أو اسمه في الرسالة («يا بوت» / «يا AI»).
+    //
+    // التلاتة دي أبواب دخول مش معنى: الباب بيفتح، والموديل بعد كده هو اللي
+    // بيقرر الرسالة عايزة إيه. اسم البوت تحديدًا doorbell — مش قايمة كلمات
+    // بتحدد المعنى، وده اللي صاحب البوت رافضه. اللي بيعدّل هنا بعدين: ميحوّلش
+    // الاسم لقايمة أوامر، وميشيلهوش بحجة إنه قايمة كلمات.
+    //
+    // وباب رابع: لو فيه طلب مستني تأكيد من نفس الرقم في نفس الجروب، فالبوت هو
+    // اللي سأل، وأي رد منه إجابة على السؤال — من غير منشن ومن غير رد على
+    // الرسالة. قبل كده البوت كان بيقول «رد «أيوه»» و«أيوه» عادية كانت
+    // بتتقفل كـnot_addressed والطلب يموت بعد دقيقتين.
+    //
+    // الشرط ده قبل فحص السلطة وقبل أي موديل: رسالة عادية في الجروب — حتى من
+    // رقم صاحب البوت — مبتوصلش لحاجة بعد كده خالص.
+    if (!mentioned && !replyToBot && !wakeWord && !pendingFor(groupJid, senderNumber)) return { ignored: 'not_addressed' };
     // ١) الحاجز: مين يحق له يأمر. مفيش موديل، مفيش رد، مفيش تنفيذ.
     if (!authority.isCommander({ groupJid, senderNumber })) {
       audit(senderNumber || 'unknown', 'wa.group.denied', { group: groupJid, sender: senderJid });
       log('wa.group.denied', `${senderNumber || senderJid} في ${groupJid}`);
+      // مفيش تنفيذ ومفيش رد في الجروب، بس مش ساكت: صاحب البوت بيتبلغ في الخاص
+      // إن حد طلب حاجة مش من حقه. البلاغ بيروح له هو، مش للجروب.
+      if (notifyOwner) {
+        // دوره في الجروب بيتقرا من قايمة الأعضاء الحالية، مش من علم مخزّن:
+        // اللي اترقّى أو اتنزّل بعد آخر رسالة لازم يظهر بحالته دلوقتي. ولو
+        // القراءة فشلت بنقول مش عارف، مش بنفترض عضو ولا أدمن.
+        let role = 'unknown';
+        try {
+          const list = await groups.participants(groupJid);
+          const me = list.find((p) => p.jid === senderJid)
+            || list.find((p) => p.number && p.number === senderNumber);
+          if (me) role = me.admin ? 'admin' : 'member';
+        } catch (err) {
+          logger.warn('جروب: مش قادر أقرا أعضاء الجروب —', err.message);
+        }
+        try {
+          await notifyOwner(copy.services.groupRefusedOrder({
+            from: senderName || senderNumber || 'حد',
+            text: String(text || ''),
+            role
+          }));
+        } catch (err) {
+          logger.warn('جروب: بلاغ الرفض ما وصلش —', err.message);
+        }
+      }
       return { ignored: 'not_commander' };
     }
 
@@ -406,8 +506,10 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
         return { handled: 'confirm_unreadable', id: pending.id };
       }
       if (decision === 'deny') {
+        const wasRead = (JSON.parse(pending.payload_json || '[]') || []).some((a) => a.action === 'read_member');
         finish(pending, 'denied', null);
-        await send(groupJid, copy.services.groupCancelled());
+        // الرفض حاله واضحة: مفيش قراءة حصلت، ومفيش ملخص اتبعت.
+        await send(groupJid, wasRead ? copy.services.groupReadDeclined() : copy.services.groupCancelled());
         return { handled: 'denied', id: pending.id };
       }
       if (decision === 'approve') {
@@ -444,6 +546,30 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
       audit(senderNumber, 'wa.group.not_an_order', body.slice(0, 120));
       if (g.replyOnUnknown) await send(groupJid, copy.services.groupNotAnOrder());
       return { handled: 'not_an_order' };
+    }
+
+    // 3-ب) قراءة رسايل حد: موافقة الأول، على الشخص ده والسؤال ده.
+    // مفيش قراءة جزئية ولا ملخص محفوظ بيتقدم كإنه قراءة جديدة.
+    const readAsk = actions.find((a) => a.action === 'read_member');
+    if (readAsk) {
+      let t = null;
+      try {
+        t = await groups.resolveTarget(groupJid, readAsk.target);
+      } catch (err) {
+        await send(groupJid, copy.services.groupFailure({ code: err.code, action: 'read_member' }));
+        return { handled: 'read_target_failed', code: err.code };
+      }
+      const id = addPending({
+        groupJid,
+        senderNumber,
+        actions: [{ action: 'read_member', target: t.jid, text: body, question: body }]
+      });
+      audit(senderNumber, 'wa.group.read_consent_requested', { id, target: t.jid });
+      await send(groupJid, copy.services.groupReadAsk({
+        name: t.name || t.number || 'العضو',
+        minutes: Math.max(1, Math.round(ttlSec / 60))
+      }));
+      return { handled: 'read_consent_requested', id };
     }
 
     // 4) الفعل اللي بيشيل أو بيقيّد شخص: تأكيد من صاحب الأمر الأول

@@ -2,6 +2,7 @@
 // كل الإعدادات من .env (أو متغيرات البيئة). مفيش أي مفتاح مكتوب في الكود.
 const fs = require('fs');
 const path = require('path');
+const { loadVocabulary } = require('./security/wake-words');
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -132,8 +133,16 @@ function load() {
   loadEnvFile();
   const env = process.env;
 
+  // هوية البوت: الاسم والصانع من الإعدادات، مش مكتوبين في الكود. ونفس
+  // المصدر بيغذي قايمة أسماء الجرس، عشان الاسم ميتكررش في مكانين.
+  const identity = {
+    name: String(env.BOT_NAME || 'NOLX').trim() || 'NOLX',
+    maker: String(env.BOT_MAKER || 'Moaz').trim() || 'Moaz'
+  };
+
   const cfg = {
     root: ROOT,
+    identity,
     telegram: {
       token: env.TELEGRAM_BOT_TOKEN || '',
       ownerId: env.OWNER_TELEGRAM_ID ? String(env.OWNER_TELEGRAM_ID).trim() : '',
@@ -206,7 +215,27 @@ function load() {
         warnLimit: Math.max(1, num(env.WA_GROUP_WARN_LIMIT, 3)),
         warnAuto: env.WA_GROUP_WARN_AUTO !== '0',
         // رد على رسالة مش أمر: افتراضيًا سكوت، عشان البوت ميفضلش يتكلم في الجروب.
-        replyOnUnknown: env.WA_GROUP_REPLY_UNKNOWN === '1'
+        replyOnUnknown: env.WA_GROUP_REPLY_UNKNOWN === '1',
+        // سقف ذاكرة الجروب: كام رسالة تتحفظ لكل جروب. مش كل حاجة، وبتمسح
+        // الأقدم لما السقف يتعدى.
+        memoryCap: num(env.WA_GROUP_MEMORY_CAP, 500),
+        // فلتر الشتيمة: بيتشغل افتراضيًا، وقايمته في config/profanity.txt.
+        profanity: {
+          enabled: env.WA_PROFANITY_ENABLED !== '0',
+          file: env.WA_PROFANITY_FILE || 'config/profanity.txt'
+        },
+        // مفردات جرس الباب: الأسماء وأشكال النداء اللي قبلها وبعدها. الملف
+        // اللي بيتعدّل هو config/wake-words.json — منه بتتولد كل الصيغ.
+        // WA_GROUP_WAKE_WORDS بيضيف أسماء زيادة من غير ما يلمس الملف.
+        wake: (() => {
+          const vocab = loadVocabulary(path.resolve(ROOT, env.WA_GROUP_WAKE_WORDS_FILE || 'config/wake-words.json'));
+          const extra = parseList(env.WA_GROUP_WAKE_WORDS);
+          // اسم البوت نفسه دايمًا في القايمة، من نفس مصدر الهوية.
+          const names = [...new Set([identity.name, ...vocab.names, ...extra])];
+          const { buildPhrases } = require('./security/wake-words');
+          const phrases = buildPhrases({ names, prefixes: vocab.prefixes, suffixes: vocab.suffixes });
+          return { ...vocab, names, phrases, count: phrases.length };
+        })()
       }
     },
     model: {

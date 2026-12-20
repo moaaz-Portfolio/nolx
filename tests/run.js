@@ -5840,7 +5840,9 @@ module.exports = {
     });
     const dbFile = path.join(tmpdir('wa-group-db-'), 'g.db');
     const store = openStore(dbFile);
+    const { createGroupSettings } = require('../src/memory/group-settings');
     const warnings = createGroupWarnings({ db: store.db });
+    const settings = createGroupSettings({ db: store.db });
     const modelCalls = [];
     const inbound = [];
     const notes = [];
@@ -5848,6 +5850,7 @@ module.exports = {
     // بلاغات صاحب البوت في الخاص: منفصلة عن رسايل الجروب، عشان الاختبار
     // يفرّق بين اللي الجروب شافه واللي هو شافه.
     const ownerNotes = [];
+    const moderated = [];
     const h = {
       reply: () => JSON.stringify({ actions: [{ action: 'kick', target: 'محمد' }] }),
       failSend: false
@@ -5874,9 +5877,16 @@ module.exports = {
       config,
       logger: quiet,
       scope,
+      settings,
       onGroupMessage: (e) => ref.handle(e),
       onInbound: (e) => inbound.push(e),
       onLog: (a, d) => notes.push(`${a} ${d || ''}`),
+      // بلاغ الحذف في الخاص — نفس اللي bot.js بيعمله.
+      onModerated: async (info) => {
+        moderated.push(info);
+        const copy = require('../src/bot/copy');
+        ownerNotes.push(copy.services.groupProfanity({ from: info.senderName || '', number: info.senderNumber || '', word: info.word }));
+      },
       socketFactory: () => fake.sock
     });
     const commands = createGroupCommands({
@@ -5887,6 +5897,7 @@ module.exports = {
       authority,
       groups: api,
       warnings,
+      settings,
       send: async (jid, text) => {
         if (h.failSend) throw new Error('send failed');
         sent.push({ jid, text });
@@ -5901,7 +5912,7 @@ module.exports = {
       note: (a, d) => notes.push(`${a} ${d || ''}`)
     });
     ref = commands;
-    Object.assign(h, { fake, store, provider, modelCalls, inbound, notes, sent, ownerNotes, scope, authority, api, wa, commands, config, warnings, dbFile });
+    Object.assign(h, { fake, store, provider, modelCalls, inbound, notes, sent, ownerNotes, moderated, settings, scope, authority, api, wa, commands, config, warnings, dbFile });
     return h;
   }
 
@@ -6275,6 +6286,7 @@ module.exports = {
       'الرد اتبعت كإجابة على سؤال الشغل: ' + JSON.stringify(delivered));
   });
 
+<<<<<<< HEAD
   await test('١٩٠. واتساب رفض الطرد: الجروب بيقرا إن حاجة ما اتعملتش، مش «اتنفذ: طرد»', async () => {
     const h = groupFixture();
     await h.wa.start();
@@ -6335,6 +6347,9 @@ module.exports = {
   });
 
   await test('١٩٣. أدوات إدارة الجروب: الاسم بيتأكد باسم الجروب، واللينك بيروح للخاص مش للجروب', async () => {
+=======
+  await test('١٨٦. أدوات إدارة الجروب: الاسم بيتأكد باسم الجروب، واللينك بيروح للخاص مش للجروب', async () => {
+>>>>>>> 6c48f8a (merge: group tools stack on main — 0007-0011 محسومة بإيد صاحبها، والفلتر والذاكرة والقراءة بموافقة)
     const h = groupFixture();
     await h.wa.start();
     const toBot = [`${WA_BOT}@s.whatsapp.net`];
@@ -6408,7 +6423,7 @@ module.exports = {
     })] });
     await sleep(400);
     const removed = h.fake.state.groupOps.filter((o) => o.action === 'remove');
-    assert.strictEqual(removed.length, 1, 'الطرد ما اتنفذش: ' + JSON.stringify(h.fake.state.groupOps));
+    assert.strictEqual(removed.length, 1, 'الطرد ما اتنفذش: ops=' + JSON.stringify(h.fake.state.groupOps) + ' sent=' + JSON.stringify(h.sent) + ' notes=' + JSON.stringify(h.notes.slice(-6)));
     assert.deepStrictEqual(removed[0].ids, ['201000000005@s.whatsapp.net'], 'الهدف جه من الاسم مش من المنشن');
     assert.ok(h.sent.some((x) => x.text.includes('شلت محمد اللي انت قصدته')), 'الرد مش متولّد من الحقائق: ' + JSON.stringify(h.sent.slice(-2)));
 
@@ -6420,6 +6435,113 @@ module.exports = {
     await sleep(400);
     const last = h.sent[h.sent.length - 1];
     assert.ok(!last.text.includes('اتنفذ'), 'الرد ادّعى نجاح على فشل: ' + last.text);
+    h.store.db.close();
+    h.wa.stop();
+  });
+
+  await test('١٨٤. الشتيمة: بتتمسح فورًا ومن غير موديل، وصاحب البوت بيتبلغ في الخاص، والكلمة الملتبسة محتاجة إن الرسالة تكون موجهة لحد', async () => {
+    const h = groupFixture();
+    await h.wa.start();
+    const say = async (text, id, who = '201000000002@s.whatsapp.net', extra = {}) => {
+      h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text, id, participant: who, ...extra })] });
+      await sleep(250);
+    };
+    const deletes = () => h.fake.sent.filter((x) => x.content && x.content.delete);
+
+    // (أ) شتيمة واضحة مشفّرة: تطويل + رقم بدل حرف. قايمة ساذجة كانت هتفوّتها.
+    await say('يا 3ـــرص انت', 'MOD1');
+    assert.strictEqual(deletes().length, 1, 'الشتيمة المشفّرة ما اتمسحتش: ' + JSON.stringify(h.fake.sent));
+    assert.strictEqual(deletes()[0].content.delete.id, 'MOD1', 'المسح على رسالة تانية');
+    assert.strictEqual(h.modelCalls.length, 0, 'فيه نداء موديل على رسالة اتشتم فيها');
+    assert.strictEqual(h.sent.length, 0, 'البوت رد في الجروب على الشتيمة');
+    assert.strictEqual(h.fake.state.groupOps.length, 0, 'الفلتر نفّذ عملية جروب');
+    assert.strictEqual(h.ownerNotes.length, 1, 'صاحب البوت ما اتبلغش بالحذف');
+    assert.ok(h.ownerNotes[0].includes('201000000002'), 'البلاغ مش بيقول مين (الرقم): ' + h.ownerNotes[0]);
+    assert.ok(h.ownerNotes[0].includes('عرص'), 'البلاغ مش بيقول الكلمة اللي اتطابقت: ' + h.ownerNotes[0]);
+    assert.ok(h.notes.some((n) => n.includes('wa.profanity.deleted')), 'الحذف مش متسجل: ' + h.notes.join(' | '));
+
+    // (ب) كلمة ملتبسة في كلام عن حيوان حقيقي: مفيش حذف ومفيش بلاغ.
+    await say('عندي كلب في البيت وبيتعلم بسرعة', 'MOD2');
+    assert.strictEqual(deletes().length, 1, '«كلب» في كلام عادي اتمسحت: ' + JSON.stringify(deletes()));
+    assert.strictEqual(h.ownerNotes.length, 1, 'بلاغ كاذب على كلام عادي');
+    // ونفس الكلمة من غير أي توجيه: برضه مفيش حذف.
+    await say('كلب', 'MOD2b');
+    assert.strictEqual(deletes().length, 1, 'كلمة ملتبسة لوحدها اتمسحت');
+
+    // (ج) نفس الكلمة وهي موجهة لحد بمنشن: بتتمسح.
+    await say('كلب', 'MOD3', '201000000002@s.whatsapp.net', { mentions: ['201000000003@s.whatsapp.net'] });
+    assert.strictEqual(deletes().length, 2, 'الكلمة الملتبسة الموجهة بمنشن ما اتمسحتش: ' + JSON.stringify(deletes()));
+    assert.strictEqual(h.ownerNotes.length, 2, 'بلاغ الحذف الموجه ما وصلش');
+    // والنداء لوحده كفاية من غير منشن.
+    await say('يا كلب', 'MOD4');
+    assert.strictEqual(deletes().length, 3, 'النداء ما كفاش للكلمة الملتبسة');
+
+    // (د) الفلتر مش بيتوقف على السلطة: شتيمة من رقم صاحب البوت نفسه بتتمسح زي أي حد.
+    await say('يا 3رص', 'MOD5', `${WA_OWNER}@s.whatsapp.net`);
+    assert.strictEqual(deletes().length, 4, 'الفلتر اتحايل على رقم صاحب البوت');
+    assert.strictEqual(h.ownerNotes.length, 4, 'بلاغ شتيمة صاحب البوت ما وصلش');
+
+    // (هـ) رسالة عادية في الجروب من غير تنبيه: ولا مسح ولا موديل.
+    const beforeModel = h.modelCalls.length;
+    await say('الجو حلو النهاردة', 'MOD6');
+    assert.strictEqual(deletes().length, 4, 'رسالة عادية اتمسحت');
+    assert.strictEqual(h.modelCalls.length, beforeModel, 'رسالة عادية وصلت للموديل');
+    h.store.db.close();
+    h.wa.stop();
+  });
+
+  await test('١٨٥. مفتاح الفلتر: بيتقفل ويتشغّل بكلامه، لكل جروب لوحده، وبيفضل مقفول بعد إعادة التشغيل — ومقفول يعني مفيش مطابقة', async () => {
+    const h = groupFixture();
+    await h.wa.start();
+    const toBot = [`${WA_BOT}@s.whatsapp.net`];
+    const say = async (text, id, who = `${WA_OWNER}@s.whatsapp.net`) => {
+      h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text, id, participant: who, mentions: toBot })] });
+      await sleep(250);
+    };
+    const deletes = () => h.fake.sent.filter((x) => x.content && x.content.delete);
+
+    // الفلتر شغال من الأول، والحالة بتتقرا.
+    h.reply = () => JSON.stringify({ actions: [{ action: 'profanity_status' }] });
+    await say('الفلتر شغال؟', 'SW0');
+    assert.ok(h.sent.some((x) => x.text.includes('شغال')), 'حالة الفلتر مش بتتقرا: ' + JSON.stringify(h.sent));
+
+    // «اقفل الفلتر»: الموديل هو اللي بيقرر، ومفيش تأكيد (مش فعل على حد).
+    h.reply = () => JSON.stringify({ actions: [{ action: 'profanity_off' }] });
+    await say('اقفل الفلتر بقى', 'SW1');
+    assert.strictEqual(h.settings.get(WA_GROUP, 'profanity', true), false, 'القفلة ما اتخزنتش');
+    assert.ok(h.sent.some((x) => x.text.includes('قفلت فلتر الشتيمة')), 'مفيش رد بيقول إنه اتقفل: ' + JSON.stringify(h.sent));
+    assert.ok(!h.sent.some((x) => /أيوه|تأكيد/.test(x.text)), 'القفلة طلبت تأكيد');
+    assert.ok(h.notes.some((n) => n.includes('wa.group.profanity_switch')), 'القفلة مش متسجلة: ' + h.notes.join(' | '));
+
+    // مقفول يعني مقفول: نفس الشتيمة المشفّرة بتعدي من غير مسح ومن غير بلاغ.
+    const before = deletes().length;
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'يا 3ـــرص انت', id: 'SW2', participant: '201000000002@s.whatsapp.net' })] });
+    await sleep(250);
+    assert.strictEqual(deletes().length, before, 'الفلتر قفل بس لسه بيمسح: ' + JSON.stringify(deletes()));
+    assert.strictEqual(h.ownerNotes.length, 0, 'الفلتر قفل بس لسه بيبلغ');
+
+    // الحالة بتقرا مقفول.
+    h.reply = () => JSON.stringify({ actions: [{ action: 'profanity_status' }] });
+    await say('الفلتر شغال؟', 'SW3');
+    assert.ok(h.sent.some((x) => x.text.includes('مقفول')), 'الحالة مش بتقول مقفول: ' + JSON.stringify(h.sent.slice(-2)));
+
+    // القفلة عاشت في الداتابيز نفسها، مش في الذاكرة: مخزن جديد على نفس الملف بيقراها.
+    const { createGroupSettings } = require('../src/memory/group-settings');
+    const store2 = openStore(h.dbFile);
+    const settings2 = createGroupSettings({ db: store2.db });
+    assert.strictEqual(settings2.get(WA_GROUP, 'profanity', true), false, 'القفلة ضاعت بعد إعادة التشغيل');
+    // ومفيش أثر على جروب تاني.
+    assert.strictEqual(settings2.get(WA_OTHER_GROUP, 'profanity', true), true, 'القفلة سرت على جروب تاني');
+    store2.db.close();
+
+    // «شغّل الفلتر»: يرجع يمسح تاني.
+    h.reply = () => JSON.stringify({ actions: [{ action: 'profanity_on' }] });
+    await say('شغّل الفلتر', 'SW4');
+    assert.strictEqual(h.settings.get(WA_GROUP, 'profanity', true), true, 'التشغيل ما اتخزنتش');
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'يا 3رص', id: 'SW5', participant: '201000000002@s.whatsapp.net' })] });
+    await sleep(250);
+    assert.strictEqual(deletes().length, before + 1, 'الفلتر ما رجعش يمسح بعد التشغيل');
+    assert.strictEqual(h.ownerNotes.length, 1, 'بلاغ الحذف ما رجعش بعد التشغيل');
     h.store.db.close();
     h.wa.stop();
   });

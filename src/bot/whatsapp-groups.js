@@ -42,6 +42,20 @@ const CODES = {
 
 const PIN_FOR_ALL = 1; // proto.PinInChat.Type.PIN_FOR_ALL
 
+// اسم الشخص للمقارنة: من غير تشكيل ولا تطويل، والألف بأشكالها واحدة، والـى
+// والـة زي الي واله. اللي بيكتب «ادمن تاني» لازم يلاقي «أدمن تاني»، وإلا
+// المطابقة بالحرف بتبقى مطابقة إملائية مش مطابقة اسم.
+function nameKey(s) {
+  return String(s || '')
+    .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
 function fail(code, message, extra) {
   const err = new Error(message);
   err.code = code;
@@ -134,8 +148,8 @@ function createGroupApi({ getSock, logger, ownerNumbers = [], normalize = defaul
       return hit;
     }
 
-    const key = raw.replace(/\s+/g, ' ').trim().toLowerCase();
-    const exact = list.filter((p) => p.name && p.name.toLowerCase() === key);
+    const key = nameKey(raw);
+    const exact = list.filter((p) => p.name && nameKey(p.name) === key);
     if (exact.length === 1) return exact[0];
     if (exact.length > 1) {
       throw fail(CODES.AMBIGUOUS, 'فيه أكتر من واحد بالاسم ده', {
@@ -480,4 +494,4 @@ function createGroupApi({ getSock, logger, ownerNumbers = [], normalize = defaul
   };
 }
 
-module.exports = { createGroupApi, CODES, PIN_FOR_ALL, defaultNormalize };
+module.exports = { createGroupApi, CODES, PIN_FOR_ALL, defaultNormalize, nameKey };

@@ -45,7 +45,15 @@ const ACTIONS = {
   // تصفير لينك الدعوة مش فعل على شخص، بس هو اللي بيخلي الطرد يسد الباب:
   // واتساب مفيش فيه حظر من الجروب، واللينك القديم بيفضل شغال بعد الطرد.
   revoke: { risk: 3, person: false, verb: 'تصفير لينك الدعوة' },
-  mention: { risk: 1, person: false, verb: 'منشن' }
+  mention: { risk: 1, person: false, verb: 'منشن' },
+  // فلتر الشتيمة: مفتاح لكل جروب. قفله مش فعل على حد، فمفيش تأكيد قبله —
+  // بس بيتسجل زي أي تغيير، عشان يبان إمتى اتقفل.
+  profanity_off: { risk: 2, person: false, verb: 'قفل فلتر الشتيمة' },
+  profanity_on: { risk: 2, person: false, verb: 'تشغيل فلتر الشتيمة' },
+  profanity_status: { risk: 1, person: false, verb: 'حالة فلتر الشتيمة' },
+  // قراءة رسايل عضو: مش فعل عليه، بس قراءة في كلامه. بتتطلب موافقة صريحة
+  // على الشخص ده والسؤال ده، والموافقة مبتتخزنش كإذن دايم.
+  read_member: { risk: 2, person: false, verb: 'قراءة رسايل عضو' }
 };
 
 function digits(v) {

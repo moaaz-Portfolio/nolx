@@ -349,6 +349,18 @@ CREATE TABLE IF NOT EXISTS group_actions (
 
 CREATE INDEX IF NOT EXISTS idx_group_actions_pending ON group_actions(group_jid, sender_jid, status);
 
+-- إعدادات لكل جروب على حدة. السبب إنها في الداتابيز مش في .env: صاحب البوت
+-- بيقفل حاجة ويشغّلها بكلامه، والقفلة لازم تفضل بعد إعادة التشغيل. فلتر بيرجع
+-- لوحده بعد كراش بيمسح حاجة هو ما كانش عايزها تتمسح.
+CREATE TABLE IF NOT EXISTS group_settings (
+  group_jid TEXT NOT NULL,
+  key TEXT NOT NULL,
+  value TEXT NOT NULL,
+  updated_by TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (group_jid, key)
+);
+
 -- تحذيرات الأعضاء. العدّاد ده سجل قرار عن شخص، فبيتخزن في نفس قاعدة البيانات
 -- اللي فيها الجلسة: بيفضل بعد إعادة التشغيل. التحذير اللي فشل مش بيتسجل،
 -- والطرد بيقفل التحذيرات المفتوحة عشان الشخص ميفضلش محسوب كإنه لسه موجود.

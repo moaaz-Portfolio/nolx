@@ -22,6 +22,8 @@ const path = require('path');
 const { splitMessage } = require('../utils/text');
 const { loadBaileys, openAuthState, qrToPng } = require('./whatsapp-auth');
 const { createChatScope } = require('../security/chat-scope');
+const { matchesWakeWord } = require('../security/wake-words');
+const { createProfanityFilter } = require('../security/profanity');
 
 const PREFIX = 'wa:';
 const MAX_TEXT = 3500; // واتساب بيقبل أطول، بس الرسالة الطويلة بتتقري وحش
@@ -57,7 +59,7 @@ function shouldAnnounceConnected({ ready, openedAt, now, stableMs = READY_STABLE
   return Number(now) - Number(openedAt) >= Math.max(0, Number(stableMs) || 0);
 }
 
-function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBlocked, onReady, onFatal, onLog, onGroupMessage, scope, socketFactory }) {
+function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBlocked, onReady, onFatal, onLog, onGroupMessage, onModerated, settings, messages, scope, socketFactory }) {
   const baileys = loadBaileys();
   const { jidNormalizedUser, normalizeMessageContent } = baileys;
 
@@ -69,6 +71,8 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
   // لو محدش مرّره، ومن غير قايمة جروبات بيرجع "رقم صاحب البوت بس" — يعني
   // الافتراضي هو الرفض.
   const chatScope = scope || createChatScope({ config, logger, note: (a, d) => note(a, d) });
+  // فلتر الشتيمة: بيتنفذ على رسالة الجروب قبل أي حاجة تانية، ومن غير موديل.
+  const profanity = createProfanityFilter({ config, root: config.root || process.cwd(), logger });
   const maxReconnects = Number.isFinite(Number(waCfg.maxReconnects)) ? Number(waCfg.maxReconnects) : 4;
   // كود الربط بدل الـQR: أسهل على الموبايل، ومفيش صورة لازم تتلقط.
   const pairNumber = String(waCfg.pairNumber || '').replace(/[^0-9]/g, '');
@@ -285,6 +289,57 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
           if (!text) continue;
           if (onGroupMessage) {
             const addressed = addressedToBot(msg);
+            // اسم البوت في الكلام بيفتح الباب كمان. ده trigger مش معنى.
+            const wakeWord = matchesWakeWord(text, (waCfg.groups && waCfg.groups.wake) || {}).hit === true;
+
+            // فلتر الشتيمة: الحذف فوري وساكت في الجروب، وصاحبه بيتبلغ في
+            // الخاص. والمفتاح لكل جروب: مقفول يعني مفيش مطابقة أصلاً.
+            const filterOn = settings ? settings.get(jid, 'profanity', true) !== false : true;
+            const directed = addressed.mentioned === true || addressed.replyToBot === true
+              || (contextOf(msg).mentionedJid || []).length > 0
+              || !!quotedOf(msg);
+            const hit = filterOn ? profanity.check(text, { addressed: directed }) : null;
+            if (hit) {
+              try {
+                await sock.sendMessage(jid, { delete: { remoteJid: jid, id: key.id, fromMe: false, participant: senderJid } });
+              } catch (err) {
+                logger.warn('واتساب: مسح رسالة فيها شتيمة فشل —', err && err.message);
+              }
+              note('wa.profanity.deleted', `${chatScope.bareNumber(senderJid) || senderJid} ${hit.word}`);
+              if (onModerated) {
+                try {
+                  await onModerated({
+                    groupJid: jid,
+                    groupName: chatScope.subjectOf(jid) || '',
+                    senderJid,
+                    senderNumber: chatScope.bareNumber(senderJid),
+                    senderName: msg.pushName || null,
+                    word: hit.word,
+                    text
+                  });
+                } catch (err) { logger.warn('واتساب: بلاغ الحذف ما وصلش —', err && err.message); }
+              }
+              continue;
+            }
+
+            // ذاكرة الجروب: اللي وصلنا وإحنا شغالين، بعلاقة الرد.
+            if (messages) {
+              try {
+                const q = quotedOf(msg);
+                messages.record({
+                  groupJid: jid,
+                  messageId: key.id || '',
+                  senderJid,
+                  senderNumber: chatScope.bareNumber(senderJid),
+                  senderName: msg.pushName || null,
+                  text,
+                  replyToId: q ? q.messageId : '',
+                  replyToSender: q && q.participant ? chatScope.bareNumber(q.participant) || q.participant : '',
+                  ts: msg.messageTimestamp ? new Date(Number(msg.messageTimestamp) * 1000).toISOString() : undefined
+                });
+              } catch (err) { logger.warn('واتساب: حفظ رسالة الجروب فشل —', err && err.message); }
+            }
+
             await onGroupMessage({
               groupJid: jid,
               groupName: chatScope.subjectOf(jid) || '',
@@ -475,16 +530,6 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
         }
       } catch (err) {
         logger.warn('واتساب: تحويل أسماء الجروبات فشل —', err.message);
-      }
-      // اسم كل جروب مسموح بيتقرا مرة عند الاتصال: التأكيد بيسمّي الجروب،
-      // والغلط في الجروب الغلط أغلب من الغلط في الفعل.
-      if (typeof sock.groupMetadata === 'function') {
-        for (const jid of chatScope.allowedGroups) {
-          try {
-            const meta = await sock.groupMetadata(jid);
-            if (meta && meta.subject) chatScope.allowGroup(jid, meta.subject);
-          } catch (_) {}
-        }
       }
       return;
     }

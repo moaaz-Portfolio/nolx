@@ -547,11 +547,14 @@ function createAgent(deps) {
         if (draftMoney.length && counters.toolCalls > 0) {
           const toolText = db.all('SELECT content FROM tool_results WHERE task_id = ?', [task.id])
             .map((r) => r.content || '').join('\n');
-          const fromTools = moneyAmounts(toolText);
-          // المبلغ اللي صاحبك قاله بنفسه (حتى من غير كلمة جنيه) مش ادعاء.
+          // كل رقم في الرد لازم يكون جه من أداة أو من كلامه هو. المقارنة رقم
+          // برقم، مش «فيه مبلغ في الأداة ولا لأ»: الرقم اللي أداة رجّعته رقم
+          // حقيقي حتى لو الأداة مكتوبتش جنبه كلمة عملة، ورقم مفيش في الاتنين
+          // هو الرقم المخترع — وده اللي الحارس بيتكلم عنه.
+          const toolDigits = toLatinDigits(toolText);
           const userDigits = toLatinDigits(userText || '');
-          const unsourced = draftMoney.filter((a) => !userDigits.includes(a));
-          if (!fromTools.length && unsourced.length) {
+          const unsourced = draftMoney.filter((a) => !userDigits.includes(a) && !toolDigits.includes(a));
+          if (unsourced.length) {
             if (!evidenceNudged) {
               evidenceNudged = true;
               logger.warn('agent: الرد فيه مبلغ ومفيش مصدر فيه مبلغ — طلب تأكيد');

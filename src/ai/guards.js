@@ -128,7 +128,11 @@ const MONEY_RE = /(\d[\d.,]*)\s*(?:جنيه|ج\.م|جنية|ريال|درهم|د
 const BIG_NUMBER_RE = /(?:^|[^\d.,])(\d[\d.,]{2,})(?![\d])/g;
 
 function moneyAmounts(text) {
-  const t = toLatinDigits(text);
+  // الروابط وعناوين الـIP بتتشال قبل العد: البورت و«127.0.0.1» أرقام، بس
+  // مش مبالغ ولا أرقام يتصرف عليها — كانت هتخلي كل رد فيه لينك يتطلب مصدر.
+  const t = toLatinDigits(text)
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, ' ');
   const out = [];
   let m;
   MONEY_RE.lastIndex = 0;

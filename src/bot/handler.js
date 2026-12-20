@@ -562,7 +562,9 @@ function createHandler({
     // بوابة المهمة: القرار هو اللي بيقول الرسالة دي شغل ولا كلام. الكلام مالوش
     // صف مهمة، ولا reporter، ولا أودت task.created. قبل كده كل رسالة بتوصل هنا
     // كانت بتعمل صف مهمة — «تمام» و«ازيك» بقوا مهام، وهو ده اللي بيشتكي منه.
-    if (decision.intent === 'chat') {
+    // خبر وحش مستثنى: القرار بيتحول لكلام بالقصد، والرد عليه محتاج المسار
+    // الكامل مش سطر كلام عادي. القاعدة أمان، مش تفضيل.
+    if (decision.intent === 'chat' && decision.kind !== 'bad_news') {
       await replyChat({ chatId, text, conversationId: conversation.id });
       return { handled: 'chat', source: decision.source };
     }

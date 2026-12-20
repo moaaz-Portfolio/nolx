@@ -5720,6 +5720,9 @@ module.exports = {
     assert.deepStrictEqual(g.moneyAmounts('تمام، معاك.'), [], 'مفيش أرقام');
     // رقم قاله هو بنفسه مش ادعاء — ده بيتحسب في الوكيل بمقارنة كلامه، مش هنا
     assert.deepStrictEqual(g.moneyAmounts('ابحث معيش الا 500 جنيه'), ['500'], 'مبلغ قاله هو');
+    // الروابط مش أرقام: البورت والـIP كانوا بيخلوا كل رد فيه لينك يتطلب مصدر
+    assert.deepStrictEqual(g.moneyAmounts('المصدر: http://127.0.0.1:45678/page'), [], 'لينك محلي');
+    assert.deepStrictEqual(g.moneyAmounts('شوف https://example.com/2026/01/x'), [], 'لينك');
   });
 
   await test('١٧٠. ادعاء شراء أو دفع من غير أثر أداة بيتلقط، واللي قاله هو مش ادعاء', async () => {

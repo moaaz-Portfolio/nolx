@@ -15,6 +15,11 @@ function norm(s) {
 
 async function readValue(locator) {
   try { return await locator.inputValue({ timeout: 3000 }); } catch (_) {}
+  // contenteditable (محررات التعليقات والرسائل) ملهاش value
+  try {
+    const ce = await locator.evaluate((el) => (el && el.isContentEditable ? (el.innerText || el.textContent || '') : null));
+    if (ce !== null) return ce;
+  } catch (_) {}
   try {
     return await locator.evaluate((el) => (el && el.value != null ? String(el.value) : ''));
   } catch (_) {
@@ -64,6 +69,12 @@ async function typeSlow(page, text, { minDelay = 45, maxDelay = 130 } = {}) {
 async function fillVerified(page, locator, value, opts = {}) {
   const want = String(value == null ? '' : value);
   const attempts = [];
+  // خانة عليها maxlength بتقص القيمة — ده نجاح مش رفض
+  const accepts = (got) => {
+    const g = norm(got);
+    const w = norm(want);
+    return g === w || (g.length > 0 && w.startsWith(g));
+  };
 
   // ١) كليك على الخانة، مسح، وبعدها كتابة سريعة نسبيًا
   await focusField(page, locator);
@@ -77,7 +88,7 @@ async function fillVerified(page, locator, value, opts = {}) {
   await fireInputEvents(locator);
   let got = await readValue(locator);
   attempts.push({ via: 'click+type', got });
-  if (norm(got) === norm(want)) return { ok: true, value: got, attempts, via: 'click+type' };
+  if (accepts(got)) return { ok: true, value: got, attempts, via: 'click+type' };
 
   // ٢) أبطأ: كليك تاني، حرف حرف بمهل، وبعدها blur عشان change يطلع
   await focusField(page, locator);
@@ -87,7 +98,7 @@ async function fillVerified(page, locator, value, opts = {}) {
   try { await locator.evaluate((el) => el.blur()); } catch (_) {}
   got = await readValue(locator);
   attempts.push({ via: 'slow_keys', got });
-  if (norm(got) === norm(want)) return { ok: true, value: got, attempts, via: 'slow_keys' };
+  if (accepts(got)) return { ok: true, value: got, attempts, via: 'slow_keys' };
 
   // ٣) آخر حل: fill مباشر — للفورمات البسيطة اللي مش بتقرا أحداث الكيبورد
   try {
@@ -96,7 +107,7 @@ async function fillVerified(page, locator, value, opts = {}) {
   } catch (_) {}
   got = await readValue(locator);
   attempts.push({ via: 'fill', got });
-  if (norm(got) === norm(want)) return { ok: true, value: got, attempts, via: 'fill' };
+  if (accepts(got)) return { ok: true, value: got, attempts, via: 'fill' };
 
   return { ok: false, value: got, attempts, via: null };
 }

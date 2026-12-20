@@ -77,6 +77,26 @@ async function checkOrigin(page, allowedOrigins) {
   return { ok: true, origin: topOrigin };
 }
 
+// قرار "نجح الدخول ولا لأ" من الدليل، مش من تغيّر الرابط:
+// خانة باسورد لسه ظاهرة = لسه برّه. رسالة خطأ صريحة = فشل.
+async function loginVerdict(page) {
+  let passLeft = 0;
+  try { passLeft = await page.locator('input[type=password]:visible').count(); } catch (_) {}
+  let body = '';
+  try { body = (await page.innerText('body')).slice(0, 4000); } catch (_) {}
+  const badNews = /incorrect|invalid|wrong|غلط|غير صحيحة|حاول تاني|بيانات خطأ/i.test(body);
+  return { ok: passLeft === 0 && !badNews, passLeft, badNews };
+}
+
+async function waitLoginVerdict(page, tries = 3) {
+  let v = await loginVerdict(page);
+  for (let i = 0; i < tries && !v.ok && !v.badNews; i++) {
+    await page.waitForTimeout(1200);
+    v = await loginVerdict(page);
+  }
+  return v;
+}
+
 async function autoLogin(page, ctx) {
   const creds = ctx.config.credentials || {};
   if (!creds.username || !creds.password) return { attempted: false, reason: 'مفيش بيانات محفوظة' };
@@ -99,14 +119,10 @@ async function autoLogin(page, ctx) {
   } catch (_) {
     await page.keyboard.press('Enter').catch(() => {});
   }
-  await page.waitForTimeout(6000);
+  await page.waitForTimeout(1200);
+  const verdict = await waitLoginVerdict(page);
   const after = page.url();
-  let stillLogin = after === before;
-  try {
-    const body = await page.innerText('body');
-    if (/كلمة المرور|password/i.test(body) && after === before) stillLogin = true;
-  } catch (_) {}
-  return { attempted: true, ok: !stillLogin, before, after };
+  return { attempted: true, ok: verdict.ok, before, after, stillLogin: !verdict.ok };
 }
 
 const siteLoginTool = {
@@ -151,17 +167,18 @@ const siteLoginTool = {
     } catch (_) {
       await page.keyboard.press('Enter').catch(() => {});
     }
-    await page.waitForTimeout(6000);
+    await page.waitForTimeout(1200);
 
     const after = page.url();
     let title = '';
     try { title = await page.title(); } catch (_) {}
     let body = '';
     try { body = (await page.innerText('body')).replace(/\s+/g, ' '); } catch (_) {}
-    const stillLogin = /password|كلمة المرور|تسجيل الدخول|سجل الدخول/i.test(body) && after === before;
+    const verdict = await waitLoginVerdict(page);
     if (ctx.cost) ctx.cost.record({ taskId: ctx.task.id, kind: 'login', model: 'site_login', requests: 1 });
-    if (stillLogin) {
-      return `حاولت الدخول بس الصفحة رجعت لنفس مكانها. ممكن البيانات غلط أو فيه تحقق زيادة. الرابط: ${after}`;
+    if (!verdict.ok) {
+      const why = verdict.passLeft ? 'لسه فيه خانة باسورد ظاهرة' : 'الصفحة فيها رسالة خطأ';
+      return `حاولت الدخول بس مش متأكد إنه نجح (${why}). ممكن البيانات غلط أو فيه تحقق زيادة. الرابط: ${after}`;
     }
     return `تم تسجيل الدخول. الرابط الحالي: ${after}\nالعنوان: ${title}\n\n${body.slice(0, 600)}`;
   }

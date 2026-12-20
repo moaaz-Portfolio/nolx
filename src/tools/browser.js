@@ -16,7 +16,11 @@ function browserMissingMessage(err) {
   if (err && err.code === 'BROWSER_MISSING') {
     return 'المتصفح مش مثبت. على جهازك شغّل: npm i patchright && npx patchright install chrome';
   }
-  return String((err && err.message) || err);
+  const raw = String((err && err.message) || err).replace(/\u001b\[[0-9;]*m/g, '').split('Call log:')[0].trim();
+  if (/Timeout \d+ms exceeded/.test(raw)) return 'الصفحة ماردّتش في الوقت المحدد (الموقع تقيل أو الشبكة بطيئة). جرّب تاني أو استخدم رابط أخف.';
+  if (/ERR_HTTP_RESPONSE_CODE_FAILURE|ERR_CONNECTION|ERR_NAME_NOT_RESOLVED|ERR_ABORTED/.test(raw)) return 'المتصفح مقدرش يوصل للصفحة (الموقع رفض الطلب أو الشبكة قطعت). متعتمدش على أي محتوى قديم.';
+  if (/intercepts pointer events/.test(raw)) return 'فيه طبقة فوق العنصر (كوكيز/مودال) بتمنع الضغط. اقفلها الأول.';
+  return raw;
 }
 
 async function openUrl(args, ctx) {
@@ -46,6 +50,9 @@ async function openUrl(args, ctx) {
     } catch (_) {}
 
     const block = await nav.detectBlock(page);
+    if (!block.blocked && status && status >= 400) {
+      return `المتصفح: ${session.engine}\nالرابط: ${page.url()}\nالحالة: ${status}\n\n⚠️ الموقع رجّع ${status} — دي صفحة رفض/حماية مش محتوى. متبنيش عليها حاجة، قول لصاحبك إن الموقع رفض، أو جرّب رابط تاني.`;
+    }
     const summary = await nav.pageSummary(page);
     const head = [
       `المتصفح: ${session.engine} (${ctx.config.browser.headless ? 'مخفي' : 'ظاهر'})`,
@@ -101,7 +108,11 @@ async function click(args, ctx) {
       try { tree = await nav.snapshot(page, ctx.config.browser.tree); } catch (_) {}
       return `مقدرتش ألاقي العنصر. المحاولات: ${(found.errors || []).join(' | ')}\n\n${nav.treeBlock(tree, 30)}\n\nجرّب واحد من الأرقام دي مع ref، أو خد screenshot.`;
     }
-    await found.locator.click({ timeout: ctx.config.browser.timeoutMs });
+    const covered = await nav.coveredBy(page, found.locator);
+    if (covered) {
+      return `العنصر مغطى بـ«${covered}» (طبقة كوكيز/مودال). دوّر على زرار «أوافق/قبول/إغلاق» واضغطه الأول، وبعدها جرّب تاني.`;
+    }
+    await found.locator.click({ timeout: Math.min(8000, ctx.config.browser.timeoutMs) });
     if (args.wait_ms) await page.waitForTimeout(Math.min(15000, args.wait_ms));
     const summary = await nav.pageSummary(page);
     const block = await nav.detectBlock(page);
@@ -138,6 +149,8 @@ async function type(args, ctx) {
     if (args.submit) {
       await found.locator.press('Enter');
       await nav.settle(page);
+      const blocked = await nav.detectBlock(page);
+      if (blocked.blocked) return `كتبت ودست Enter، بس الصفحة اللي طلعت فيها تحقق بشري (${blocked.reason}). ممنوع أحاول أعديه — استخدم ask_user.`;
     }
     const summary = await nav.pageSummary(page);
     const code = res.boxes ? String((res.values || []).join('')) : null;
@@ -545,7 +558,7 @@ module.exports = [
     parameters: {
       type: 'object',
       properties: {
-        ref: { type: 'integer', minimum: 0, maximum: 500, description: 'رقم العنصر من browser_snapshot أو من قائمة العناصر في browser_open' },
+        ref: { type: 'string', maxLength: 8, acceptsNumber: true, description: 'رقم العنصر من browser_snapshot أو من قائمة العناصر في browser_open' },
         selector: { type: 'string', maxLength: 300, description: 'CSS selector (اختياري)' },
         role: { type: 'string', maxLength: 40, description: 'دور العنصر: button, link, textbox…' },
         name: { type: 'string', maxLength: 200, description: 'الاسم المرئي للعنصر مع role' },
@@ -567,7 +580,7 @@ module.exports = [
       type: 'object',
       properties: {
         value: { type: 'string', maxLength: 2000, description: 'النص اللي هيتكتب' },
-        ref: { type: 'integer', minimum: 0, maximum: 500, description: 'رقم العنصر من الشجرة' },
+        ref: { type: 'string', maxLength: 8, acceptsNumber: true, description: 'رقم العنصر من الشجرة' },
         field_index: { type: 'integer', minimum: 0, maximum: 200, description: 'رقم خانة الإدخال من قائمة الخانات' },
         placeholder: { type: 'string', maxLength: 200 },
         selector: { type: 'string', maxLength: 300 },
@@ -657,7 +670,7 @@ module.exports = [
     handler: async (args, ctx) => {
       try {
         const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
-        const items = await nav.snapshot(session.page);
+        const items = await nav.snapshot(session.page, ctx.config.browser.tree);
         const summary = await nav.pageSummary(session.page);
         return 'الرابط: ' + summary.url + '\n\n' + nav.treeBlock(items, args.limit || 80) +
           '\n\n' + nav.fieldsBlock(summary.fields);
@@ -748,7 +761,7 @@ module.exports = [
         selector: { type: 'string', maxLength: 300, description: 'CSS selector للقائمة' },
         field_index: { type: 'integer', minimum: 0, maximum: 200, description: 'رقم الخانة من browser_read' },
         placeholder: { type: 'string', maxLength: 200 },
-        ref: { type: 'integer', minimum: 0, maximum: 500 },
+        ref: { type: 'string', maxLength: 8, acceptsNumber: true },
         role: { type: 'string', maxLength: 40 },
         name: { type: 'string', maxLength: 200 },
         text: { type: 'string', maxLength: 200 },
@@ -771,7 +784,7 @@ module.exports = [
         selector: { type: 'string', maxLength: 300, description: 'CSS selector لخانة الملفات' },
         field_index: { type: 'integer', minimum: 0, maximum: 200 },
         placeholder: { type: 'string', maxLength: 200 },
-        ref: { type: 'integer', minimum: 0, maximum: 500 },
+        ref: { type: 'string', maxLength: 8, acceptsNumber: true },
         session: baseProps.session
       },
       required: ['paths']

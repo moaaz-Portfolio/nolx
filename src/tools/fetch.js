@@ -10,7 +10,12 @@ const BLOCK_PATTERNS = [
 ];
 
 function looksBlocked(status, html) {
-  if (status === 403 || status === 429) return true;
+  if (status === 429) return true;
+  if (status === 403) {
+    const head = String(html || '').slice(0, 6000);
+    return /cloudflare|akamai|perimeterx|datadome|incapsula|cf-challenge|sucuri/i.test(head) ||
+      BLOCK_PATTERNS.some((re) => re.test(head));
+  }
   const head = String(html || '').slice(0, 6000);
   return BLOCK_PATTERNS.some((re) => re.test(head));
 }

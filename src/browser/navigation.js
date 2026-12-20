@@ -3,9 +3,11 @@
 // خطة الطوارئ: لو الأول فشل، جرّب اللي بعده، وبعدين اسأل صاحبك.
 
 const BLOCK_PATTERNS = [
-  /just a moment/i, /attention required/i, /verify you are human/i, /unusual traffic/i,
-  /are you a robot/i, /access denied/i, /checking your browser/i, /ddos protection/i,
-  /captcha/i, /cf-challenge/i, /enable javascript/i
+  /just a moment/i, /attention required/i, /verify you are human/i,
+  /are you a robot/i, /checking your browser/i, /ddos protection/i,
+  /cf-challenge/i, /cf_chl/i, /unusual traffic from your/i,
+  /select all squares|choose all images|verify you are a human/i,
+  /لحظة…|لحظة\.\.\.|تحقق من إنك بشر|تحقق من انك بشر|أكمل التحقق|الرجاء الانتظار/i
 ];
 
 async function goto(page, url, timeoutMs) {
@@ -17,8 +19,9 @@ async function goto(page, url, timeoutMs) {
 
 // بنستنى الصفحة تهدى: الشبكة تخلص، وبعدها شوية وقت للجافاسكريبت يبني الفورم.
 // من غير ده، المواقع اللي بتتبني بالجافاسكريبت بتتقري فاضية.
-async function settle(page, ms = 1800) {
-  try { await page.waitForLoadState('networkidle', { timeout: 8000 }); } catch (_) {}
+async function settle(page, ms = 700) {
+  try { await page.waitForLoadState('load', { timeout: 3000 }); } catch (_) {}
+  try { await page.waitForLoadState('networkidle', { timeout: 2500 }); } catch (_) {}
   try { await page.waitForTimeout(ms); } catch (_) {}
 }
 
@@ -192,13 +195,30 @@ function fieldsBlock(fields) {
 }
 
 async function detectBlock(page) {
+  // صفحة خطأ محلية (فشل تنقل) مش حماية من الموقع
+  try { if (/^chrome-error:/.test(page.url())) return { blocked: false, errorPage: true }; } catch (_) {}
   let title = '';
   let body = '';
   try { title = await page.title(); } catch (_) {}
-  try { body = (await page.innerText('body')).slice(0, 3000); } catch (_) {}
+  try { body = (await page.innerText('body')).slice(0, 400); } catch (_) {}
+  // العلامة لازم تكون في العنوان أو أول الصفحة — مش أي كلمة "captcha" في مقال
   const hit = BLOCK_PATTERNS.find((re) => re.test(title) || re.test(body));
   if (!hit) return { blocked: false };
   return { blocked: true, reason: `الصفحة فيها علامة حماية (${String(hit).slice(1, 40)})` };
+}
+
+// هل فيه طبقة فوق العنصر (كوكيز/مودال) بتمنع الضغط؟ بترجع وصف الطبقة أو ''
+async function coveredBy(page, locator) {
+  try {
+    return await locator.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!top || top === el || el.contains(top) || top.contains(el)) return '';
+      return (top.innerText || top.tagName || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    });
+  } catch (_) {
+    return '';
+  }
 }
 
 // شجرة العناصر الحقيقية من Playwright (aria snapshot mode ai): أسماء وأدوار
@@ -244,7 +264,11 @@ async function snapshotAria(page) {
   return items;
 }
 
-async function findLocator(page, { selector, role, name, text, placeholder, fieldIndex, ref }, timeoutMs) {
+async function findLocator(page, args, timeoutMs) {
+  const a = args || {};
+  const { selector, role, name, text, placeholder, ref } = a;
+  // الأدوات بتبعت field_index، والكود الداخلي بيستخدم fieldIndex — لازم نقبل الاتنين
+  const fieldIndex = a.fieldIndex !== undefined ? a.fieldIndex : a.field_index;
   const errors = [];
   if (ref !== undefined && ref !== null && ref !== '') {
     // مراجع الشجرة الجديدة نصية زي e34
@@ -255,8 +279,9 @@ async function findLocator(page, { selector, role, name, text, placeholder, fiel
       } catch (_) {}
       errors.push('ref ' + ref + ': مش موجود، اعمل browser_snapshot تاني');
     }
-    const r = Number(ref);
+    const r = /^\d+$/.test(String(ref)) ? Number(ref) : NaN;
     const grabRef = async () => {
+      if (!Number.isFinite(r)) return null;
       for (const frame of page.frames()) {
         try {
           const loc = frame.locator('[data-nolx-ref="' + r + '"]');
@@ -403,4 +428,4 @@ async function pageSummary(page) {
   return { title, url, text, fields, nav, links };
 }
 
-module.exports = { goto, settle, detectBlock, findLocator, pageSummary, listFields, fieldsBlock, snapshot, treeBlock, siteNav, navBlock, pageLinks, linksBlock };
+module.exports = { goto, settle, detectBlock, coveredBy, findLocator, pageSummary, listFields, fieldsBlock, snapshot, treeBlock, siteNav, navBlock, pageLinks, linksBlock };

@@ -10,6 +10,7 @@ function typeOf(v) {
 function checkValue(name, value, schema, errors) {
   const t = schema.type;
   if (t === 'string') {
+    if (typeof value === 'number' && schema.acceptsNumber) value = String(value);
     if (typeof value !== 'string') { errors.push(`${name}: لازم نص`); return; }
     if (schema.minLength && value.length < schema.minLength) errors.push(`${name}: أقصر من ${schema.minLength}`);
     if (schema.maxLength && value.length > schema.maxLength) errors.push(`${name}: أطول من ${schema.maxLength}`);

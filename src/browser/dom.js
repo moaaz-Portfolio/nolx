@@ -95,14 +95,25 @@ async function checkCondition(page, cond = {}, timeoutMs = 5000) {
 // بتستنى لحد ما الشرط يتحقق، أو الوقت يخلص
 async function waitFor(page, cond = {}, timeoutMs = 15000, { intervalMs = 250 } = {}) {
   const started = Date.now();
+  let loadFailed = false;
   if (cond.load) {
-    try { await page.waitForLoadState(cond.load === true ? 'load' : String(cond.load), { timeout: timeoutMs }); } catch (_) {}
+    try {
+      await page.waitForLoadState(cond.load === true ? 'load' : String(cond.load), { timeout: timeoutMs });
+      if (!cond.text && !cond.text_absent && !cond.selector && !cond.url_contains) {
+        return { ok: true, elapsedMs: Date.now() - started, checks: [{ name: `التحميل (${cond.load}) خلص`, ok: true }] };
+      }
+    } catch (_) {
+      loadFailed = true;
+    }
   }
   let last = null;
   while (Date.now() - started <= timeoutMs) {
     last = await checkCondition(page, cond, Math.min(4000, timeoutMs));
     if (last.pass) return { ok: true, elapsedMs: Date.now() - started, checks: last.checks };
-    if (last.empty) return { ok: false, elapsedMs: Date.now() - started, checks: [], reason: 'مفيش شرط اتحدد' };
+    if (last.empty) {
+      const checks = loadFailed ? [{ name: `التحميل (${cond.load}) مجاش في الوقت`, ok: false }] : [];
+      return { ok: false, elapsedMs: Date.now() - started, checks, reason: loadFailed ? '' : 'مفيش شرط اتحدد' };
+    }
     await page.waitForTimeout(intervalMs);
   }
   return { ok: false, elapsedMs: Date.now() - started, checks: last ? last.checks : [] };

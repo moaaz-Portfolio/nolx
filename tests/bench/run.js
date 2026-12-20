@@ -81,7 +81,7 @@ async function once(list, verbose = true) {
 function score(results) {
   const categories = {};
   for (const cat of CATEGORIES) {
-    const rows = results.filter((r) => r.category === cat.id);
+    const rows = results.filter((r) => r.category === cat.id && !r.unscored);
     const passed = rows.filter((r) => r.pass).length;
     categories[cat.id] = {
       title: cat.title,
@@ -111,7 +111,13 @@ function table(results, scored) {
   }
   lines.push('-'.repeat(64));
   lines.push(`الرقم النهائي: ${scored.overall} / 100   (${scored.passed}/${scored.total} حالة)`);
-  const failed = results.filter((r) => !r.pass);
+  const unscored = results.filter((r) => r.unscored);
+  if (unscored.length) {
+    lines.push('');
+    lines.push(`مش مقاسة (${unscored.length}) — مفيش قرار رد مسجل ليها، ومحدش ملأه بالنيابة:`);
+    for (const r of unscored) lines.push(`  · ${r.id} — ${r.unscored}`);
+  }
+  const failed = results.filter((r) => !r.pass && !r.unscored);
   if (failed.length) {
     lines.push('');
     lines.push('اللي وقع:');

@@ -24,7 +24,7 @@ const tmpdir = (p = 'bench-') => fs.mkdtempSync(path.join(os.tmpdir(), p));
 // والرقم بيتغير من تشغيل لتشغيل.
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const realFetch = globalThis.fetch;
-if (typeof realFetch === 'function' && !globalThis.__benchNetworkBlocked) {
+if (typeof realFetch === 'function' && !globalThis.__benchNetworkBlocked && process.env.BENCH_RECORD !== '1') {
   globalThis.fetch = (input, init) => {
     let host = '';
     try { host = new URL(typeof input === 'string' ? input : (input && input.url) || String(input)).hostname; } catch (_) {}
@@ -298,8 +298,61 @@ function verifierReply(messages) {
   };
 }
 
-function wrapModel(model) {
-  return (ctx) => (isVerifierAsk(ctx && ctx.messages) ? verifierReply(ctx.messages) : model(ctx));
+// ------------------------------------------------------- قرار الرد (reply-mode)
+// بعض الفروع بقت بتسأل الموديل قرار واحد لكل رسالة: كلام ولا رياكت ولا سكوت،
+// وكمان نوع الرسالة (request/chat/status/...). القرار ده معناه، ومينفعش
+// الموديل الوهمي يخترعه — لو اخترعه يبقى المقياس بيقيس الموديل الوهمي.
+//
+// الحل: تسجيل. بنسجّل قرار الموديل الحقيقي مرة واحدة لكل حالة في
+// tests/bench/decisions.json، وبنعيد تشغيل نفس القرار. التسجيل فيه اسم
+// الموديل وبصمة نص التعليمات، عشان لو التعليمات اتغيرت نعرف إن التسجيل بقى
+// قديم بدل ما نقيس موديل قديم من غير ما ناخد بالنا.
+const crypto = require('crypto');
+const DECISIONS_PATH = path.join(__dirname, '..', 'bench', 'decisions.json');
+
+function replyModePromptSha() {
+  try {
+    const src = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'bot', 'reply-mode.js'), 'utf8');
+    const m = /const SYSTEM = \[([\s\S]*?)\]\.join\('\\n'\)/.exec(src);
+    return crypto.createHash('sha256').update(m ? m[1] : src).digest('hex').slice(0, 16);
+  } catch (_) { return null; }
 }
 
-module.exports = { boot, makeChannel, sleep, tmpdir, ROOT, fakes, wrapModel, isVerifierAsk, verifierReply };
+function loadDecisions() {
+  try { return JSON.parse(fs.readFileSync(DECISIONS_PATH, 'utf8')); } catch (_) { return null; }
+}
+
+function isReplyModeAsk(messages) {
+  return (messages || []).some((m) => m.role === 'system' && String(m.content).includes('{"intent":"request","answer":"text","emoji":"","why":"سبب قصير"}'));
+}
+
+function wrapModel(model, { caseId = null, record = null } = {}) {
+  const decisions = loadDecisions();
+  let turn = 0;
+  return async (ctx) => {
+    const messages = (ctx && ctx.messages) || [];
+    if (isVerifierAsk(messages)) return verifierReply(messages);
+    if (!isReplyModeAsk(messages)) return model(ctx);
+
+    const index = turn++;
+    const key = `${caseId}#${index}`;
+    const stale = decisions && decisions.prompt_sha && replyModePromptSha() && decisions.prompt_sha !== replyModePromptSha();
+    const recorded = decisions && decisions.cases && decisions.cases[caseId] && decisions.cases[caseId][index];
+
+    if (record) {
+      const content = await record({ messages, key });
+      return { role: 'assistant', content };
+    }
+    if (recorded && recorded.content) return { role: 'assistant', content: recorded.content };
+
+    // مفيش قرار مسجل: بنسيب الأرضية تقرر، وبنعلّم الحالة إنها مش مقاسة.
+    if (ctx && ctx.state) {
+      ctx.state.benchUnscored = stale
+        ? `تسجيل قرار الرد قديم: بصمة التعليمات اتغيرت (${decisions.prompt_sha} → ${replyModePromptSha()})`
+        : `مفيش قرار رد مسجل للحالة (${key})`;
+    }
+    return model(ctx);
+  };
+}
+
+module.exports = { boot, makeChannel, sleep, tmpdir, ROOT, fakes, wrapModel, isVerifierAsk, verifierReply, isReplyModeAsk, loadDecisions, replyModePromptSha, DECISIONS_PATH };

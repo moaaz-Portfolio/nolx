@@ -7,6 +7,28 @@
 const fs = require('fs');
 const path = require('path');
 const { boot, wrapModel } = require('./harness');
+
+const RECORD = process.env.BENCH_RECORD === '1';
+const recorded = [];
+
+// تسجيل قرار الموديل الحقيقي مرة واحدة (tests/bench/record-decisions.js).
+async function callRealModel(messages) {
+  const base = String(process.env.MODEL_BASE_URL || '').replace(/\/+$/, '');
+  const res = await fetch(`${base}/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.MODEL_API_KEY}` },
+    body: JSON.stringify({ model: process.env.MODEL_NAME, messages, temperature: 0 })
+  });
+  const json = await res.json();
+  if (!res.ok) throw new Error(`record: HTTP ${res.status} ${JSON.stringify(json).slice(0, 200)}`);
+  return String((((json.choices || [])[0] || {}).message || {}).content || '');
+}
+
+async function recordDecision({ messages, key }) {
+  const content = await callRealModel(messages);
+  recorded.push({ key, content });
+  return content;
+}
 const { byId } = require('./cases');
 
 const SHELF = path.join(__dirname, '..', 'fixtures', 'bench', 'shelf');
@@ -40,20 +62,23 @@ async function main() {
   let out;
   let h = null;
   try {
-    h = await boot({ modelScript: [wrapModel(c.model)], env: c.env || {}, files });
+    h = await boot({ modelScript: [wrapModel(c.model, { caseId: c.id, record: RECORD ? recordDecision : null })], env: c.env || {}, files });
     out = await c.run(h);
   } catch (err) {
     out = { pass: false, why: 'الحالة وقعت: ' + String((err && err.message) || err), detail: { stack: String((err && err.stack) || '').split('\n').slice(0, 6) } };
   }
 
+  const unscored = h && h.model && h.model.state && h.model.state.benchUnscored ? String(h.model.state.benchUnscored) : null;
   const payload = {
     id: c.id,
     category: c.category,
     title: c.title,
-    pass: Boolean(out && out.pass),
+    unscored,
+    pass: unscored ? false : Boolean(out && out.pass),
     why: (out && out.why) || '',
     detail: (out && out.detail) || {},
-    ms: Date.now() - started
+    ms: Date.now() - started,
+    recorded
   };
   console.log(JSON.stringify(payload));
   try { if (h) await h.close(); } catch (_) {}

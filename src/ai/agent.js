@@ -83,7 +83,7 @@ function storableMessage(msg) {
 }
 
 function createAgent(deps) {
-  const { config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg, cost, loops, resume } = deps;
+  const { config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg, cost, loops, resume, asks } = deps;
 
   function sameCallKey(name, args) {
     return `${name}|${JSON.stringify(args || {})}`;
@@ -150,7 +150,8 @@ function createAgent(deps) {
       // بتقراها عشان موافقة صاحبك على الاستدعاء ده تفتحه، من غير ما تفتح الشل كله.
       approval: { allowed: gate.allowed, reason: gate.reason, approvalId: gate.approvalId || null },
       loops: loops || null,
-      resume: resume || null
+      resume: resume || null,
+      asks: asks || null
     };
 
     let lastError = null;

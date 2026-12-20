@@ -1962,6 +1962,73 @@ module.exports = {
     store.db.close();
   });
 
+  function askCtx(store, answers) {
+    const { createAsks } = require('../src/bot/asks');
+    const { createLoops } = require('../src/memory/loops');
+    const askTool = require('../src/tools/ask');
+    const asks = createAsks({ db: store.db });
+    const loops = createLoops({ db: store.db, config: { nudge: {} } });
+    const asked = [];
+    let i = 0;
+    const ctx = {
+      chatId: '111', asks, loops, task: { id: 3 },
+      config: { permissions: { askTimeoutSec: 30 } },
+      ask: async (chatId, q) => { asked.push(q); const a = answers[i++]; return a === undefined ? { ok: false } : a; }
+    };
+    return { tool: askTool, ctx, asked, asks, loops };
+  }
+
+  await test('٦٣. سؤال مردش عليه: صياغة تانية مرة واحدة، وبعدها سكوت وحلقة', async () => {
+    const store = openStore(path.join(tmpdir('ask-re-'), 'a.db'));
+    const { tool, ctx, asked, loops } = askCtx(store, [{ ok: false }, { ok: false }]);
+    const first = await tool.handler({ question: 'ابعتلي باسورد الموقع' }, ctx);
+    assert.ok(String(first).includes('اسأله مرة واحدة'), 'الرد الأول لازم يطلب صياغة تانية: ' + first);
+    const second = await tool.handler({ question: 'محتاج الباسورد عشان أدخل المحاضرات، من غيره مش هقدر أكمّل' }, ctx);
+    assert.ok(String(second).includes('متسألوش تاني'), 'التاني لازم يقفل الموضوع: ' + second);
+    assert.strictEqual(asked.length, 2, `اتسأل ${asked.length} مرات`);
+    const third = await tool.handler({ question: 'طيب الباسورد؟' }, ctx);
+    assert.ok(String(third).includes('متسألوش تالت'), 'التالت لازم يترفض من غير سؤال: ' + third);
+    assert.strictEqual(asked.length, 2, 'مفيش سؤال تالت اتبعت');
+    const open = loops.open('111');
+    assert.strictEqual(open.length, 1, 'لازم تتسجل حلقة واحدة');
+    assert.strictEqual(open[0].kind, 'question');
+    store.db.close();
+  });
+
+  await test('٦٤. رد على حاجة تانية: بيوصله رد، والسؤال بيرجع مرة واحدة بس', async () => {
+    const store = openStore(path.join(tmpdir('ask-other-'), 'a.db'));
+    const { tool, ctx, asked } = askCtx(store, [{ ok: true, value: 'هو المحاضرة ١٤ فين؟' }, { ok: true, value: '123456' }]);
+    const first = await tool.handler({ question: 'ابعتلي باسورد الموقع' }, ctx);
+    assert.ok(String(first).includes('رد صاحبك'), 'رد صاحبك لازم يوصل للموديل: ' + first);
+    const second = await tool.handler({ question: 'والباسورد؟' }, ctx);
+    assert.ok(String(second).includes('رد صاحبك'), second);
+    assert.strictEqual(asked.length, 2);
+    store.db.close();
+  });
+
+  await test('٦٥. سؤال اترفض: مبتتكررش خالص', async () => {
+    const store = openStore(path.join(tmpdir('ask-no-'), 'a.db'));
+    const { tool, ctx, asked, asks } = askCtx(store, [{ ok: true, value: 'مش عايز' }]);
+    const first = await tool.handler({ question: 'ابعتلي باسورد الموقع' }, ctx);
+    assert.ok(String(first).includes('رفض'), first);
+    assert.ok(asks.declined('111'), 'الرفض لازم يتسجل');
+    const second = await tool.handler({ question: 'ابعتلي باسورد الموقع' }, ctx);
+    assert.ok(String(second).includes('مينفعش يتكرر'), 'السؤال المرفوض لازم يترفض تاني: ' + second);
+    assert.strictEqual(asked.length, 1, 'مفيش سؤال تاني اتبعت');
+    store.db.close();
+  });
+
+  await test('٦٦. سؤال اترد عليه: الحالة بتتصفّر والسؤال الجاي مسموح', async () => {
+    const store = openStore(path.join(tmpdir('ask-ok-'), 'a.db'));
+    const { tool, ctx, asked, asks } = askCtx(store, [{ ok: true, value: '123456' }, { ok: true, value: 'القاهرة' }]);
+    await tool.handler({ question: 'باسورد الموقع' }, ctx);
+    assert.strictEqual(asks.attempts('111'), 0, 'بعد رد ناجح مفيش عدّاد');
+    const second = await tool.handler({ question: 'تحب أسافر منين؟' }, ctx);
+    assert.ok(String(second).includes('القاهرة'));
+    assert.strictEqual(asked.length, 2);
+    store.db.close();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

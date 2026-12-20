@@ -1,9 +1,9 @@
 'use strict';
-// سؤال لصاحبك على تليجرام والانتظار لحد ما يرد. لو مردش في الوقت، بيرجع timeout
-// والموديل بيعرف إنه مش عارف الإجابة.
+// سؤال لصاحبك والانتظار لحد ما يرد. لو مردش، مبنقفلش الموضوع: بنسأله مرة
+// تانية بصيغة أقصر، وبعد كده بنسجله حلقة مفتوحة وبنبطل نسأل.
 module.exports = {
   name: 'ask_user',
-  description: 'سؤال صاحبك على تليجرام والانتظار لحد ما يرد. استخدمه لما تحتاج معلومة أو قرار أو تدخل منه (تسجيل دخول، كابتشا، تأكيد).',
+  description: 'سؤال صاحبك والانتظار لحد ما يرد. استخدمه لما تحتاج معلومة أو قرار أو تدخل منه (تسجيل دخول، كابتشا، تأكيد).',
   risk: 0,
   parameters: {
     type: 'object',
@@ -14,20 +14,42 @@ module.exports = {
     required: ['question']
   },
   async handler(args, ctx) {
+    const question = String(args.question);
     const timeoutSec = args.timeout_sec || ctx.config.permissions.askTimeoutSec;
-    const res = await ctx.ask(ctx.chatId, args.question, timeoutSec * 1000);
-    if (!res.ok) {
-      // مردش: بنسجلها حلقة مفتوحة، والبوت بيرجع يفتح الكلام عنها بعدين لوحده.
-      if (ctx.loops) {
-        try {
-          ctx.loops.create({
-            chatId: ctx.chatId, kind: 'question', summary: String(args.question).slice(0, 300),
-            ask: 'لو عايز نكمل، رد عليّ بالسؤال ده.', dueInMinutes: 60, taskId: ctx.task && ctx.task.id
-          });
-        } catch (_) { /* لو التسجيل وقع، السؤال نفسه لسه بيرجع للموديل */ }
-      }
-      return `صاحبك مردش خلال ${timeoutSec} ثانية. متخمّنش الإجابة: قول إنك محتاج منه رد واقف.`;
+    const asks = ctx.asks || null;
+
+    if (asks && asks.declined(ctx.chatId, question)) {
+      return 'صاحبك رفض السؤال ده قبل كده، ومينفعش يتكرر. متسألوش تاني: اعرض بديل، أو كمّل من غير الحاجة دي وقول إيه اللي هيتأجل.';
     }
+    if (asks && asks.attempts(ctx.chatId) >= asks.MAX_ASKS) {
+      return 'سألته مرتين ومردش. متسألوش تالت: السؤال متسجل في الحلقات المفتوحة، وكمّل بأي بديل متاح أو قول إنك مستني.';
+    }
+
+    const res = await ctx.ask(ctx.chatId, question, timeoutSec * 1000);
+
+    if (!res.ok) {
+      // سؤال اتسأل مرتين = الحلقة المفتوحة هي نفس الصف، مفيش صف تاني بيتعمل.
+      const n = asks ? asks.bump(ctx.chatId, question) : 2;
+      if (n >= (asks ? asks.MAX_ASKS : 2)) {
+        if (!asks && ctx.loops) {
+          try {
+            ctx.loops.create({
+              chatId: ctx.chatId, kind: 'question', summary: question.slice(0, 300),
+              ask: 'لو عايز نكمل، رد عليّ.', dueInMinutes: 60, taskId: ctx.task && ctx.task.id
+            });
+          } catch (_) {}
+        }
+        return 'مردش على السؤال مرتين. متسألوش تاني: السؤال متسجل في الحلقات المفتوحة، وكمّل بأي بديل أو قول إنك مستني.';
+      }
+      return 'مردش على السؤال. اسأله مرة واحدة بس بصيغة أقصر ومختلفة: قول بالظبط إيه اللي متعطل، وإيه اللي هيحصل لو مردش، واعرض بديل لو فيه طريقة تانية.';
+    }
+
+    if (asks && /^(لا|لأ|بلاش|مش عايز|مش عاوز|مش محتاج|سيبك|مش مهم|مش دلوقتي|خلاص)(\s|$|[.!،,؟?])/i.test(String(res.value).trim())) {
+      asks.decline(ctx.chatId, question);
+      return `صاحبك رفض: "${String(res.value).slice(0, 120)}". متسألوش عن ده تاني في المهمة دي — اعرض بديل أو كمّل من غيره.`;
+    }
+
+    if (asks) asks.clear(ctx.chatId);
     return `رد صاحبك: ${res.value}`;
   }
 };

@@ -210,6 +210,8 @@ CREATE TABLE IF NOT EXISTS open_loops (
   expires_at TEXT,
   status TEXT NOT NULL DEFAULT 'open',
   nudges INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  declined INTEGER NOT NULL DEFAULT 0,
   last_nudge_at TEXT,
   closed_reason TEXT,
   created_at TEXT NOT NULL,
@@ -258,6 +260,9 @@ function migrate(db) {
   addColumn('users', "channel TEXT DEFAULT 'telegram'");
   // إيقاع المتابعة: مستعجل ولا عادي
   addColumn('chat_resume', "bucket TEXT NOT NULL DEFAULT 'normal'");
+  // الأسئلة المعلّقة: كام مرة اتسأل، وهل اترفض
+  addColumn('open_loops', 'attempts INTEGER NOT NULL DEFAULT 0');
+  addColumn('open_loops', 'declined INTEGER NOT NULL DEFAULT 0');
 }
 
 function open(file) {

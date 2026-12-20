@@ -27,6 +27,7 @@ const { createProgress } = require('./src/services/progress');
 const { createScheduler } = require('./src/services/scheduler');
 const { createLoops } = require('./src/memory/loops');
 const { createResume } = require('./src/memory/resume');
+const { createAsks } = require('./src/bot/asks');
 const { createNudger } = require('./src/services/nudger');
 const registryLib = require('./src/tools');
 const human = require('./src/bot/human');
@@ -123,9 +124,10 @@ async function main() {
   // الحلقات المفتوحة: حاجات وعد بيها أو شغل لسه مخلصش. البوت بيرجع يفتحها بنفسه.
   const loops = createLoops({ db, config });
   const resume = createResume({ db });
+  const asks = createAsks({ db });
 
   const agent = createAgent({
-    config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg: channels, cost, ask, loops, resume
+    config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg: channels, cost, ask, loops, resume, asks
   });
 
   const scheduler = createScheduler({ db, config, agent, tasks, tg: channels, logger });

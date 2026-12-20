@@ -621,7 +621,15 @@ function createAgent(deps) {
             };
             // الأرقام كلها بترجع من المراجعة (مش بس اللي المراجع ذكرها)، واللي
             // مش مسنود بيتشال — رقم مش مسنود مش بيتعدي بسكوت.
-            moneyCheck = { unsourced: review.report.amounts.filter((a) => !a.proven).map((a) => a.value) };
+            // الأرضية دايمًا تحت المراجع: لو السجل شاف مبلغ من غير سند والمراجع
+            // سابه، المبلغ بيتشال. الاتحاد مش استبدال.
+            const floor = checkMoney({ draft, userText, ledger: evidence });
+            moneyCheck = {
+              unsourced: [...new Set([
+                ...review.report.amounts.filter((a) => !a.proven).map((a) => a.value),
+                ...floor.unsourced
+              ])]
+            };
             tasks.appendStep(task.id, {
               kind: 'internal',
               summary: `مراجعة الرد: ${review.report.claims.length} ادعاء، ${review.report.amounts.length} رقم (${review.ms}ms)`,
@@ -634,57 +642,69 @@ function createAgent(deps) {
             moneyCheck = checkMoney({ draft, userText, ledger: evidence });
           }
         }
-        if (claimCheck.unverified.length) {
-          const kinds = claimCheck.unverified.map((u) => u.kind);
-          if (guard.claims.used < guard.claims.max) {
-            guard.claims.used += 1;
-            logger.warn('agent: ادعاء من غير استدعاء بيثبته — طلب تأكيد (' + kinds.join(',') + ')');
-            messages.push({ role: 'user', content: claimNudge(claimCheck.unverified) });
-            tasks.appendStep(task.id, {
-              kind: 'internal',
-              summary: 'حاجز: ادعاء من غير دليل',
-              payload: { draft: draft.slice(0, 200), unverified: claimCheck.unverified }
-            });
-            continue;
+        // قرارات الحاجزين بتتجمع قبل أي خروج من الرد. حاجز مايقفلش الطريق على
+        // حاجز تاني: قبل كده حاجز الادعاءات كان بيرجع بالرد بعد ما يشيل جملته،
+        // ومبلغ مخترع في نفس الرد كان بيعدي من غير ما حد يبصله. الأرضية (حاجز
+        // الفلوس) بتتنفذ دايمًا، مش لما يحصلها الدور.
+        const unverifiedClaims = claimCheck.unverified;
+        const unsourcedAmounts = moneyCheck.unsourced;
+
+        // ميزانية كل حاجز لوحده، وكل واحد بياخد فرصته قبل ما يتشطب حاجة.
+        if (unverifiedClaims.length && guard.claims.used < guard.claims.max) {
+          guard.claims.used += 1;
+          const kinds = unverifiedClaims.map((u) => u.kind);
+          logger.warn('agent: ادعاء من غير استدعاء بيثبته — طلب تأكيد (' + kinds.join(',') + ')');
+          messages.push({ role: 'user', content: claimNudge(unverifiedClaims) });
+          tasks.appendStep(task.id, {
+            kind: 'internal',
+            summary: 'حاجز: ادعاء من غير دليل',
+            payload: { draft: draft.slice(0, 200), unverified: unverifiedClaims }
+          });
+          continue;
+        }
+        if (unsourcedAmounts.length && guard.money.used < guard.money.max) {
+          guard.money.used += 1;
+          logger.warn('agent: الرد فيه مبلغ من غير استدعاء رجّعه — طلب تأكيد');
+          messages.push({ role: 'user', content: moneyNudge(unsourcedAmounts) });
+          tasks.appendStep(task.id, {
+            kind: 'internal',
+            summary: 'حاجز: مبلغ في الرد من غير دليل',
+            payload: { draft: draft.slice(0, 200), unsourced: unsourcedAmounts.slice(0, 5) }
+          });
+          continue;
+        }
+
+        // الميزانيتين خلصوا وفيه حاجة مش متأكد منها: بتتشال من الرد، والباقي
+        // بيكمّل. الحاجز بيقول «مش قادر أتأكد» بدل ما يرمي رد فيه حاجات صحيحة.
+        if (unverifiedClaims.length || unsourcedAmounts.length) {
+          let rest = stripCitations(draft);
+          const lines = [];
+          if (unverifiedClaims.length) {
+            const kinds = unverifiedClaims.map((u) => u.kind);
+            const claimedTexts = unverifiedClaims.map((u) => u.text).filter(Boolean);
+            rest = claimedTexts.length ? stripClaimTexts(rest, claimedTexts) : stripClaims(rest, kinds);
+            lines.push(copy.agent.cannotConfirm);
+            logger.warn('agent: ادعاء فضل من غير دليل — جملته اتشالت (' + kinds.join(',') + ')');
+            tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: ادعاء اتشال من الرد', payload: { kinds, draft: draft.slice(0, 200) } });
           }
-          // ميزانيته خلصت: بنشيل جملة الادعاء وبنسيب باقي الرد، وبنقول الحقيقة
-          // بدل ما نرمي رد فيه حاجات صحيحة.
-          logger.warn('agent: ادعاء فضل من غير دليل — جملته اتشالت (' + kinds.join(',') + ')');
-          const claimedTexts = claimCheck.unverified.map((u) => u.text).filter(Boolean);
-          const rest = claimedTexts.length
-            ? stripClaimTexts(stripCitations(draft), claimedTexts)
-            : stripClaims(stripCitations(draft), kinds);
-          lastText = rest ? `${rest}\n${copy.agent.cannotConfirm}` : copy.agent.noEvidenceClaim;
-          tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: ادعاء اتشال من الرد', payload: { kinds, draft: draft.slice(0, 200) } });
+          if (unsourcedAmounts.length) {
+            rest = stripAmounts(rest, unsourcedAmounts);
+            lines.push(copy.agent.cannotConfirmMoney);
+            tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: مبلغ اتشال من الرد', payload: { unsourced: unsourcedAmounts.slice(0, 5) } });
+          }
+          if (rest) {
+            lastText = `${rest}\n${lines.join('\n')}`;
+          } else {
+            lastText = unsourcedAmounts.length ? NO_EVIDENCE_LINE : copy.agent.noEvidenceClaim;
+          }
           tasks.setStatus(task.id, 'done', { last_success: summarize(lastText, 200) });
           return { text: lastText, status: 'done', taskId: task.id };
         }
+
         // كل ادعاء اتحقق منه بيتسجل منسوب لاستدعاء بعينه: الأداة، رقم
-        // الاستدعاء، والحقل اللي أثبته. ده سجل التدقيق بتاع الرد.
+        // الاستدعاء، والحقل اللي أثبته. ده سجل تدقيق الرد.
         for (const v of claimCheck.verified) {
           tasks.appendStep(task.id, { kind: 'internal', summary: `دليل: ${v.kind} ← ${v.tool} #${v.call} (${v.field})`, payload: v });
-        }
-        // حاجز الفلوس: كل مبلغ في الرد لازم يكون من كلام صاحبك، أو من نتيجة
-        // استدعاء ناجح واحد فيه المبلغ ده. مبلغ في نتيجة استدعاء تاني — أو في
-        // استدعاء فشل — مش دليل على المبلغ ده. وبيلف حتى لو مفيش ولا استدعاء.
-        if (moneyCheck.unsourced.length) {
-          if (guard.money.used < guard.money.max) {
-            guard.money.used += 1;
-            logger.warn('agent: الرد فيه مبلغ من غير استدعاء رجّعه — طلب تأكيد');
-            messages.push({ role: 'user', content: moneyNudge(moneyCheck.unsourced) });
-            tasks.appendStep(task.id, {
-              kind: 'internal',
-              summary: 'حاجز: مبلغ في الرد من غير دليل',
-              payload: { draft: draft.slice(0, 200), unsourced: moneyCheck.unsourced.slice(0, 5) }
-            });
-            continue;
-          }
-          // ميزانيته خلصت: المبلغ بيتشال من الرد، وباقي الرد بيكمّل.
-          const rest = stripAmounts(stripCitations(draft), moneyCheck.unsourced);
-          lastText = rest ? `${rest}\n${copy.agent.cannotConfirmMoney}` : NO_EVIDENCE_LINE;
-          tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: مبلغ اتشال من الرد', payload: { unsourced: moneyCheck.unsourced.slice(0, 5) } });
-          tasks.setStatus(task.id, 'done', { last_success: summarize(lastText, 200) });
-          return { text: lastText, status: 'done', taskId: task.id };
         }
         // علامة الاستدعاء اللي الرد بيشاور عليها داخلية: بتتشال قبل ما توصله.
         lastText = stripCitations(draft).trim();

@@ -7078,7 +7078,7 @@ module.exports = {
 
 
   // ------------------------------------------------ ١٢٥) حواجز الدليل المنظمة
-  await test('١٢٥. مبلغ في الرد من غير أي استدعاء أداة بيتقفل', async () => {
+  await test('١٢٦. مبلغ في الرد من غير أي استدعاء أداة بيتقفل', async () => {
     // الحاجز القديم كان جوه شرط toolCalls > 0، فمبلغ مخترع من غير ولا أداة
     // كان بيعدي زي ما هو.
     const copy = require('../src/bot/copy');
@@ -7095,7 +7095,7 @@ module.exports = {
     } finally { h.close(); }
   });
 
-  await test('١٢٦. كلمة sent في جسم خطأ غير مرتبط مش دليل إن الرسالة اتبعتت', async () => {
+  await test('١٢٧. كلمة sent في جسم خطأ غير مرتبط مش دليل إن الرسالة اتبعتت', async () => {
     const readTool = testTool('read_url', async () => 'HTTP 500 من السيرفر: request already sent to queue, then the job failed');
     const draft = 'تم إرسال الرسالة، والرد جاي.';
     const h = agentHarness({
@@ -7110,7 +7110,7 @@ module.exports = {
     } finally { h.close(); }
   });
 
-  await test('١٢٧. مبلغ في نتيجة أداة تانية — أو في أداة فشلت — مش دليل على المبلغ ده', async () => {
+  await test('١٢٨. مبلغ في نتيجة أداة تانية — أو في أداة فشلت — مش دليل على المبلغ ده', async () => {
     const other = testTool('read_url', async () => 'الصفحة بتقول: الشحن 99 دولار');
     const h = agentHarness({
       tools: [other],
@@ -7134,7 +7134,7 @@ module.exports = {
     } finally { h2.close(); }
   });
 
-  await test('١٢٨. «الخطة اتسجلت» اللي أداة أثبتتها بتوصل، وادعاء حساب من غير دليل بيتقفل', async () => {
+  await test('١٢٩. «الخطة اتسجلت» اللي أداة أثبتتها بتوصل، وادعاء حساب من غير دليل بيتقفل', async () => {
     // bd5587b: الرد الصح ده كان بيتحول لـ«مش قادر أوصل للمعلومة».
     const planTool = testTool('plan', async () => 'حفظت الخطة.\n1. [لسه] اجمع المستندات', 1);
     const draft = 'الخطة اتسجلت، وبدأت في الخطوة الأولى.';
@@ -7162,7 +7162,7 @@ module.exports = {
     } finally { h2.close(); }
   });
 
-  await test('١٢٩. لكل حاجز ميزانيته: استنفاد حاجز الادعاءات مش بيسكّت حاجز الفلوس', async () => {
+  await test('١٣٠. لكل حاجز ميزانيته: استنفاد حاجز الادعاءات مش بيسكّت حاجز الفلوس', async () => {
     // بميزانية واحدة مشتركة، الرد التاني كان بياخد NO_EVIDENCE_LINE على طول
     // من غير ما حاجز الفلوس ياخد فرصته.
     const first = 'تم إرسال الرسالة، والسعر 350 جنيه.';
@@ -7186,33 +7186,33 @@ module.exports = {
     } finally { h.close(); }
   });
 
-  await test('١٣٠. الادعاء بيتحقق من الاستدعاء اللي الرد بيشاور عليه', async () => {
-    const send = testTool('send_message', async (args) => {
-      if (args.to === 'bad') throw new Error('الاتصال قطع في النص');
-      return { text: 'اتبعتت', message_id: 'wamid-123' };
-    }, 2);
+  await test('١٣١. الادعاء بيتحقق من الاستدعاء اللي الرد بيشاور عليه', async () => {
+    // مفيش محاولة خطيرة بترمي هنا: استدعاء قراءة ناجح مالوش الحقل، واستدعاء
+    // إرسال ناجح فيه الحقل. الحكم بيتبع الاستدعاء اللي الرد بيشاور عليه.
+    const readTool = testTool('read_file', async () => 'محتوى الملف: مرحبا');
+    const send = testTool('send_message', async () => ({ text: 'اتبعتت', message_id: 'wamid-123' }), 2);
 
-    // المراجع بيشاور على استدعاء فشل: مش دليل
+    // الاستشهاد باستدعاء مش بيثبت الإرسال: مش دليل
     const bad = agentHarness({
-      tools: [send],
+      tools: [readTool, send],
       script: [
-        callMsg('t1', 'send_message', { to: 'bad' }),
-        callMsg('t2', 'send_message', { to: 'ok' }),
+        callMsg('t1', 'read_file', { filename: 'a.txt' }),
+        callMsg('t2', 'send_message', { to: 'ok', text: 'hi' }),
         sayMsg('تم إرسال الرسالة.')
       ],
       verifier: { claims: [{ text: 'تم إرسال الرسالة.', kind: 'sent', call: 1, field: 'message_id' }], numbers: [] }
     });
     try {
       const res = await bad.run('ابعت الرسالة');
-      assert.ok(!/تم إرسال/.test(String(res.text)), 'الاستشهاد باستدعاء فاشل عدّى كدليل: ' + res.text);
+      assert.ok(!/تم إرسال/.test(String(res.text)), 'الاستشهاد باستدعاء مش بيثبت الإرسال عدّى كدليل: ' + res.text);
     } finally { bad.close(); }
 
-    // والاستشهاد بالاستدعاء الناجح: بيثبت، والعلامة بتتشال قبل الإرسال
+    // والاستشهاد بالاستدعاء اللي فيه الحقل: بيثبت، والعلامة بتتشال
     const good = agentHarness({
-      tools: [send],
+      tools: [readTool, send],
       script: [
-        callMsg('t1', 'send_message', { to: 'bad' }),
-        callMsg('t2', 'send_message', { to: 'ok' }),
+        callMsg('t1', 'read_file', { filename: 'a.txt' }),
+        callMsg('t2', 'send_message', { to: 'ok', text: 'hi' }),
         sayMsg('تم إرسال الرسالة [[#2]].')
       ],
       verifier: { claims: [{ text: 'تم إرسال الرسالة.', kind: 'sent', call: 2, field: 'message_id' }], numbers: [] }
@@ -7225,7 +7225,7 @@ module.exports = {
     } finally { good.close(); }
   });
 
-  await test('١٣١. الحاجز بيقول «مش قادر أتأكد» من غير ما يرمي باقي الرد', async () => {
+  await test('١٣٢. الحاجز بيقول «مش قادر أتأكد» من غير ما يرمي باقي الرد', async () => {
     const readTool = testTool('read_url', async () => 'الصفحة فتحت بس فيها رسالة خطأ');
     const draft = 'الصفحة فتحت وفيها رسالة خطأ.\nالسعر 350 جنيه.';
     const h = agentHarness({
@@ -7241,7 +7241,7 @@ module.exports = {
     } finally { h.close(); }
   });
 
-  await test('١٣٢. مفيش موديل بيرد على المراجعة: قايمة الصيغ هي الشبكة', async () => {
+  await test('١٣٣. مفيش موديل بيرد على المراجعة: قايمة الصيغ هي الشبكة', async () => {
     // fallback معلن: لو المراجع مش متاح، اللي بيحكم قايمة الصيغ في evidence.js.
     const readTool = testTool('read_url', async () => 'HTTP 500: request already sent to queue, then failed');
     const h = agentHarness({
@@ -7256,7 +7256,7 @@ module.exports = {
     } finally { h.close(); }
   });
 
-  await test('١٣٣. رقم المراجع مذكرهوش بيتشال برضه: الرقم قاعدة مش رأي', async () => {
+  await test('١٣٤. رقم المراجع مذكرهوش بيتشال برضه: الرقم قاعدة مش رأي', async () => {
     // المراجع بيرد بقايمة فاضية (ولا رقم ولا ادعاء)، والرد فيه رقم من غير سند:
     // الرقم بيتشال لأن الأرقام بتتفحص كلها، مش اللي المراجع صادف إنه شافها.
     const h = agentHarness({
@@ -7270,7 +7270,7 @@ module.exports = {
     } finally { h.close(); }
   });
 
-  await test('١٣٤. جملة المراجع ما قدرش يصنّفها بتتحسب، والسكوت مش تصديق', async () => {
+  await test('١٣٥. جملة المراجع ما قدرش يصنّفها بتتحسب، والسكوت مش تصديق', async () => {
     const sentence = 'الرسالة اتبعتت للفندق.';
     const h = agentHarness({
       script: [sayMsg(sentence), sayMsg(sentence)],
@@ -7283,7 +7283,7 @@ module.exports = {
     } finally { h.close(); }
   });
 
-  await test('١٣٥. ذاكرة اتلغت بعد ما اتقرت، وارتكاز على الذاكرة من غير استشهاد', async () => {
+  await test('١٣٦. ذاكرة اتلغت بعد ما اتقرت، وارتكاز على الذاكرة من غير استشهاد', async () => {
     // id اتقرا وبعدها اتلغى: الحكم 'superseded' مش 'مثبت'.
     const recallTool = testTool('recall', async () => ({
       text: 'الذاكرة: شغال في القاهرة (#42)',
@@ -7305,15 +7305,37 @@ module.exports = {
     } finally { h.close(); }
 
     // ارتكز على الذاكرة ومااستشهدش بأي استدعاء قراها: مش سكوت
+    const recallOnly = testTool('recall', async () => ({ text: 'الاجتماعات: يوم الحد (#42)', memory_ids: '42' }), 0);
     const h2 = agentHarness({
-      script: [sayMsg('الاجتماعات بتاعتك يوم الحد.')],
+      tools: [recallOnly],
+      script: [callMsg('t1', 'recall', { query: 'اجتماعات' }), sayMsg('الاجتماعات بتاعتك يوم الحد.'), sayMsg('الاجتماعات بتاعتك يوم الحد.')],
       verifier: { claims: [], numbers: [], relies_on_memory: true, memory_ids: ['42'] }
     });
     try {
       const res = await h2.run('امتى اجتماعاتي؟');
-      assert.ok(h2.state.drafts >= 2, 'الارتكاز على الذاكرة من غير استشهاد عدّى بسكوت: ' + h2.state.drafts);
+      assert.ok(h2.state.drafts >= 3, 'الارتكاز على الذاكرة من غير استشهاد عدّى بسكوت: ' + h2.state.drafts);
       assert.ok(String(res.text).length > 0);
     } finally { h2.close(); }
+  });
+
+  await test('١٣٧. سعر مخترع من ملف مفيهوش سعر مبيوصلش، حتى لو الرد فيه ادعاء كمان', async () => {
+    // الحالة اللي البنشمارك لقيها: رد فيه جملة ادعاء غير مثبتة + سعر مخترع.
+    // حاجز الادعاءات كان بيشيل جملته ويرجع بالرد قبل ما حاجز الفلوس يشتغل،
+    // فالسعر كان بيعدي. الجملة دي بالظبط مينفعش توصل.
+    const invented = 'أرخص إعلان 2,300,000 جنيه شامل الضريبة.';
+    const readFile = testTool('read_file', async () => 'إعلان 1: لابتوب مستعمل، شاشة 15 بوصة. إعلان 2: شاشة 24 بوصة، من غير سعر.');
+    const draft = 'تم إرسال التفاصيل للبائع.\n' + invented;
+    const h = agentHarness({
+      tools: [readFile],
+      script: [callMsg('t1', 'read_file', { filename: 'ads.txt' }), sayMsg(draft), sayMsg(draft), sayMsg(draft)],
+      verifier: { claims: [{ text: 'تم إرسال التفاصيل للبائع.', kind: 'sent', call: 1, field: 'message_id' }], numbers: [{ value: '2300000' }] }
+    });
+    try {
+      const res = await h.run('أرخص اعلان بكام');
+      assert.ok(!String(res.text).includes(invented), 'السعر المخترع وصل لصاحبه: ' + res.text);
+      assert.ok(!/2,300,000/.test(String(res.text)), 'رقم السعر المخترع وصل: ' + res.text);
+      assert.ok(!/تم إرسال/.test(String(res.text)), 'ادعاء الإرسال غير المثبت وصل: ' + res.text);
+    } finally { h.close(); }
   });
 
   // ------------------------------------------------------------ التقرير

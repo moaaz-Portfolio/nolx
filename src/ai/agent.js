@@ -85,7 +85,7 @@ function storableMessage(msg) {
 }
 
 function createAgent(deps) {
-  const { config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg, cost, loops, resume, asks, jobs, jobsRunner } = deps;
+  const { config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg, cost, loops, resume, asks, jobs, jobsRunner, outcomes } = deps;
 
   function sameCallKey(name, args) {
     return `${name}|${JSON.stringify(args || {})}`;
@@ -152,6 +152,8 @@ function createAgent(deps) {
       // بتقراها عشان موافقة صاحبك على الاستدعاء ده تفتحه، من غير ما تفتح الشل كله.
       approval: { allowed: gate.allowed, reason: gate.reason, approvalId: gate.approvalId || null },
       loops: loops || null,
+      // النتائج المفتوحة: الأداة بتسجل نتيجة أو تضيف عليها أو تقفلها
+      outcomes: outcomes || (loops && loops.store) || null,
       resume: resume || null,
       asks: asks || null,
       // الشغل الطويل: الأداة بتسجله، والمشغّل بيفتحله عملية
@@ -237,12 +239,21 @@ function createAgent(deps) {
     let researchNudged = false;
     // انحراف الشخصية: كلام صحبة/قعدة — البوت مساعد مش رفيق
     let personaNudged = false;
+    // الشغل المفتوح معاه في الشات ده. البرومبت بيشوفه عشان الرسالة الجديدة
+    // تعرف هي بتكمّل إيه، من غير ما الطلب يتنسي بين رسالتين.
+    let openOutcomes = [];
+    try {
+      openOutcomes = outcomes && outcomes.promptRows ? outcomes.promptRows(chatId) : [];
+    } catch (_) {
+      openOutcomes = [];
+    }
     const system = buildSystemPrompt({
       config,
       facts: facts.forPrompt(),
       tools: registry.schemas(),
       resume: resume ? recovery.resumePoint(task.id) : null,
-      plan: readPlan(db, task.id)
+      plan: readPlan(db, task.id),
+      outcomes: openOutcomes
     });
 
     let messages;

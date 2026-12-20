@@ -26,6 +26,8 @@ const { createCostTracker } = require('./src/services/cost_tracker');
 const { createProgress } = require('./src/services/progress');
 const { createScheduler } = require('./src/services/scheduler');
 const { createLoops } = require('./src/memory/loops');
+const { createOutcomes } = require('./src/memory/outcomes');
+const { createOutbound } = require('./src/services/outbound');
 const { createResume } = require('./src/memory/resume');
 const { createAsks } = require('./src/bot/asks');
 const { createDeploy } = require('./src/services/deploy');
@@ -168,17 +170,26 @@ async function main() {
     return human.waitFor(`ask:${chatId}`, timeoutMs);
   };
 
-  // الحلقات المفتوحة: حاجات وعد بيها أو شغل لسه مخلصش. البوت بيرجع يفتحها بنفسه.
-  const loops = createLoops({ db, config });
+  // النتائج المفتوحة: كل طلب/وعد/سؤال ليه صف واحد بمالك ووقت نظرة جاية.
+  // الحلقات بقت واجهة على نفس المخزن، مش جدول تاني.
+  const outcomes = createOutcomes({ db, config, logger });
+  const loops = createLoops({ db, config, outcomes });
   const resume = createResume({ db });
-  const asks = createAsks({ db });
+  const asks = createAsks({ db, outcomes });
+  // بوابة الرسائل اللي البوت بيبدأها: ساعات هدوء وضغط. مفيش رسالة استباقية بتعديها.
+  const outbound = createOutbound({ db, config, logger });
+  // النمو المحدود: المقفول القديم بيتشال، وسجل كل نتيجة محدود.
+  try {
+    const pruned = outcomes.prune();
+    if (pruned) logger.info(`outcomes: شلت ${pruned} نتيجة قديمة مقفولة`);
+  } catch (err) { logger.warn('outcomes prune failed: ' + err.message); }
 
   // الشغل الطويل: الجدول، والمشغّل اللي بيفتح عملية لكل شغل.
   const jobs = createJobs({ db, config, logger });
   const jobsRunner = createRunner({ db, config, logger, jobs, channels });
 
   const agent = createAgent({
-    config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg: channels, cost, ask, loops, resume, asks, jobs, jobsRunner
+    config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg: channels, cost, ask, loops, resume, asks, jobs, jobsRunner, outcomes
   });
 
   const scheduler = createScheduler({ db, config, agent, tasks, tg: channels, logger });
@@ -189,12 +200,12 @@ async function main() {
   });
 
   // المتابعة: رسالة واحدة أول التشغيل لو فيه حلقة مستحقة، وبعدها مؤقّت بيسكت لو مفيش حاجة.
-  const nudger = createNudger({ db, loops, resume, channels, config, logger });
+  const nudger = createNudger({ db, loops, outcomes, resume, channels, config, logger, outbound });
   const deploy = createDeploy({ db, config, channels, nudger, loops, logger });
   nudger.start();
 
   const handler = createHandler({
-    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human, loops, resume, deploy, jobs, jobsRunner
+    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human, loops, resume, deploy, jobs, jobsRunner, outcomes
   });
   handlerRef = handler;
 

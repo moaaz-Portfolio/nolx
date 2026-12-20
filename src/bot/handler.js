@@ -25,7 +25,7 @@ const now = () => new Date().toISOString();
 function createHandler({
   config, logger, db, tasks, conversations, facts, cost, registry, recovery,
   approvals, agent, channels, commands, progress, human, loops = null, resume = null, deploy = null,
-  jobs = null, jobsRunner = null
+  jobs = null, jobsRunner = null, outcomes = null
 }) {
   // المهمة اللي شغالة دلوقتي في كل شات. بتستخدم عشان ردك على سؤال يظهر في
   // رسالة الحالة بدل ما يتبعت رد جديد.
@@ -99,7 +99,14 @@ function createHandler({
     }
     const user = conversations.ensureUser({ externalId: fromId, username, firstName: displayName, channel });
     const conversation = conversations.openConversation({ chatId, userId: user.id, title: text.slice(0, 60) });
-    if (text) conversations.addMessage({ conversationId: conversation.id, chatId, role: 'user', content: text });
+    const inboundId = text
+      ? conversations.addMessage({ conversationId: conversation.id, chatId, role: 'user', content: text })
+      : null;
+    // رسالته بتتحط على النتيجة اللي سألناه عنها، عشان الرد يفضل مربوط
+    // بالطلب الأصلي مش برسالة تايهة في الشات.
+    if (outcomes && inboundId) {
+      try { outcomes.answerPending(chatId, { text, messageId: inboundId }); } catch (_) {}
+    }
 
     if (!text) {
       await channels.sendMessage(chatId, copy.chat.emptyMessage);
@@ -132,6 +139,7 @@ function createHandler({
       if (running && running.status === 'running') {
         control.cancel(running.id);
         tasks.setStatus(running.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' });
+        if (outcomes) { try { outcomes.closeForTask(running.id, { reason: 'stopped', what: 'وقفته' }); } catch (_) {} }
         approvals.audit(running.id, 'task.stopped', 'بالكلام: ' + text.slice(0, 40), 'owner');
         await channels.sendMessage(chatId, copy.chat.stopped);
         return { handled: 'stopped', taskId: running.id };
@@ -155,6 +163,7 @@ function createHandler({
         if (open && open.status === 'queued') {
           control.cancel(open.id);
           tasks.setStatus(open.id, 'cancelled', { last_error: 'رسالة بالغلط من صاحبها' });
+          if (outcomes) { try { outcomes.closeForTask(open.id, { reason: 'mistake', what: 'رسالة بالغلط' }); } catch (_) {} }
           cancelled++;
         }
       } catch (_) {}
@@ -255,7 +264,10 @@ function createHandler({
 
     // مهمة جديدة: بتتحط في طابور عشان رسايل تانية (وموافقات) تتخدم وهي شغالة
     const casual = isCasual(text);
-    taskQueue = taskQueue.then(() => runTask({ chatId, text, userId: user.id, conversationId: conversation.id, casual }))
+    taskQueue = taskQueue.then(() => runTask({
+      chatId, text, userId: user.id, conversationId: conversation.id, casual,
+      messageId: inboundId, channel
+    }))
       .catch((err) => logger.error('task queue failed', err.stack || err.message));
     return { handled: 'task' };
   }
@@ -283,7 +295,7 @@ function createHandler({
     });
   }
 
-  async function runTask({ chatId, text, userId, conversationId, casual = false }) {
+  async function runTask({ chatId, text, userId, conversationId, casual = false, messageId = null, channel = 'telegram' }) {
     // كل مهمة جديدة ليها تأكيدها الأول، بغض النظر عن اللي قبلها
     clearQueuedAck(chatId);
     await channels.sendChatAction(chatId, 'typing');
@@ -305,6 +317,21 @@ function createHandler({
     });
     approvals.audit(task.id, 'task.created', text.slice(0, 300), 'owner');
     logger.info(`مهمة #${task.id} بدأت: ${text.slice(0, 80)}`);
+
+    // كل طلب بيبقى نتيجة مفتوحة: مالكها إحنا (شغالين عليها دلوقتي)، ومرساتها
+    // الرسالة اللي جت منها. لو الجولة قطعت، الصف بيفضل موجود واللي بعدها بيكمل.
+    let outcome = null;
+    if (outcomes) {
+      try {
+        outcome = outcomes.create({
+          chatId, channel, conversationId, anchorMessageId: messageId, taskId: task.id,
+          kind: 'request', owner: 'assistant', title: text,
+          dueInMinutes: Math.max(60, Number(config.limits.maxMinutes) || 15) * 2
+        });
+      } catch (err) {
+        logger.warn('handler: مقدرتش أسجل النتيجة المفتوحة — ' + err.message);
+      }
+    }
 
     try {
       const taskStartedAt = now();
@@ -343,10 +370,17 @@ function createHandler({
         conversations.addMessage({ conversationId, chatId, role: 'assistant', content: reply });
         await reporter.finish(reply);
       }
+      settleOutcome(outcome, res, reply);
     } catch (err) {
       logger.error('task failed', task.id, err.stack || err.message);
       tasks.recordError({ taskId: task.id, toolName: 'agent', method: 'run', error: err.message, errorClass: 'unknown' });
       tasks.setStatus(task.id, 'failed', { last_error: String(err.message).slice(0, 300) });
+      if (outcome) {
+        try {
+          outcomes.update(outcome.id, { owner: 'assistant', next_look_at: new Date(Date.now() + 60 * 60000).toISOString() });
+          outcomes.append(outcome.id, { kind: 'finding', text: `وقفت: ${String(err.message).slice(0, 200)}`, source: 'system' });
+        } catch (_) {}
+      }
       await reporter.finish(copy.chat.taskFailed(err.message));
     } finally {
       activeReporters.delete(chatId);
@@ -354,7 +388,34 @@ function createHandler({
     }
   }
 
-  return { handleInbound, runTask, activeReporters };
+  // حسم النتيجة بعد المهمة: خلصت = اتقفلت، وقفت على حاجة = دور صاحبه،
+  // وقعت = تفضل مفتوحة ودورنا، ومبتتقفلش على الفشل.
+  function settleOutcome(outcome, res, reply) {
+    if (!outcome || !outcomes) return;
+    const status = (res && res.status) || 'done';
+    try {
+      if (status === 'done') {
+        outcomes.close(outcome.id, { status: 'done', reason: 'delivered', what: String(reply || '').slice(0, 400) });
+        return;
+      }
+      if (status === 'cancelled') {
+        outcomes.close(outcome.id, { status: 'cancelled', reason: 'cancelled', what: 'اتلغت' });
+        return;
+      }
+      if (status === 'blocked') {
+        outcomes.update(outcome.id, { owner: 'user', next_look_at: new Date(Date.now() + 60 * 60000).toISOString() });
+        outcomes.append(outcome.id, { kind: 'block', text: `مستني منك: ${String((res && res.text) || '').slice(0, 200)}` });
+        return;
+      }
+      // paused: الوقت أو الميزانية خلصت — شغلنا إحنا، وهنكمّل
+      outcomes.update(outcome.id, { owner: 'assistant', next_look_at: new Date(Date.now() + 120 * 60000).toISOString() });
+      outcomes.append(outcome.id, { kind: 'note', text: `وقفت في النص: ${String((res && res.text) || '').slice(0, 200)}` });
+    } catch (err) {
+      logger.warn('handler: مقدرتش أحسم النتيجة — ' + err.message);
+    }
+  }
+
+  return { handleInbound, runTask, activeReporters, settleOutcome };
 }
 
 module.exports = { createHandler, STOP_WORDS };

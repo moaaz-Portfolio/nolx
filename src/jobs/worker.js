@@ -13,6 +13,7 @@ const { createTasks } = require('../memory/tasks');
 const { createFacts } = require('../memory/facts');
 const { createRecovery } = require('../memory/recovery');
 const { createLoops } = require('../memory/loops');
+const { createOutcomes } = require('../memory/outcomes');
 const { createResume } = require('../memory/resume');
 const { createAsks } = require('../bot/asks');
 const { createProvider } = require('../ai/provider');
@@ -136,9 +137,10 @@ async function main() {
   const facts = createFacts(db);
   const recovery = createRecovery({ db, tasks });
   const provider = createProvider(config, logger);
-  const loops = createLoops({ db, config });
+  const outcomes = createOutcomes({ db, config, logger });
+  const loops = createLoops({ db, config, outcomes });
   const resume = createResume({ db });
-  const asks = createAsks({ db });
+  const asks = createAsks({ db, outcomes });
   const cost = createCostTracker({ db, config, logger });
   const approvals = createApprovals({ db, config, tg: channels, human: null, logger, pollDb: true });
 
@@ -163,7 +165,7 @@ async function main() {
   };
   const agent = createAgent({
     config, logger, db, tasks, facts, recovery, provider, registry, approvals,
-    tg: channels, cost, loops, resume, asks, jobs,
+    tg: channels, cost, loops, resume, asks, jobs, outcomes,
     ask: async () => ({ ok: false, reason: 'no_channel' })
   });
 

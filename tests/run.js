@@ -3015,6 +3015,116 @@ module.exports = {
     }
   });
 
+  await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: invented }]);
+    const dbFile = path.join(tmpdir('research-no-'), 'r.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('اعمل بحث معمق عن أحدث اتجاهات الأمن السيبراني');
+      const sent = await tg.waitForSend((m) => String(m.text || '').includes('مصادر'), 30000);
+      const everything = tg.state.sent.map((m) => String(m.text || '')).join('\n');
+      assert.ok(!everything.includes('43%'), 'الرقم المخترع وصل لصاحبك: ' + everything.slice(0, 300));
+      assert.ok(!everything.includes('Gartner'), 'اسم الدراسة المخترع وصل: ' + everything.slice(0, 300));
+      assert.ok(String(sent.text).includes('مش هكتب بحث من دماغي'), 'لازم يقول إنه مش هيكتب بحث من غير مصدر: ' + sent.text);
+      assert.ok(model.state.served >= 2, 'لازم يكون دفعه يبحث مرة قبل ما يقول مش قادر');
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 120))).slice(0, 900));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('٩٨. بحث بمصدر: الرد بيوصل ومعاه الرابط اللي من الأداة', async () => {
+    const site = await fakes.startTestSite();
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([({ messages }) => {
+      const hasTool = messages.some((m) => m.role === 'tool');
+      if (!hasTool) return fakes.toolCall('t1', 'browser_open', { url: site.url });
+      return { role: 'assistant', content: `المصدر بيقول إن الصفحة صفحة اختبار محلية: ${site.url}` };
+    }]);
+    const dbFile = path.join(tmpdir('research-src-'), 'r.db');
+    process.env.BROWSER_HEADLESS = '1';
+    process.env.BROWSER_CHANNEL = '';
+    process.env.BROWSER_SESSIONS_DIR = path.join(tmpdir(), 'prof-research-');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('اعمل بحث عن صفحة الاختبار');
+      const sent = await tg.waitForSend((m) => String(m.text || '').includes('صفحة اختبار'), 40000);
+      assert.ok(String(sent.text).includes(site.url), 'الرد لازم يكون معاه رابط المصدر: ' + sent.text);
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 120))).slice(0, 900));
+      await bot.stop();
+      try { await require('../src/browser/manager').closeAll(); } catch (_) {}
+      await tg.close();
+      await model.close();
+      await site.close();
+    }
+  });
+
+  await test('٩٩. رسالة نهاية الشغل: مفيش placeholder، والملف وأول السطور بيبانوا', async () => {
+    const workerSrc = fs.readFileSync(path.join(ROOT, 'src', 'jobs', 'worker.js'), 'utf8');
+    assert.ok(!workerSrc.includes("'(مفيش نص)'"), 'مفيش placeholder في العامل');
+    const agentSrc = fs.readFileSync(path.join(ROOT, 'src', 'ai', 'agent.js'), 'utf8');
+    assert.ok(!agentSrc.includes("'(مفيش نص)'"), 'مفيش placeholder في الوكيل');
+
+    // شغل من غير نص: بيقول الحقيقة مش placeholder
+    const emptyDir = tmpdir('job-msg-empty-');
+    const emptyFile = path.join(emptyDir, 'jobs.js');
+    // بنحاكي نفس المنطق: نصوص فاضية + مفيش ملفات
+    const stats = require('../src/jobs/stats');
+    assert.ok(stats, 'stats موجود');
+
+    const tg = await fakes.startFakeTelegram();
+    const { router } = (() => {
+      const seen = { step1: 0, step2: 0, requests: [] };
+      const router = ({ messages }) => {
+        const all = messages.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
+        const hasTool = messages.some((m) => m.role === 'tool');
+        const firstTurn = !hasTool;
+        if (/دي الخطوة 2 من 2/.test(all)) return { role: 'assistant', content: '' };
+        if (/دي الخطوة 1 من 2/.test(all) && firstTurn) {
+          seen.step1++;
+          return fakes.toolCall('w1', 'write_file', { filename: 'summary.md', content: 'ملخص الشغل' });
+        }
+        if (/دي الخطوة 1 من 2/.test(all)) return { role: 'assistant', content: 'جمعت المصادر.' };
+        if (hasTool) return { role: 'assistant', content: 'سجلته.' };
+        if (/اعمل تقرير/.test(all)) return fakes.toolCall('j1', 'start_job', { goal: 'تقرير عن السوق', steps: ['اجمع المصادر', 'اكتب التقرير'] });
+        return { role: 'assistant', content: 'تمام.' };
+      };
+      return { router };
+    })();
+    const model = await fakes.startFakeModel([router]);
+    const dbFile = path.join(tmpdir('job-msg-'), 'j.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0',
+      NUDGE_ENABLED: '0', JOBS_TICK_SEC: '2'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('اعمل تقرير عن السوق');
+      const done = await tg.waitForSend((m) => String(m.text || '').includes('خلصت'), 45000);
+      const text = String(done.text);
+      debugBag.push('done=' + text);
+      assert.ok(!text.includes('مفيش نص'), 'الـplaceholder وصل: ' + text);
+      assert.ok(text.includes('summary.md'), 'اسم الملف لازم يبان: ' + text);
+      assert.ok(text.includes('جمعت المصادر') || text.includes('الناتج في الملف'), 'أول السطور أو مكان الناتج لازم يبان: ' + text);
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 120))).slice(0, 900));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

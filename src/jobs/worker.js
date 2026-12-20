@@ -44,10 +44,38 @@ function stepPrompt({ job, step, index, total, userReply }) {
   return lines.join('\n');
 }
 
-function resultMessage(job, text) {
+// رسالة النهاية بتقول: إيه اللي اتعمل، وفين (اسم الملف لو فيه)، وأول سطرين
+// من الناتج — عشان يعرف إيه اللي وصله من غير ما يفتح حاجة.
+function resultMessage(job, text, files = []) {
   const clean = String(text || '').trim();
-  const head = `✅ خلصت: ${String(job.goal).slice(0, 160)}`;
-  return clean ? `${head}\n\n${clean.slice(0, 1200)}` : head;
+  const lines = [`✅ خلصت: ${String(job.goal).slice(0, 160)}`];
+  if (files.length) lines.push(`الملف: ${files.slice(0, 3).join('، ')}`);
+  if (clean) {
+    const first = clean.split(/\n+/).filter(Boolean).slice(0, 3).join('\n');
+    lines.push('', first.slice(0, 600));
+  } else if (!files.length) {
+    lines.push('', 'الشغل خلص من غير نص ومن غير ملف — مفيش ناتج ملموس أبعته.');
+  } else {
+    lines.push('', 'الناتج في الملف اللي فوق.');
+  }
+  return lines.join('\n');
+}
+
+// ملفات الشغل: من سجل الاستدعاءات الناجحة
+function filesOf(db, taskId) {
+  try {
+    const rows = db.all("SELECT args_json FROM tool_calls WHERE task_id = ? AND tool_name = 'write_file' AND ok = 1 ORDER BY id", [taskId]);
+    const names = [];
+    for (const row of rows) {
+      try {
+        const args = JSON.parse(row.args_json || '{}');
+        if (args && args.filename && !names.includes(args.filename)) names.push(String(args.filename));
+      } catch (_) {}
+    }
+    return names;
+  } catch (_) {
+    return [];
+  }
 }
 
 function stoppedMessage(job, reason) {
@@ -174,7 +202,7 @@ async function main() {
     const browserBefore = measured.stats.browserMs;
     let res;
     try {
-      res = await agent.run({ task, chatId, userText: prompt });
+      res = await agent.run({ task, chatId, userText: prompt, background: true });
     } catch (err) {
       const why = `الخطوة ${i + 1} وقعت: ${String(err.message).slice(0, 300)}`;
       jobs.fail(job.id, why);
@@ -224,7 +252,7 @@ async function main() {
     wallMs: Date.now() - startedAt, browserMs: measured.stats.browserMs
   }));
   logger.info(stats.peakRssLine(job.id));
-  await notify(resultMessage(job, lastText));
+  await notify(resultMessage(job, lastText, filesOf(db, task.id)));
   logLine('خلص');
   db.close();
   process.exit(0);

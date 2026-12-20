@@ -7,7 +7,7 @@ const { classifyError } = require('../utils/retry');
 const { truncate, summarize } = require('../utils/text');
 const control = require('../services/control');
 const { readPlan } = require('../memory/plans');
-const { looksLikeInstructionDump, isCasual, sanitizeHistory, NEUTRAL } = require('./guards');
+const { looksLikeInstructionDump, isCasual, sanitizeHistory, NEUTRAL, looksLikeResearch, NO_SOURCE_LINE } = require('./guards');
 
 // رسالة واحدة قصيرة عند الإيقاف. من غير أي كلام زيادة.
 const STOPPED_TEXT = 'وقفت زي ما طلبت.';
@@ -224,13 +224,15 @@ function createAgent(deps) {
     return { text: content, ok: true, photos: result.photos, images: result.images, status: result.status };
   }
 
-  async function run({ task, chatId, userText = null, resume = false, history = [], reporter = null }) {
+  async function run({ task, chatId, userText = null, resume = false, history = [], reporter = null, background = false }) {
     const started = Date.now();
     const counters = { calls: new Map(), toolCalls: 0 };
     let nudged = false;
     let numbersNudged = false;
     // حاجز التسريب: مرة واحدة نعيد التوليد، وبعدها سطر محايد.
     let regened = false;
+    // بحث من غير ولا مصدر: مرة ندفعه يبحث، وبعدها بنقول الحقيقة.
+    let researchNudged = false;
     const system = buildSystemPrompt({
       config,
       facts: facts.forPrompt(),
@@ -349,6 +351,22 @@ function createAgent(deps) {
           tasks.setStatus(task.id, 'done', { last_success: summarize(lastText, 200) });
           return { text: lastText, status: 'done', taskId: task.id };
         }
+        // بحث من غير مصدر: الكلام ده مش بحث، ده ذاكرة. مش بنسلمه على إنه بحث.
+        // خطوات الشغل في الخلفية ليها خطة ومصادرها، ومش بنعامله كطلب بحث من صاحبك.
+        if (!background && looksLikeResearch(userText) && counters.toolCalls === 0) {
+          if (!researchNudged) {
+            researchNudged = true;
+            messages.push({
+              role: 'user',
+              content: 'الطلب ده بحث، وإنت لسه ما استخدمتش ولا أداة. ابحث بـweb_search أو افتح المصدر بـbrowser_open، واكتب بس اللي المصدر بيقوله ومعاه الرابط. لو مش لاقي مصدر، قول كده صريح.'
+            });
+            tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: بحث من غير مصدر', payload: { draft: draft.slice(0, 200) } });
+            continue;
+          }
+          lastText = NO_SOURCE_LINE;
+          tasks.setStatus(task.id, 'done', { last_success: 'مفيش مصادر' });
+          return { text: lastText, status: 'done', taskId: task.id };
+        }
         const punting = /[?؟]|مش قادر|مش عارف|ممكن تدلني|ابعتلي رابط|ممكن تبعتلي/.test(draft);
         // الدفعة دي للشغل بس. كلام عادي (لعبة، سلام، هزار) مش محتاج أدوات،
         // ودفع الموديل فيها كان بيحطّ كلام تعليمات في وسط الشات كل جولة.
@@ -375,7 +393,9 @@ function createAgent(deps) {
           tasks.appendStep(task.id, { kind: 'internal', summary: 'دفعة إجبارية: مفيش أرقام من غير نتيجة أداة', payload: { draft: draft.slice(0, 200) } });
           continue;
         }
-        lastText = msg.content || '(مفيش نص)';
+        // مفيش نص = نص فاضي، مش placeholder بيتطبع لصاحبك. اللي بيبعت هو اللي
+        // يقرر يقول إيه في الحالة دي.
+        lastText = String(msg.content || '').trim();
         tasks.setStatus(task.id, 'done', { last_success: summarize(lastText, 200) });
         return { text: lastText, status: 'done', taskId: task.id };
       }

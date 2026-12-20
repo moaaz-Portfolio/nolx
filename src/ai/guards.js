@@ -89,6 +89,15 @@ function looksLikeInstructionDump(text, systemPrompt = '') {
   return { leaked: false, reason: null };
 }
 
+// طلب بحث: لازم مصدر لكل معلومة. البحث من غير مصدر = كلام من الذاكرة.
+const RESEARCH_ASK = /(ابحث|بحث\s*(معمق|عميق|سريع)|مصادر|أحدث|احدث|تريند|اتجاهات|إحصائيات|احصائيات|دراسة|دراسات|benchmark|survey|research|deep\s*search)/i;
+
+function looksLikeResearch(text) {
+  return RESEARCH_ASK.test(String(text || ''));
+}
+
+const NO_SOURCE_LINE = 'مفيش مصادر أقدر أتحقق منها، فمش هكتب بحث من دماغي. لو تحب أجرب بحث تاني قولي وأنا أحاول.';
+
 // سؤال عن الحالة: "وصلت لفين"، "شغال على إيه"، "عملت إيه". ده مش طلب جديد،
 // ده سؤال بيتجاوب من حالة الشغل الحالية على طول.
 const STATUS_ASK = /(وصلت\s*(لفين|فين|لحد\s*فين)|شغال\s*(على|في|علي)\s*(ايه|إيه)|بتعمل\s*(ايه|إيه)|عملت\s*(ايه|إيه)|بقالك\s*(قد\s*ايه|قد\s*إيه|كام)|فاضل\s*(قد\s*ايه|قد\s*إيه)|خلصت\s*(ولا|لسه)|إيه\s*الأخبار|اخبار\s*ايه)/i;
@@ -125,5 +134,5 @@ const NEUTRAL = 'معلش، مش هقدر أرد على ده. تحب نجرب ح
 
 module.exports = {
   MARKERS, TASK_WORDS, NEUTRAL,
-  looksLikeInstructionDump, isCasual, sanitizeHistory, hasMarker, looksNumbered, sharedShingles, looksLikeStatusQuestion
+  looksLikeInstructionDump, isCasual, sanitizeHistory, hasMarker, looksNumbered, sharedShingles, looksLikeStatusQuestion, looksLikeResearch, NO_SOURCE_LINE
 };

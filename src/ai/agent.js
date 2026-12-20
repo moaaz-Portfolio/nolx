@@ -36,17 +36,18 @@ function withTimeout(promise, ms, label) {
 //
 // مش قايمة كلمات: أي استثناء من أداة خطيرة = مفيش نتيجة رجعت = مش معروف، إلا
 // لو الأداة نفسها قالت noEffect:true (يعني اتأكدت إنها ما عملتش حاجة).
-const NO_EFFECT_CLASSES = ['validation', 'auth', 'blocked', 'not_found', 'rate_limit', 'approval'];
-
-function outcomeIsKnown(err, cls) {
+function outcomeIsKnown(err) {
   if (!err) return true;
-  if (err.noEffect === true) return true;
-  return NO_EFFECT_CLASSES.includes(cls);
+  // الطريقة الوحيدة إن فعل خطير يتقال عليه «ما حصلش» هي إن الأداة نفسها تأكد
+  // إنها ما عملتش حاجة. أي استنتاج من نص الخطأ أو من فئته اتشال: مزوّد دفع
+  // بيرد «invalid session after payment submitted» كان بيتقري validation،
+  // والصف بيتقفل، والدفعة الجاية بتحصل. التصنيف مش دليل على إن الفعل ماحصلش.
+  return err.noEffect === true;
 }
 
 // للتوافق: أي حاجة مش معروفة بتتعامل على إنها مجهولة.
-function isUnknownOutcome(err, cls) {
-  return !outcomeIsKnown(err, cls);
+function isUnknownOutcome(err) {
+  return !outcomeIsKnown(err);
 }
 
 // صورة واحدة في الجولة الواحدة. أكتر من كده = توكنات على الفاضي.
@@ -256,7 +257,7 @@ function createAgent(deps) {
       // مهلة أو قتل في النص = النتيجة مش معروفة، مش فشل. لو سجلناها فشل، المحاولة
       // الجاية هتعدي وتعمل العملية مرتين.
       // فعل خطير من غير نتيجة = مش معروف. الأفعال المقروءة مش محتاجة الحاجز ده.
-      const unknownOutcome = risk >= 2 && isUnknownOutcome(lastError, cls);
+      const unknownOutcome = risk >= 2 && isUnknownOutcome(lastError);
       const intentState = unknownOutcome ? 'intent' : null;
       // نفس صف النيّة بيبقى هو سجل المحاولة: صف واحد لكل استدعاء، مش اتنين
       if (intentId) {
@@ -270,6 +271,16 @@ function createAgent(deps) {
           taskId: task.id, toolName: tool.name, args, risk, ok: false,
           error: String(lastError.message).slice(0, 800), errorClass: cls, ms
         });
+      }
+      if (unknownOutcome) {
+        // الفعل ممكن يكون حصل. أي نص بيقول «جرّب طريقة تانية» هنا هو دعوة لدفعة
+        // تانية بأدوات تانية، فالرسالة للموديل بتقول الحقيقة وتوقف عنده.
+        return {
+          text: `مش معروف إذا كان ${tool.name} حصل ولا لأ (${String(lastError.message).slice(0, 200)}). ممكن يكون اتنفذ. مش هينفذه تاني ومش هجرب طريقة تانية لوحدي — لازم تسأل صاحبه بالقرار: يعيده ولا يعتبره خلص.`,
+          ok: false,
+          blocked: true,
+          blockedReason: 'unknown_outcome'
+        };
       }
       const hint = cls === 'blocked'
         ? 'الموقع رفض الوصول. جرّب أداة تانية (browser_open) أو اطلب تدخل منه بـask_user.'

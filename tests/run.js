@@ -42,6 +42,35 @@ function baseEnv(extra = {}) {
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
+// هل فيه درايفر متصفح فعلاً على الجهاز ده؟ التيستات اللي بتلمس المتصفح بتتخطى
+// من غير درايفر وبس بتبان SKIP بسبب واضح — مش PASS كدبة. ولما BROWSER_TESTS=1
+// (الجوب اللي بينزّل المتصفح في الـCI) الغياب بيبقى فشل، عشان تيستات المتصفح
+// مايفضلوش «أخضر» وهم ما اشتغلوش.
+function browserDriver() {
+  if (process.env.BROWSER_DRIVER === 'none') return { ok: false, reason: 'BROWSER_DRIVER=none' };
+  const order = process.env.BROWSER_ENGINE === 'playwright' ? ['playwright'] : ['patchright', 'playwright'];
+  let last = 'مفيش patchright ولا playwright';
+  for (const name of order) {
+    try {
+      const mod = require(name);
+      const exe = mod.chromium && typeof mod.chromium.executablePath === 'function' ? mod.chromium.executablePath() : null;
+      if (exe && fs.existsSync(exe)) return { ok: true, engine: name, exe };
+      last = `${name} متثبت بس المتصفح نفسه مش موجود (${exe || 'مسار مش معروف'})`;
+    } catch (err) {
+      last = `${name} مش متثبت`;
+    }
+  }
+  return { ok: false, reason: last };
+}
+const BROWSER = browserDriver();
+
+function browserTest() {
+  if (BROWSER.ok) return {};
+  // مطلوب صراحةً: بينفذ ويفشل بسبب حقيقي بدل ما يتخطى
+  if (process.env.BROWSER_TESTS === '1') return {};
+  return { skip: true, reason: `مفيش متصفح: ${BROWSER.reason}` };
+}
+
 async function test(name, fn, opts = {}) {
   debugBag = [];
   if (opts.skip) {
@@ -562,7 +591,7 @@ module.exports = {
     const out = await tool.handler({ url: 'http://nolx-no-such-host.invalid/' }, { config, task: { id: 1 }, cost: { record() {} }, logger: console });
     assert.ok(/مقدرتش أقرا|فشل|محجوبة/.test(String(out)), String(out).slice(0, 200));
     assert.ok(String(out).includes('browser_open'), 'لازم يقترح المتصفح كبديل');
-  });
+  }, browserTest());
 
   // ------------------------------------------------------- 18) المتصفح الحقيقي
   await test('١٩. متصفح: فتح، كتابة، ضغط، قراءة، صورة (patchright)', async () => {
@@ -1025,7 +1054,7 @@ module.exports = {
       await tg.close();
       await model.close();
     }
-  });
+  }, browserTest());
 
   // ------------------------------------ 31) صورة واحدة بس في الجولة الواحدة
   await test('٣١. صورة واحدة للموديل في الجولة، والباقي نص', async () => {
@@ -1092,7 +1121,7 @@ module.exports = {
       delete process.env.VISION_MAX_WIDTH;
       delete process.env.VISION_ENABLED;
     }
-  });
+  }, browserTest());
 
 
   // ------------------- 33) الأدوات الجديدة على متصفح حقيقي (استنى/تحقق/استخرج/اختار/ارفع/سكرول/تابات)
@@ -2529,7 +2558,7 @@ module.exports = {
       await tg.close();
       await model.close();
     }
-  });
+  }, browserTest());
 
   // ------------------------------------------- الكتابة في المواقع الحقيقية
   await test('٨١. خانة بترفض القيمة المباشرة: الكتابة بأحداث كيبورد بتنجح وبتتحقق', async () => {
@@ -3901,6 +3930,33 @@ module.exports = {
     const os2 = await agent3.executeTool({ task: task3, tool: ownTimeout, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
     assert.strictEqual(os2.blocked, true, 'محاولة تانية بعد خطأ مش معروف لازم تترفض: ' + String(os2.text).slice(0, 160));
     assert.strictEqual(ownStarts.length, 1, 'الأداة اتنفذت تاني بعد خطأ مش معروف: ' + ownStarts.length);
+
+    // R12: خطأ شكله «validation» من مزوّد دفع لسه مش معروف. المزوّد ممكن يقول
+    // «invalid session after payment submitted» والدفعة تكون حصلت.
+    const provStarts = [];
+    const provider = {
+      name: 'pay_provider', risk: 3, description: 'مزوّد دفع',
+      schema: { type: 'object', properties: {}, additionalProperties: false },
+      handler: () => { provStarts.push(1); throw new Error('invalid session after payment submitted'); }
+    };
+    const agent5 = createAgent({
+      config: {
+        limits: { toolTimeoutMs: 5000, maxSameCallRepeats: 5, maxRetriesPerMethod: 1, maxSteps: 5 },
+        storage: { output: outDir, sandbox: path.join(outDir, 'sandbox') }
+      },
+      logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+      provider: null, registry: { get: () => provider }, approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+      tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} },
+      ask: async () => ({ ok: false })
+    });
+    const task5 = store.tasks.create({ chatId: '111', objective: 'مزوّد دفع' });
+    const pr1 = await agent5.executeTool({ task: task5, tool: provider, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(pr1.blocked, true, 'خطأ «validation» من مزوّد دفع لازم يبقى مش معروف: ' + String(pr1.text).slice(0, 160));
+    assert.ok(/مش معروف/.test(String(pr1.text)), 'الرسالة للموديل لازم تقول مش معروف: ' + String(pr1.text).slice(0, 200));
+    assert.ok(!/جرّب طريقة تانية|جرّب أداة تانية/.test(String(pr1.text)), 'ممنوع يدعوه يجرب طريقة تانية على فعل مش معروف');
+    const pr2 = await agent5.executeTool({ task: task5, tool: provider, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(pr2.blocked, true, 'المحاولة التانية لازم تترفض');
+    assert.strictEqual(provStarts.length, 1, 'الأداة اتنفذت تاني: ' + provStarts.length);
 
     // وأداة بتقول إنها ما عملتش حاجة (noEffect) مسموح تتعاد — التصنيف بالفئة مش بالكلام
     const safeStarts = [];

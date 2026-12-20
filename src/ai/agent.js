@@ -508,7 +508,13 @@ function createAgent(deps) {
         }
 
         if (outcome.ok) counters.toolOk++;
-        const textForModel = truncate(outcome.text || '(فاضي)', 4000);
+        const rawText = outcome.text || '(فاضي)';
+        const resultCap = Math.max(500, Number(config.limits.toolResultChars) || 4000);
+        // النتيجة الطويلة: بنقول للموديل الحجم الكامل وإزاي يشوف الباقي،
+        // مش نقصّها ونسيبه يفتكر إن ده كل اللي في الصفحة.
+        const textForModel = rawText.length > resultCap
+          ? `${rawText.slice(0, resultCap)}\n\n[… النتيجة الكاملة ${rawText.length} حرف، وده أول ${resultCap}. لو محتاج جزء معين: read_url بـfind، أو طلب أضيق (max_chars، حدد القسم اللي عايزه).]`
+          : rawText;
         const roomForImage = imagesAllowed && imagesThisTurn < MAX_IMAGES_PER_TURN;
         const images = roomForImage ? (outcome.images || []).slice(0, MAX_IMAGES_PER_TURN - imagesThisTurn) : [];
         if (images.length) imagesThisTurn += images.length;

@@ -3647,6 +3647,50 @@ module.exports = {
     }
   });
 
+  await test('١٢٠. نتيجة أداة طويلة: الموديل يعرف حجمها الكامل وإزاي يشوف الباقي', async () => {
+    // السقف اللي الأداة بتوعد بيه لازم يبقى هو نفسه اللي الموديل بيشوفه،
+    // والقص لازم يقول الحجم الكامل — مش يسيب الموديل فاكر إن ده كل المحتوى.
+    const http = require('http');
+    const long = 'سطر طويل في صفحة اختبار. '.repeat(600); // ~15000 حرف
+    const server = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><html><body><h1>صفحة طويلة</h1><p>${long}</p></body></html>`);
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${server.address().port}/long`;
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([({ messages }) => {
+      if (!messages.some((m) => m.role === 'tool')) return fakes.toolCall('l1', 'read_url', { url, max_chars: 20000 });
+      return { role: 'assistant', content: 'الصفحة طويلة.' };
+    }]);
+    const dbFile = path.join(tmpdir('long-'), 'a.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('افتح الصفحة دي ولخصلي أهم حاجة فيها: ' + url);
+      await tg.waitForSend((m) => String(m.text || '').includes('طويلة'), 30000);
+      const config = require('../src/config').load();
+      const cap = config.limits.toolResultChars;
+      const toolMsg = model.state.requests
+        .map((r) => (r.messages || []).find((m) => m.role === 'tool'))
+        .find(Boolean);
+      assert.ok(toolMsg, 'الموديل ماشافش نتيجة أداة');
+      const content = typeof toolMsg.content === 'string' ? toolMsg.content : JSON.stringify(toolMsg.content);
+      assert.ok(content.length <= cap + 300, `النتيجة وصلت ${content.length} حرف والسقف ${cap}`);
+      assert.ok(/النتيجة الكاملة \d+ حرف/.test(content), 'مفيش سطر بيقول الحجم الكامل: ' + content.slice(-200));
+      assert.ok(/find|أضيق/.test(content), 'مفيش طريقة يشوف الباقي: ' + content.slice(-200));
+      assert.ok(Number(/النتيجة الكاملة (\d+)/.exec(content)[1]) > cap, 'الحجم الكامل لازم يبقى أكبر من السقف');
+    } finally {
+      debugBag.push('modelCalls=' + model.state.served);
+      await bot.stop();
+      await tg.close();
+      await model.close();
+      server.close();
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

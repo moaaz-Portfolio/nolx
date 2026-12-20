@@ -120,7 +120,7 @@ module.exports = {
     type: 'object',
     properties: {
       url: { type: 'string', description: 'رابط الصفحة (http أو https)', minLength: 8, maxLength: 2000 },
-      max_chars: { type: 'integer', description: 'أقصى عدد حروف (افتراضي 6000)', minimum: 500, maximum: 20000 },
+      max_chars: { type: 'integer', description: 'أقصى عدد حروف. الحد الفعلي بيحدده إعداد TOOL_RESULT_MAX_CHARS (افتراضي 4000) — أي رقم أكبر بيتقص لنفس السقف، والنتيجة بتقولك الحجم الكامل', minimum: 500, maximum: 20000 },
       find: { type: 'string', maxLength: 300, description: 'كلمة أو رقم أو أكتر (بينهم فاصلة) بتدور عليهم جوه الصفحة أو الملف، وبترجع مقاطع حواليهم. استخدمها في PDF أو صفحة طويلة بدل ما تقرا أولها بس.' }
     },
     required: ['url']
@@ -134,7 +134,11 @@ module.exports = {
     }
     if (!/^https?:$/.test(url.protocol)) return 'الروابط المدعومة http و https بس.';
 
-    const maxChars = args.max_chars || 6000;
+    // سقف واحد للاتنين: اللي الأداة بترجعه واللي الموديل بيشوفه. لو الحد
+    // الأعلى في الإعدادات أصغر من اللي الموديل طلبه، بنقول له كده صريح.
+    const modelCap = Math.max(500, Number((ctx.config && ctx.config.limits && ctx.config.limits.toolResultChars) || 4000));
+    const asked = Number(args.max_chars) || modelCap;
+    const maxChars = Math.min(asked, modelCap);
     const attempts = [];
 
     try {

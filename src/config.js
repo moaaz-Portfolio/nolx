@@ -128,6 +128,9 @@ function load() {
       timeoutMs: num(env.BROWSER_TIMEOUT_MS, 45000),
       // وسائط إضافية للمتصفح. على السيرفر (Docker) لازم --no-sandbox.
       extraArgs: String(env.BROWSER_ARGS || '').split(',').map((a) => a.trim()).filter(Boolean),
+      // aria = شجرة العناصر الحقيقية من Playwright (أسماء وأدوار مضبوطة).
+      // dom = الطريقة القديمة. أي مشكلة في aria بترجع لـdom لوحدها.
+      tree: env.BROWSER_TREE || 'aria',
       locale: env.BROWSER_LOCALE || 'ar-EG',
       timezoneId: env.BROWSER_TIMEZONE || 'Africa/Cairo',
       viewport: null

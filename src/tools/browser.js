@@ -57,7 +57,7 @@ async function openUrl(args, ctx) {
       return `${head}\n\n⛔ ${block.reason}\nالموقع رافض الدخول الآلي. ممنوع تحاول تكسر الحماية أو الكابتشا. استخدم ask_user واطلب من صاحبك يتدخل (يسجّل دخول أو يعدّي التحقق بإيده)، وبعدها كمّل.`;
     }
     let tree = [];
-    try { tree = await nav.snapshot(page); } catch (_) {}
+    try { tree = await nav.snapshot(page, ctx.config.browser.tree); } catch (_) {}
     return `${head}\n\n${nav.navBlock(summary.nav)}\n\n${nav.linksBlock(summary.links)}\n\n${nav.treeBlock(tree, 45)}\n\n${nav.fieldsBlock(summary.fields)}\n\n${truncate(summary.text.trim(), args.max_chars || 4000)}`;
   } catch (err) {
     return `فشل فتح الصفحة: ${browserMissingMessage(err)}`;
@@ -71,7 +71,7 @@ async function click(args, ctx) {
     const found = await nav.findLocator(page, args, ctx.config.browser.timeoutMs);
     if (!found.locator) {
       let tree = [];
-      try { tree = await nav.snapshot(page); } catch (_) {}
+      try { tree = await nav.snapshot(page, ctx.config.browser.tree); } catch (_) {}
       return `مقدرتش ألاقي العنصر. المحاولات: ${(found.errors || []).join(' | ')}\n\n${nav.treeBlock(tree, 30)}\n\nجرّب واحد من الأرقام دي مع ref، أو خد screenshot.`;
     }
     await found.locator.click({ timeout: ctx.config.browser.timeoutMs });
@@ -332,7 +332,7 @@ async function selectOption(args, ctx) {
     }, ctx.config.browser.timeoutMs);
     if (!found.locator) {
       let tree = [];
-      try { tree = await nav.snapshot(page); } catch (_) {}
+      try { tree = await nav.snapshot(page, ctx.config.browser.tree); } catch (_) {}
       return `مقدرتش ألاقي القائمة. المحاولات: ${(found.errors || []).join(' | ')}\n\n${nav.treeBlock(tree, 30)}`;
     }
     if (!args.value && !args.option_text) return 'لازم تحدد value أو option_text.';

@@ -143,7 +143,14 @@ function collectTreeInPage() {
   return out;
 }
 
-async function snapshot(page) {
+async function snapshot(page, mode) {
+  if (mode === 'aria') {
+    try {
+      return await snapshotAria(page);
+    } catch (_) {
+      // أي مشكلة في الشجرة الجديدة = نرجع للطريقة القديمة بدل ما نقف
+    }
+  }
   const items = [];
   const frames = page.frames ? page.frames() : [page.mainFrame()];
   for (const frame of frames) {
@@ -163,7 +170,8 @@ function treeBlock(items, limit) {
     if (it.type && it.type !== 'text') bits.push(it.type);
     const nm = it.name ? ' «' + it.name + '»' : '';
     const url = it.href && !/^javascript:/i.test(it.href) ? ' → ' + it.href : '';
-    return '  [' + it.ref + '] ' + bits.join('/') + nm + url;
+    const st = it.state ? ' (' + it.state + ')' : '';
+    return '  [' + it.ref + '] ' + bits.join('/') + nm + st + url;
   });
   const more = items.length > lim ? '\n  ... وفيه ' + (items.length - lim) + ' غيرهم' : '';
   return 'شجرة العناصر (فيه لينك؟ تقدر تفتحه مباشرة بـbrowser_open بدل ما تدوس عليه):\n' + lines.join('\n') + more;
@@ -193,9 +201,60 @@ async function detectBlock(page) {
   return { blocked: true, reason: `الصفحة فيها علامة حماية (${String(hit).slice(1, 40)})` };
 }
 
+// شجرة العناصر الحقيقية من Playwright (aria snapshot mode ai): أسماء وأدوار
+// محسوبة زي ما قارئ الشاشة بيشوفها، مش تخمين من كلاس CSS.
+const ACTION_ROLES = new Set(['link', 'button', 'textbox', 'searchbox', 'checkbox', 'radio',
+  'combobox', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'switch',
+  'slider', 'spinbutton', 'listbox']);
+const INFO_ROLES = new Set(['heading', 'img', 'dialog', 'alert', 'alertdialog', 'status',
+  'navigation', 'main', 'banner', 'contentinfo', 'form', 'search', 'tablist', 'menu']);
+
+function parseAriaSnapshot(raw) {
+  const lines = String(raw || '').split('\n');
+  const items = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(\s*)-\s+([a-z]+)(?:\s+"((?:[^"\\]|\\.)*)")?(.*)$/);
+    if (!m) continue;
+    const role = m[2];
+    const name = (m[3] || '').replace(/\\"/g, '"').trim();
+    const tail = m[4] || '';
+    const refM = tail.match(/\[ref=(e\d+)\]/);
+    if (!refM) continue;
+    if (!ACTION_ROLES.has(role) && !INFO_ROLES.has(role)) continue;
+    const states = [];
+    for (const st of ['disabled', 'checked', 'expanded', 'selected', 'pressed', 'required']) {
+      if (new RegExp('\\[' + st + '(=[^\\]]*)?\\]').test(tail)) states.push(st);
+    }
+    const lvl = tail.match(/\[level=(\d+)\]/);
+    if (lvl) states.push('h' + lvl[1]);
+    let href = '';
+    const next = lines[i + 1] || '';
+    const um = next.match(/\/url:\s*(\S+)/);
+    if (um) href = um[1];
+    items.push({ ref: refM[1], role, name, href, state: states.join(','), tag: role });
+  }
+  return items;
+}
+
+async function snapshotAria(page) {
+  if (typeof page.ariaSnapshot !== 'function') throw new Error('ariaSnapshot مش موجودة في نسخة Playwright دي');
+  const raw = await page.ariaSnapshot({ mode: 'ai' });
+  const items = parseAriaSnapshot(raw);
+  if (!items.length) throw new Error('aria snapshot رجعت فاضية');
+  return items;
+}
+
 async function findLocator(page, { selector, role, name, text, placeholder, fieldIndex, ref }, timeoutMs) {
   const errors = [];
   if (ref !== undefined && ref !== null && ref !== '') {
+    // مراجع الشجرة الجديدة نصية زي e34
+    if (/^e\d+$/.test(String(ref))) {
+      try {
+        const loc = page.locator('aria-ref=' + String(ref));
+        if (await loc.count()) return { locator: loc.first(), via: 'ref ' + ref };
+      } catch (_) {}
+      errors.push('ref ' + ref + ': مش موجود، اعمل browser_snapshot تاني');
+    }
     const r = Number(ref);
     const grabRef = async () => {
       for (const frame of page.frames()) {

@@ -227,3 +227,67 @@ async function startTestSite() {
 }
 
 module.exports = { startFakeTelegram, startFakeModel, startTestSite, toolCall, waitUntil };
+
+// سوكت واتساب وهمي. بيقلد الجزء اللي القناة بتستخدمه بس: الأحداث، الإرسال،
+// الحضور، وقراءة الرسايل. مفيش أي اتصال حقيقي بواتساب هنا.
+function createFakeWhatsAppSocket({ lidFor = {} } = {}) {
+  const listeners = new Map();
+  const sent = [];
+  const presence = [];
+  const state = { closed: false, connects: 0, read: [] };
+
+  const emit = (name, payload) => {
+    for (const fn of listeners.get(name) || []) fn(payload);
+  };
+
+  const sock = {
+    ev: {
+      on(name, fn) {
+        if (!listeners.has(name)) listeners.set(name, []);
+        listeners.get(name).push(fn);
+      }
+    },
+    async connect() {
+      state.connects += 1;
+      emit('connection.update', { connection: 'open' });
+    },
+    async sendMessage(jid, content) {
+      const key = { id: `WA-${sent.length + 1}`, remoteJid: jid, fromMe: true };
+      sent.push({ jid, content, key });
+      return { key };
+    },
+    async requestPairingCode(number) {
+      state.pairNumber = number;
+      state.codeRequests = (state.codeRequests || 0) + 1;
+      return 'ABCD-EFGH';
+    },
+    async sendPresenceUpdate(p, jid) {
+      presence.push({ p, jid });
+      return true;
+    },
+    async readMessages(keys) {
+      state.read = state.read.concat(keys || []);
+    },
+    signalRepository: {
+      lidMapping: {
+        async getLIDForPN(pn) { return lidFor[pn] || null; },
+        async getPNForLID(lid) { return lidFor[lid] || null; }
+      }
+    },
+    end() { state.closed = true; }
+  };
+
+  return { sock, sent, presence, state, emit };
+}
+
+// رسالة داخلة بالشكل اللي Baileys بيبعته في messages.upsert
+function waInbound({ from, alt = null, text = '', id = null, fromMe = false, pushName = 'owner' }) {
+  return {
+    key: { remoteJid: from, remoteJidAlt: alt || undefined, fromMe, id: id || `MSG-${Math.random().toString(36).slice(2)}` },
+    message: { conversation: text },
+    pushName
+  };
+}
+
+module.exports.createFakeWhatsAppSocket = createFakeWhatsAppSocket;
+module.exports.waInbound = waInbound;

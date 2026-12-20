@@ -1,5 +1,10 @@
 'use strict';
-// نقطة التشغيل. long polling على تليجرام، رسالة داخلة = رد واحد خارج.
+// نقطة التشغيل. رسالة داخلة = رد واحد خارج، سواء جات من تليجرام أو واتساب.
+//
+// القناة بتتحدد من CHANNELS: telegram | whatsapp | both. الاتنين بيستخدموا
+// نفس الوكيل ونفس بوابة الموافقة؛ اللي بيتغير هو السوكت اللي بيقرا الرسايل
+// واللي بيبعتها.
+const path = require('path');
 const config = require('./src/config').load();
 const { createLogger } = require('./src/logger');
 const logger = createLogger({ level: config.logLevel, dir: config.storage.logs });
@@ -12,19 +17,18 @@ const { createRecovery } = require('./src/memory/recovery');
 const { createProvider } = require('./src/ai/provider');
 const { createAgent } = require('./src/ai/agent');
 const { createTelegram } = require('./src/bot/telegram');
+const { createWhatsApp } = require('./src/bot/whatsapp');
+const { createChannels } = require('./src/bot/channels');
+const { createHandler } = require('./src/bot/handler');
 const { createApprovals } = require('./src/bot/approvals');
 const { createCommands } = require('./src/bot/commands');
 const { createCostTracker } = require('./src/services/cost_tracker');
 const { createProgress } = require('./src/services/progress');
-const control = require('./src/services/control');
 const { createScheduler } = require('./src/services/scheduler');
 const registryLib = require('./src/tools');
 const human = require('./src/bot/human');
+const { qrToPng } = require('./src/bot/whatsapp-auth');
 const { RISK } = require('./src/security/permissions');
-
-// كلمات الإيقاف بالكلام العادي. مطابقة الكلمة كاملة بس، عشان "بس" في وسط جملة
-// متبقاش إيقاف.
-const STOP_WORDS = /^(وقف|وقفي|بس|كفاية|كفايه|بلاش|إلغاء|الغاء|stop|enough|cancel)$/i;
 
 function fail(message) {
   logger.error(message);
@@ -33,8 +37,29 @@ function fail(message) {
 }
 
 async function main() {
-  if (!config.telegram.token) fail('مفيش TELEGRAM_BOT_TOKEN. انسخ .env.example لـ .env وحط التوكن.');
-  if (!config.telegram.ownerId) fail('مفيش OWNER_TELEGRAM_ID. لازم تحدد صاحب البوت، وإلا أي حد يقدر يتحكم فيه.');
+  const useTelegram = config.channels.telegram;
+  const useWhatsApp = config.channels.whatsapp;
+
+  if (config.channels.unknown) {
+    logger.warn(`CHANNELS="${config.channels.raw}" مش معروف — هستخدم تليجرام بس. القيم: telegram | whatsapp | both`);
+  }
+  if (useTelegram) {
+    if (!config.telegram.token) fail('مفيش TELEGRAM_BOT_TOKEN. انسخ .env.example لـ .env وحط التوكن.');
+    if (!config.telegram.ownerId) fail('مفيش OWNER_TELEGRAM_ID. لازم تحدد صاحب البوت، وإلا أي حد يقدر يتحكم فيه.');
+  }
+  // قناة واتساب من غير أرقام صاحب البوت = البوت بيرد على أي حد. فبنرفض
+  // نشغلها بدل ما نسيبها مفتوحة بالغلط.
+  if (useWhatsApp && !config.whatsapp.ownerNumbers.length) {
+    const why = 'قناة واتساب مطلوبة بس WA_OWNER_NUMBERS فاضي — لازم رقم صاحب البوت (أرقام دولية، بينهم فاصلة) وإلا البوت هيرد على أي حد. القناة مش هتشتغل.';
+    if (!useTelegram) fail(why);
+    logger.error(why);
+  }
+  if (!useTelegram && !useWhatsApp) fail('مفيش قناة متشغلة. CHANNELS لازم يبقى telegram أو whatsapp أو both.');
+  // كود الربط/الـQR لازم يوصل لصاحب البوت في شات. من غير تليجرام مفيش قناة
+  // توصيل، والكود هيتكتب في اللوج بس — وده مش مقروء على Actions.
+  if (useWhatsApp && !useTelegram) {
+    logger.warn('واتساب بس من غير تليجرام: أول ربط محتاج تشوف كود الربط. مفيش قناة توصيل دلوقتي، فالكود هيتكتب في اللوج بس. شغّل تليجرام (CHANNELS=both) لحد ما الجلسة تتسجل.');
+  }
   if (!config.model.apiKey) logger.warn('مفيش MODEL_API_KEY — البوت هيشتغل بس مش هيرد على المهام.');
 
   const db = database.open(config.storage.db);
@@ -45,13 +70,36 @@ async function main() {
   const facts = createFacts(db);
   const recovery = createRecovery({ db, tasks });
   const provider = createProvider(config, logger);
-  const tg = createTelegram(config, logger);
+  const tg = useTelegram ? createTelegram(config, logger) : null;
   const cost = createCostTracker({ db, config, logger });
-  const progress = createProgress({ tg, logger, config });
-  // المهمة اللي شغالة دلوقتي في كل شات. بتستخدم عشان ردك على سؤال يظهر في
-  // رسالة الحالة بدل ما يتبعت رد جديد.
-  const activeReporters = new Map();
-  const approvals = createApprovals({ db, config, tg, human, logger });
+
+  // قناة واتساب: الرسايل الداخلة بتروح لنفس المعالج. handlerRef بيتملي بعد
+  // شوية عشان الدايرة (المعالج محتاج القنوات، والقنوات محتاجة المعالج).
+  let handlerRef = null;
+  const waEnabled = useWhatsApp && config.whatsapp.ownerNumbers.length > 0;
+  const whatsapp = waEnabled
+    ? createWhatsApp({
+      config,
+      logger,
+      onInbound: (event) => handlerRef.handleInbound(event),
+      onQr: (qr, meta) => deliverQr(qr, meta),
+      onPairingCode: (code, meta) => deliverPairingCode(code, meta),
+      onReady: (info) => notifyOwner(`✅ واتساب اتوصل${info && info.isNewLogin ? ' (جهاز جديد اتضاف)' : ''}. ابعت رسالتك عادي.`),
+      onFatal: (reason) => onWhatsAppFatal(reason),
+      // سجل القناة في نفس جدول التدقيق: كل وصل وقطع وسبب، عشان يبان بعدين
+      // ليه الجلسة قفلت من غير ما حد يقرا لوج Actions.
+      onLog: (action, detail) => {
+        try {
+          db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
+            [null, 'system', action, String(detail == null ? '' : detail).slice(0, 300), new Date().toISOString()]);
+        } catch (_) {}
+      }
+    })
+    : null;
+
+  const channels = createChannels({ logger, telegram: tg, whatsapp });
+  const progress = createProgress({ tg: channels, logger, config });
+  const approvals = createApprovals({ db, config, tg: channels, human, logger });
 
   const loaded = registryLib.load(config.tools.dir, logger);
   const tools = loaded.tools;
@@ -65,170 +113,114 @@ async function main() {
   logger.info(`الأدوات: ${[...tools.keys()].join(', ') || '(مفيش)'}`);
 
   const ask = async (chatId, question, timeoutMs) => {
-    await tg.sendMessage(chatId, `❓ ${question}`);
+    await channels.sendMessage(chatId, `❓ ${question}`);
     return human.waitFor(`ask:${chatId}`, timeoutMs);
   };
 
   const agent = createAgent({
-    config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg, cost, ask
+    config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg: channels, cost, ask
   });
 
-  const scheduler = createScheduler({ db, config, agent, tasks, tg, logger });
+  const scheduler = createScheduler({ db, config, agent, tasks, tg: channels, logger });
   scheduler.start(30000);
 
   const commands = createCommands({
-    config, tasks, facts, conversations, cost, registry, recovery, approvals, agent, tg, logger, progress
+    config, tasks, facts, conversations, cost, registry, recovery, approvals, agent, tg: channels, logger, progress
   });
+
+  const handler = createHandler({
+    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human
+  });
+  handlerRef = handler;
 
   // استرجاع بعد أي قطع
   const interrupted = recovery.markInterrupted();
-  if (interrupted) logger.warn(`فيه ${interrupted} مهمة كانت شغالة وقت الإغلاق — اتحولت لـ interrupted. /resume بيكملها.`);
+  if (interrupted) logger.warn(`فيه ${interrupted} مهمة كانت شغالة وقت الإغلاق — اتحولت لـinterrupted. /resume بيكملها.`);
 
-  // تأكيد التوكن
-  try {
-    const me = await tg.getMe();
-    logger.info(`البوت: @${me.username} (id ${me.id})`);
-  } catch (err) {
-    fail(`التوكن مش شغال: ${err.message}`);
-  }
+  // ---------------------------------------------------------------- واتساب
+  const qrFile = path.join(config.storage.output, 'wa-qr.png');
+  let qrIntroSent = false;
 
-  await tg.setMyCommands([
-    { command: 'start', description: 'بداية' },
-    { command: 'help', description: 'الأوامر' },
-    { command: 'status', description: 'حالة المهمة' },
-    { command: 'new', description: 'مهمة جديدة' },
-    { command: 'stop', description: 'وقف المهمة' },
-    { command: 'resume', description: 'استكمال' },
-    { command: 'history', description: 'آخر المهام' },
-    { command: 'memory', description: 'الذاكرة' },
-    { command: 'clear', description: 'مسح السياق' },
-    { command: 'tools', description: 'الأدوات' },
-    { command: 'cost', description: 'التكلفة' }
-  ]);
-
-  const isOwner = (id) => String(id) === String(config.telegram.ownerId);
-  let taskQueue = Promise.resolve();
-
-  async function handleMessage(msg) {
-    const chatId = String(msg.chat.id);
-    const fromId = String(msg.from && msg.from.id);
-    const text = (msg.text || msg.caption || '').trim();
-
-    if (!isOwner(fromId)) {
-      db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
-        [null, 'unknown', 'access.denied', `chat ${chatId} حاول يستخدم البوت`, new Date().toISOString()]);
-      logger.warn(`رفضت رسالة من ${fromId} (مش المالك)`);
-      return; // مش بنرد على الغرب
-    }
-
-    const user = conversations.ensureUser({ telegramId: fromId, username: msg.from && msg.from.username, firstName: msg.from && msg.from.first_name });
-    const conversation = conversations.openConversation({ chatId, userId: user.id, title: text.slice(0, 60) });
-    if (text) conversations.addMessage({ conversationId: conversation.id, chatId, role: 'user', content: text });
-
-    if (!text) {
-      await tg.sendMessage(chatId, 'ابعت نص. الصور والملفات مش مدعومة كمدخل لسه.');
+  // رسايل القناة دي بتوصل على تليجرام: صاحب البوت مش بيقرا لوج GitHub Actions.
+  async function notifyOwner(text) {
+    if (!tg) {
+      logger.warn('واتساب: ' + text + ' (مفيش تليجرام يتبعت عليه)');
       return;
     }
+    const chatId = config.whatsapp.qrChatId || config.telegram.ownerId;
+    try { await tg.sendMessage(chatId, text); } catch (err) { logger.error('مقدرتش أبلغ صاحب البوت —', err.message); }
+  }
 
-    // الأوامر الأول. زمان كان الرد على سؤال مستني بيتحسب قبلها، فلو المهمة سألتك
-    // حاجة وانت كتبت /stop، كان البوت ياخد "/stop" على إنه إجابة على السؤال.
-    if (text.startsWith('/')) {
-      const cmd = text.split(/\s+/)[0].toLowerCase();
+  // كود الربط بيتبعت نص على تليجرام. صاحب البوت بيكتبه على الموبايل، مش
+  // بيمسح صورة — ومفيش حاجة بتتكتب في لوج Actions بيقراه حد.
+  async function deliverPairingCode(code, meta) {
+    const number = config.whatsapp.pairNumber;
+    const pretty = String(code || '').trim();
+    await notifyOwner([
+      `📲 كود ربط واتساب: ${pretty}`,
+      '',
+      `على الموبايل اللي فيه الرقم ${number}:`,
+      'واتساب ← الإعدادات ← الأجهزة المرتبطة ← ربط جهاز ← ربط برقم الهاتف ← اكتب الكود.',
+      '',
+      'الكود بيبقى صالح دقايق قليلة. لو انتهى قبل ما تكتبه، هبعتلك واحد جديد لوحده.'
+    ].join('\n'));
+    logger.info(`واتساب: كود الربط اتبعت على تليجرام (محاولة ${meta && meta.attempt})`);
+  }
+
+  async function deliverQr(qr, meta) {
+    await qrToPng(qr, qrFile);
+    const caption = `امسح الكود ده من واتساب على الرقم ${config.whatsapp.pairNumber || 'الاحتياطي'}:\nواتساب ← الإعدادات ← الأجهزة المرتبطة ← ربط جهاز`;
+    if (tg) {
+      const chatId = config.whatsapp.qrChatId || config.telegram.ownerId;
+      if (!qrIntroSent) {
+        qrIntroSent = true;
+        await notifyOwner([
+          '📱 أول مرة: واتساب محتاج يتوصل.',
+          '',
+          'افتح واتساب على الرقم الاحتياطي، وبعدين:',
+          'الإعدادات ← الأجهزة المرتبطة ← ربط جهاز ← امسح الصورة اللي جاية.',
+          '',
+          'الكود بيتبدل كل شوية، فامسح اللي واصلك آخر واحد. بعد المسح مش هتشوف كود تاني — الجلسة بتتحفظ.'
+        ].join('\n'));
+      }
       try {
-        const out = await commands.handle(cmd, { chatId, db, userId: user.id });
-        if (out) {
-          conversations.addMessage({ conversationId: conversation.id, chatId, role: 'assistant', content: out });
-          await tg.sendMessage(chatId, out);
-        } else {
-          await tg.sendMessage(chatId, `أمر مش معروف: ${cmd}\n${commands.HELP}`);
-        }
+        const res = await tg.sendPhoto(chatId, qrFile, caption);
+        if (res && res.ok === false) throw new Error(res.description || 'sendPhoto failed');
+        logger.info('واتساب: الـQR اتبعت على تليجرام');
+        return;
       } catch (err) {
-        logger.error('command failed', cmd, err.message);
-        await tg.sendMessage(chatId, `حصل خطأ في تنفيذ الأمر: ${err.message}`);
-      }
-      return;
-    }
-
-    // "وقف" بالكلام العادي وقت مهمة شغالة = وقف فورًا، مش مهمة جديدة.
-    // من غير ده، الكلمة كانت بتدخل الطابور وتنفذ بعد ما المهمة تخلص.
-    if (STOP_WORDS.test(text)) {
-      const running = tasks.current(chatId);
-      if (running && running.status === 'running') {
-        control.cancel(running.id);
-        tasks.setStatus(running.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' });
-        approvals.audit(running.id, 'task.stopped', 'بالكلام: ' + text.slice(0, 40), 'owner');
-        await tg.sendMessage(chatId, `وقفت المهمة #${running.id}.`);
-        return;
+        logger.error('واتساب: مقدرتش أبعت الـQR على تليجرام —', err.message);
       }
     }
-
-    // رد على سؤال مستني. مفيش رسالة تأكيد منفصلة: ردك بيظهر في رسالة الحالة،
-    // والرد النهائي للمهمة هو الرسالة الوحيدة اللي بتوصلك.
-    if (human.has(`ask:${chatId}`)) {
-      human.resolve(`ask:${chatId}`, text);
-      const active = activeReporters.get(chatId);
-      if (active) await active.status('وصلني ردك، بكمّل…');
-      else await tg.sendChatAction(chatId, 'typing');
-      return;
-    }
-
-    // موافقة بالنص (لو الأزرار مش متاحة)
-    if (/^(موافق|موافقه|موافقة|أيوة|ايوه|yes|ok|تمام|انفذ|نفذ)$/i.test(text) || /^(رفض|لأ|لا|no|cancel|الغاء|إلغاء)$/i.test(text)) {
-      const pending = db.get(`SELECT * FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [chatId]);
-      if (pending) {
-        const decision = /^(رفض|لأ|لا|no|cancel|الغاء|إلغاء)$/i.test(text) ? 'no' : 'yes';
-        human.resolve(`approval:${pending.id}`, decision);
-        await tg.sendMessage(chatId, decision === 'yes' ? 'اتنفذ.' : 'اترفض.');
-        return;
-      }
-    }
-
-    // مهمة جديدة: بتتحط في طابور عشان رسايل تانية (وموافقات) تتخدم وهي شغالة
-    taskQueue = taskQueue.then(() => runTask({ chatId, text, userId: user.id, conversationId: conversation.id }))
-      .catch((err) => logger.error('task queue failed', err.stack || err.message));
+    // آخر حل: الصورة على القرص. على Actions مش هتتبعت لحد، فبنقولها بصراحة.
+    logger.warn(`واتساب: الـQR اتحفظ في ${qrFile} — مفيش تليجرام مظبوط يبعته عليه، فلازم يتلقط من مكان تاني أو تشغل تليجرام.`);
   }
 
-  async function runTask({ chatId, text, userId, conversationId }) {
-    await tg.sendChatAction(chatId, 'typing');
-    // رسالة حالة واحدة للمهمة دي. كل خطوة بتعدّلها، والرد النهائي بيروح لوحده
-    // في الآخر، فالمخرج النهائي رسالة واحدة.
-    const reporter = progress.begin(chatId);
-    activeReporters.set(chatId, reporter);
-    // آخر ٢٠ رسالة قبل الحالية، عشان البوت يفتكر اللي قبله
-    let history = [];
-    try {
-      const recent = conversations.messages(chatId, 21);
-      history = recent.slice(0, Math.max(0, recent.length - 1))
-        .map((m) => ({ role: m.role, content: m.content }))
-        .slice(-20);
-    } catch (err) { logger.debug('history load failed', err.message); }
-    const task = tasks.create({
-      chatId, userId, conversationId, objective: text,
-      grantLevel: config.permissions.defaultGrant, maxMinutes: config.limits.maxMinutes
-    });
-    approvals.audit(task.id, 'task.created', text.slice(0, 300), 'owner');
-    logger.info(`مهمة #${task.id} بدأت: ${text.slice(0, 80)}`);
+  async function onWhatsAppFatal(reason) {
+    const map = {
+      loggedOut: 'واتساب: الجلسة اتلغت من الموبايل (الجهاز اتشال من الأجهزة المرتبطة). مش هعيد المحاولة بجلسة ميتة — التشغيل الجاي بيطلع QR جديد تمسحه.',
+      forbidden: 'واتساب: الحساب مرفوض (403). غالبًا الرقم محظور. مش هعيد المحاولة.',
+      multideviceMismatch: 'واتساب: مشكلة توافق في الجهاز المرتبط (411). لازم مسح جديد.',
+      connectionReplaced: 'واتساب: نسخة تانية فتحت بنفس الجلسة (440). قفلت القناة عشان الاتنين ميتخانقوش.',
+      reconnectLimit: 'واتساب: الاتصال بيفصل ورا بعضه. وقفت المحاولات في التشغيل ده بدل ما أفضل أعيد وأخلي الرقم يتحظر. التشغيل الجاي هيحاول من الأول.',
+      pairTimeout: 'واتساب: الـQR ماتمسحش في الوقت المحدد. قفلت القناة بدل ما أفضل أطلب مسح. شغّل تاني لما تكون جاهز تمسح.'
+    };
+    await notifyOwner(map[reason] || `واتساب قفل: ${reason}`);
+  }
 
+  if (whatsapp) {
     try {
-      const res = await agent.run({ task, chatId, userText: text, history, reporter });
-      const reply = res.text && res.text.trim() ? res.text : 'خلصت، ومفيش حاجة أقولها.';
-      if (res.silent) {
-        // الإيقاف: أمر /stop (أو كلمة وقف) هو الرد نفسه. مفيش رد تاني.
-        await reporter.finish('');
-      } else {
-        conversations.addMessage({ conversationId, chatId, role: 'assistant', content: reply });
-        await reporter.finish(reply);
-      }
+      const info = await whatsapp.start();
+      const how = whatsapp.linkMode === 'pairing' ? 'كود ربط' : 'QR';
+      logger.info(`واتساب شغال (جلسة ${info.kind}، ${info.registered ? 'مسجلة' : 'محتاجة ' + how})`);
     } catch (err) {
-      logger.error('task failed', task.id, err.stack || err.message);
-      tasks.recordError({ taskId: task.id, toolName: 'agent', method: 'run', error: err.message, errorClass: 'unknown' });
-      tasks.setStatus(task.id, 'failed', { last_error: String(err.message).slice(0, 300) });
-      await reporter.finish(`حصل خطأ غير متوقع وأنا بنفذ: ${err.message}\nالمهمة محفوظة، ولو حبيت نكمل اكتب /resume.`);
-    } finally {
-      activeReporters.delete(chatId);
-      control.clear(task.id);
+      logger.error('واتساب: التشغيل فشل —', err.stack || err.message);
+      if (!useTelegram) fail('قناة واتساب فشلت ومفيش قناة تانية. السبب: ' + err.message);
     }
   }
+
+  // ---------------------------------------------------------------- تليجرام
+  const isOwner = (id) => String(id) === String(config.telegram.ownerId);
 
   async function handleCallback(cb) {
     const fromId = String(cb.from && cb.from.id);
@@ -260,6 +252,7 @@ async function main() {
     running = false;
     logger.info('بقفل…');
     try { scheduler.stop(); } catch (_) {}
+    try { if (whatsapp) whatsapp.stop(); } catch (_) {}
     try { require('./src/browser/manager').closeAll(); } catch (_) {}
     try { db.close(); } catch (_) {}
     logger.close();
@@ -268,7 +261,38 @@ async function main() {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 
-  logger.info('شغال… بستنى رسايل');
+  if (!tg) {
+    // من غير حلقة تليجرام مفيش حاجة ماسكة العملية. السوكت بيمسكها، بس
+    // وقت إعادة الاتصال ممكن يسيبها، فمؤقت صغير بيضمن إن التشغيل ميقفلش.
+    const keepAlive = setInterval(() => {}, 60000);
+    if (keepAlive.unref) keepAlive.unref();
+    logger.info('شغال على واتساب… بستنى رسايل');
+    return;
+  }
+
+  // تأكيد التوكن
+  try {
+    const me = await tg.getMe();
+    logger.info(`البوت: @${me.username} (id ${me.id})`);
+  } catch (err) {
+    fail(`التوكن مش شغال: ${err.message}`);
+  }
+
+  await tg.setMyCommands([
+    { command: 'start', description: 'بداية' },
+    { command: 'help', description: 'الأوامر' },
+    { command: 'status', description: 'حالة المهمة' },
+    { command: 'new', description: 'مهمة جديدة' },
+    { command: 'stop', description: 'وقف المهمة' },
+    { command: 'resume', description: 'استكمال' },
+    { command: 'history', description: 'آخر المهام' },
+    { command: 'memory', description: 'الذاكرة' },
+    { command: 'clear', description: 'مسح السياق' },
+    { command: 'tools', description: 'الأدوات' },
+    { command: 'cost', description: 'التكلفة' }
+  ]);
+
+  logger.info(`شغال… بستنى رسايل (${useWhatsApp ? 'تليجرام + واتساب' : 'تليجرام'})`);
 
   while (running) {
     let updates = [];
@@ -286,7 +310,18 @@ async function main() {
         // الموافقات بتتخدم فوراً — لو استنت في الطابور، المهمة اللي مستنية الموافقة هتوقف كل حاجة
         handleCallback(update.callback_query).catch((err) => logger.error('callback failed', err.stack || err.message));
       } else if (update.message) {
-        handleMessage(update.message).catch((err) => logger.error('update failed', err.stack || err.message));
+        const msg = update.message;
+        const chatKey = String(msg.chat.id);
+        const fromId = String(msg.from && msg.from.id);
+        handler.handleInbound({
+          chatKey,
+          fromId,
+          text: msg.text || msg.caption || '',
+          isOwner: isOwner(fromId),
+          channel: 'telegram',
+          displayName: (msg.from && msg.from.first_name) || null,
+          username: (msg.from && msg.from.username) || null
+        }).catch((err) => logger.error('update failed', err.stack || err.message));
       }
     }
   }

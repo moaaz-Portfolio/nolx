@@ -75,6 +75,23 @@ function isPeakUtc(date = new Date()) {
   return (h >= 1 && h < 4) || (h >= 6 && h < 10);
 }
 
+// القنوات: telegram | whatsapp | both. أي حاجة تانية = تليجرام بس، ومفيش تخمين.
+function parseChannels(raw) {
+  const v = String(raw || 'telegram').trim().toLowerCase();
+  if (v === 'both') return { telegram: true, whatsapp: true, raw: v };
+  if (v === 'whatsapp') return { telegram: false, whatsapp: true, raw: v };
+  if (v === 'telegram' || v === '') return { telegram: true, whatsapp: false, raw: v || 'telegram' };
+  return { telegram: true, whatsapp: false, raw: v, unknown: true };
+}
+
+// أرقام واتساب: أرقام دولية من غير + ولا مسافات. أي حاجة تانية بتتشال.
+function parseNumbers(raw) {
+  return String(raw || '')
+    .split(',')
+    .map((s) => s.replace(/[^0-9]/g, ''))
+    .filter(Boolean);
+}
+
 function load() {
   loadEnvFile();
   const env = process.env;
@@ -87,6 +104,39 @@ function load() {
       apiBase: env.TELEGRAM_API_BASE || 'https://api.telegram.org',
       pollTimeoutSec: num(env.TELEGRAM_POLL_TIMEOUT_SEC, 25),
       maxMessagesPerMinute: num(env.TELEGRAM_RATE_LIMIT, 20)
+    },
+    channels: parseChannels(env.CHANNELS),
+    whatsapp: {
+      // مجلد الجلسة. لازم يتحفظ بين تشغيلات GitHub Actions وإلا الـQR بيتطلب كل مرة.
+      authDir: path.resolve(ROOT, env.WA_AUTH_DIR || 'wa-auth'),
+      // أرقام صاحب البوت. فاضية = قناة واتساب مش هتشتغل، وده عن قصد.
+      ownerNumbers: parseNumbers(env.WA_OWNER_NUMBERS),
+      // احتياطي: LID بتاع صاحب البوت، لو واتساب مش باعت الرقم في الرسالة.
+      ownerLids: String(env.WA_OWNER_LIDS || '')
+        .split(',')
+        .map((s) => s.replace(/[^0-9]/g, ''))
+        .filter(Boolean),
+      // طريقة الربط: pairing = كود 8 حروف يتكتب على الموبايل (الافتراضي)،
+      // qr = صورة تتلقط بالكاميرا.
+      linkMode: String(env.WA_LINK_MODE || 'pairing').trim().toLowerCase() === 'qr' ? 'qr' : 'pairing',
+      // رقم الحساب اللي البوت هيشتغل عليه (الرقم الاحتياطي) — بالكود الدولي، أرقام بس.
+      pairNumber: String(env.WA_PAIR_NUMBER || '').replace(/[^0-9]/g, ''),
+      // مش بنطلب كود جديد كل ما واتساب يبعت QR؛ الكود الواحد بيكفي دقيقتين.
+      pairRetryMs: num(env.WA_PAIR_RETRY_MS, 90000),
+      maxPairAttempts: num(env.WA_MAX_PAIR_ATTEMPTS, 3),
+      // أقل مدة بين صورتين QR على تليجرام. واتساب بيجدد الكود كل شوية،
+      // ومن غير الحد ده الشات بيغرق صور.
+      qrMinIntervalMs: num(env.WA_QR_MIN_INTERVAL_MS, 45000),
+      // لو مفيش مسح خلال المدة دي، القناة بتقفل بدل ما تفضل معلقة للأبد.
+      pairTimeoutMs: num(env.WA_PAIR_TIMEOUT_MS, 600000),
+      // مش بنلمس إشعارات الموبايل: البوت مش بيعلن إنه أونلاين.
+      markOnline: env.WA_MARK_ONLINE === '1',
+      // شات تليجرام اللي الـQR بيتبعت عليه. فاضي = OWNER_TELEGRAM_ID.
+      qrChatId: String(env.WA_QR_CHAT_ID || '').trim(),
+      // سقف إعادة المحاولة في التشغيل الواحد. رقم اتحظر قبل كده، فحلقة
+      // إعادة اتصال لا نهائية هي أسرع طريق لحظر تاني.
+      maxReconnects: num(env.WA_MAX_RECONNECTS, 4),
+      connectTimeoutMs: num(env.WA_CONNECT_TIMEOUT_MS, 60000)
     },
     model: {
       baseUrl: env.MODEL_BASE_URL || 'https://api.deepseek.com',
@@ -207,8 +257,9 @@ function load() {
   cfg.storage.sandbox = path.resolve(ROOT, cfg.storage.sandbox);
   cfg.browser.sessionsDir = path.resolve(ROOT, cfg.browser.sessionsDir);
   cfg.tools.dir = path.resolve(ROOT, cfg.tools.dir);
+  cfg.whatsapp.authDir = path.resolve(ROOT, cfg.whatsapp.authDir);
 
-  for (const dir of [path.dirname(cfg.storage.db), cfg.storage.logs, cfg.storage.output, cfg.storage.sandbox, cfg.browser.sessionsDir]) {
+  for (const dir of [path.dirname(cfg.storage.db), cfg.storage.logs, cfg.storage.output, cfg.storage.sandbox, cfg.browser.sessionsDir, cfg.whatsapp.authDir]) {
     fs.mkdirSync(dir, { recursive: true });
   }
 
@@ -216,4 +267,4 @@ function load() {
   return cfg;
 }
 
-module.exports = { load, PRICING, isPeakUtc, parseEnvFile, ROOT };
+module.exports = { load, PRICING, isPeakUtc, parseEnvFile, parseChannels, parseNumbers, ROOT };

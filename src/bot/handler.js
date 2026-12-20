@@ -1,0 +1,149 @@
+'use strict';
+// منطق الرسالة الداخلة، من غير أي حاجة خاصة بتليجرام.
+// كان جوه bot.js وملزوق بـgetUpdates. هنا بقى تليجرام وواتساب الاتنين
+// بينادوا نفس الدالة، فالنتيجة: نفس إنشاء المهمة، نفس حلقة الأدوات، نفس
+// بوابة الموافقة، ونفس قاعدة "رسالة داخلة = رد واحد خارج".
+const control = require('../services/control');
+
+// كلمات الإيقاف بالكلام العادي. مطابقة الكلمة كاملة بس، عشان "بس" في وسط جملة
+// متبقاش إيقاف.
+const STOP_WORDS = /^(وقف|وقفي|بس|كفاية|كفايه|بلاش|إلغاء|الغاء|stop|enough|cancel)$/i;
+const YES_WORDS = /^(موافق|موافقه|موافقة|أيوة|ايوه|yes|ok|تمام|انفذ|نفذ)$/i;
+const NO_WORDS = /^(رفض|لأ|لا|no|cancel|الغاء|إلغاء)$/i;
+
+const now = () => new Date().toISOString();
+
+function createHandler({
+  config, logger, db, tasks, conversations, facts, cost, registry, recovery,
+  approvals, agent, channels, commands, progress, human
+}) {
+  // المهمة اللي شغالة دلوقتي في كل شات. بتستخدم عشان ردك على سؤال يظهر في
+  // رسالة الحالة بدل ما يتبعت رد جديد.
+  const activeReporters = new Map();
+  let taskQueue = Promise.resolve();
+
+  async function handleInbound({ chatKey, fromId, text: rawText, isOwner, channel = 'telegram', displayName = null, username = null }) {
+    const chatId = String(chatKey);
+    const text = String(rawText || '').trim();
+
+    if (!isOwner) {
+      db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
+        [null, 'unknown', 'access.denied', `${channel} ${fromId} حاول يستخدم البوت`, now()]);
+      logger.warn(`رفضت رسالة من ${fromId} على ${channel} (مش المالك)`);
+      return { ignored: true };
+    }
+
+    const user = conversations.ensureUser({ externalId: fromId, username, firstName: displayName, channel });
+    const conversation = conversations.openConversation({ chatId, userId: user.id, title: text.slice(0, 60) });
+    if (text) conversations.addMessage({ conversationId: conversation.id, chatId, role: 'user', content: text });
+
+    if (!text) {
+      await channels.sendMessage(chatId, 'ابعت نص. الصور والملفات مش مدعومة كمدخل لسه.');
+      return { handled: 'empty' };
+    }
+
+    // الأوامر الأول. زمان كان الرد على سؤال مستني بيتحسب قبلها، فلو المهمة سألتك
+    // حاجة وانت كتبت /stop، كان البوت ياخد "/stop" على إنه إجابة على السؤال.
+    if (text.startsWith('/')) {
+      const cmd = text.split(/\s+/)[0].toLowerCase();
+      try {
+        const out = await commands.handle(cmd, { chatId, db, userId: user.id });
+        if (out) {
+          conversations.addMessage({ conversationId: conversation.id, chatId, role: 'assistant', content: out });
+          await channels.sendMessage(chatId, out);
+        } else {
+          await channels.sendMessage(chatId, `أمر مش معروف: ${cmd}\n${commands.HELP}`);
+        }
+      } catch (err) {
+        logger.error('command failed', cmd, err.message);
+        await channels.sendMessage(chatId, `حصل خطأ في تنفيذ الأمر: ${err.message}`);
+      }
+      return { handled: 'command', command: cmd };
+    }
+
+    // "وقف" بالكلام العادي وقت مهمة شغالة = وقف فورًا، مش مهمة جديدة.
+    // من غير ده، الكلمة كانت بتدخل الطابور وتنفذ بعد ما المهمة تخلص.
+    if (STOP_WORDS.test(text)) {
+      const running = tasks.current(chatId);
+      if (running && running.status === 'running') {
+        control.cancel(running.id);
+        tasks.setStatus(running.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' });
+        approvals.audit(running.id, 'task.stopped', 'بالكلام: ' + text.slice(0, 40), 'owner');
+        await channels.sendMessage(chatId, `وقفت المهمة #${running.id}.`);
+        return { handled: 'stopped', taskId: running.id };
+      }
+    }
+
+    // رد على سؤال مستني. مفيش رسالة تأكيد منفصلة: ردك بيظهر في رسالة الحالة،
+    // والرد النهائي للمهمة هو الرسالة الوحيدة اللي بتوصلك.
+    if (human.has(`ask:${chatId}`)) {
+      human.resolve(`ask:${chatId}`, text);
+      const active = activeReporters.get(chatId);
+      if (active) await active.status('وصلني ردك، بكمّل…');
+      else await channels.sendChatAction(chatId, 'typing');
+      return { handled: 'answer' };
+    }
+
+    // موافقة بالنص (لو الأزرار مش متاحة — زي واتساب)
+    if (YES_WORDS.test(text) || NO_WORDS.test(text)) {
+      const pending = db.get(`SELECT * FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [chatId]);
+      if (pending) {
+        const decision = NO_WORDS.test(text) ? 'no' : 'yes';
+        human.resolve(`approval:${pending.id}`, decision);
+        await channels.sendMessage(chatId, decision === 'yes' ? 'اتنفذ.' : 'اترفض.');
+        return { handled: 'approval', approvalId: pending.id, decision };
+      }
+    }
+
+    // مهمة جديدة: بتتحط في طابور عشان رسايل تانية (وموافقات) تتخدم وهي شغالة
+    taskQueue = taskQueue.then(() => runTask({ chatId, text, userId: user.id, conversationId: conversation.id }))
+      .catch((err) => logger.error('task queue failed', err.stack || err.message));
+    return { handled: 'task' };
+  }
+
+  async function runTask({ chatId, text, userId, conversationId }) {
+    await channels.sendChatAction(chatId, 'typing');
+    // رسالة حالة واحدة للمهمة دي. كل خطوة بتعدّلها، والرد النهائي بيروح لوحده
+    // في الآخر، فالمخرج النهائي رسالة واحدة.
+    const reporter = progress.begin(chatId);
+    activeReporters.set(chatId, reporter);
+    // آخر ٢٠ رسالة قبل الحالية، عشان البوت يفتكر اللي قبله
+    let history = [];
+    try {
+      const recent = conversations.messages(chatId, 21);
+      history = recent.slice(0, Math.max(0, recent.length - 1))
+        .map((m) => ({ role: m.role, content: m.content }))
+        .slice(-20);
+    } catch (err) { logger.debug('history load failed', err.message); }
+    const task = tasks.create({
+      chatId, userId, conversationId, objective: text,
+      grantLevel: config.permissions.defaultGrant, maxMinutes: config.limits.maxMinutes
+    });
+    approvals.audit(task.id, 'task.created', text.slice(0, 300), 'owner');
+    logger.info(`مهمة #${task.id} بدأت: ${text.slice(0, 80)}`);
+
+    try {
+      const res = await agent.run({ task, chatId, userText: text, history, reporter });
+      const reply = res.text && res.text.trim() ? res.text : 'خلصت، ومفيش حاجة أقولها.';
+      if (res.silent) {
+        // الإيقاف: أمر /stop (أو كلمة وقف) هو الرد نفسه. مفيش رد تاني.
+        await reporter.finish('');
+      } else {
+        conversations.addMessage({ conversationId, chatId, role: 'assistant', content: reply });
+        await reporter.finish(reply);
+      }
+    } catch (err) {
+      logger.error('task failed', task.id, err.stack || err.message);
+      tasks.recordError({ taskId: task.id, toolName: 'agent', method: 'run', error: err.message, errorClass: 'unknown' });
+      tasks.setStatus(task.id, 'failed', { last_error: String(err.message).slice(0, 300) });
+      await reporter.finish(`حصل خطأ غير متوقع وأنا بنفذ: ${err.message}\nالمهمة محفوظة، ولو حبيت نكمل اكتب /resume.`);
+    } finally {
+      activeReporters.delete(chatId);
+      control.clear(task.id);
+    }
+  }
+
+  return { handleInbound, runTask, activeReporters };
+}
+
+module.exports = { createHandler, STOP_WORDS };

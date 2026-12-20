@@ -112,5 +112,19 @@ worker.js keeps ask_user in its registry and supplies a real ask(): the question
 
 ## Fixed: kill -9 orphans (finding 3)
 The jobs row now knows its owner: owner_pid + owner_token + claimed_at. claim() succeeds only on a queued row, and every job write is guarded by the token, so a second worker (or an old worker whose row was recovered) cannot touch the row; /stop cancels without a token and clears ownership. recover() requeues a running job as soon as its owner pid is dead, and leaves a live owner alone even with a stale heartbeat, so a long step no longer looks like a crash; the 5-minute stale-heartbeat rule stays as a backstop for rows with no owner_pid. The owner is told once when a job is recovered, naming the resume step and warning the in-flight step may repeat. Test ١٢٩. Commit f993288.
-Not yet measured end to end in the harness: a real kill -9 of the bot mid-job, then restart, with the timeline captured (planned next).
+### Measured end to end: real SIGKILL (tests/hard/orphan.js, run 2026-12-20 22:08 EET)
+Two scenarios, real bot process, real worker process, real SQLite, fake Telegram + fake model.
+
+A) SIGKILL the bot while a worker is mid-job (worker survives, as when the bot is restarted):
+- before kill: job running, step_index 1, owner_pid 1196, heartbeat 0.4s old
+- after restart: job ends done at step_index 3, owner_pid still 1196 (same process all the way through, so the restarted runner did not spawn a second worker onto a live job), 0 recovery messages (correct: nobody died), 1 completion message delivered from the outbox after the restart (the pre-fix behaviour here was five jobs left 'running' with no completion message), 0 duplicate writes (each step wrote its file once).
+
+B) SIGKILL the worker itself (what a container death does to a running job):
+- killed at step_index 1, heartbeat 87ms old — under the old stale-heartbeat rule this job would have stayed 'running' for 5 minutes (300000ms)
+- requeued after 3987ms (tick is 2s), recovery notice delivered 102ms after the requeue
+- exactly 1 recovery message: "♻️ شغل #1 اتقطع في النص (العملية اللي كانت شغالة عليه ماتت) ورجع يكمل من الخطوة 2 من 3" plus the line saying the in-flight step may repeat
+- new worker pid 1244 claimed it, resumed at step 2, job ended done at step_index 3, 0 duplicate writes (bb-step1/2/3 each written once), 1 completion message
+- log: "WARN jobs: شغل #1 كان شغال واتقطع: العملية اللي كانت شغالة عليه ماتت — رجع الطابور من خطوة 1" then "بدأ 1، رجع 1 من مقاطعة"
+
+Re-run of conc.js after the change was inconclusive and is not used as evidence: the fake model endpoint started refusing connections mid-run ("provider: attempt 1 failed — fetch failed"), each step then retried for ~53s and the jobs hit the 20-tool cap and ended waiting_on_user. That is a harness-side failure, not product behaviour; the orphan.js run above is the evidence for the crash path.
 Still open: none of the three concurrency findings.

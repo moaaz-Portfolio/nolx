@@ -96,7 +96,16 @@ function createRunner({ db, config, logger, jobs, channels }) {
     if (!channels) return { sent: 0, failed: 0 };
     let sent = 0;
     let failed = 0;
+    // رسايل علقت في 'sending' من عملية ماتت: بتتقفل بدل ما تفضل معلقة للأبد.
+    try { if (typeof jobs.recoverStuckMessages === 'function') jobs.recoverStuckMessages(10); } catch (_) {}
     for (const msg of jobs.pendingMessages(20)) {
+      // الحجز قبل الإرسال: نبضتين في نفس اللحظة (أو خروج عامل مع نبضة
+      // المشغّل) بيقروا نفس الرسالة، وواحدة بس هي اللي بتبعت.
+      let claimed = true;
+      try {
+        if (typeof jobs.claimMessage === 'function') claimed = jobs.claimMessage(msg.id);
+      } catch (_) { claimed = true; }
+      if (!claimed) continue;
       let ok = false;
       let err = null;
       try {

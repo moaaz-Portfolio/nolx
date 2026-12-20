@@ -64,6 +64,9 @@ module.exports = {
     const parts = [`exit: ${res.code}${res.timedOut ? ' (اتقطع)' : ''}`];
     if (res.stdout) parts.push(res.stdout);
     if (res.stderr) parts.push(`stderr: ${res.stderr}`);
-    return parts.join('\n');
+    // أمر رجع بكود خطأ = فشل، مش نجاح. قبل كده كان بيرجع نص وخلاص، فالسجل
+    // كان يقول «نجح» ومكانش حد يعرف إن الأمر ما اشتغلش.
+    const failed = Boolean(res.timedOut) || Number(res.code) !== 0;
+    return failed ? { ok: false, text: parts.join('\n') } : parts.join('\n');
   }
 };

@@ -2,6 +2,7 @@
 // بوابة الموافقة. أي أداة فوق تصريح المهمة مبتنفذش قبل ما صاحبك يضغط موافق.
 // كل قرار بيتكتب في audit_log، والسكوت مش موافقة.
 const { RISK, label, describe, requiresApproval, sanitizeArgs } = require('../security/permissions');
+const secrets = require('../security/secrets');
 const copy = require('./copy');
 
 const now = () => new Date().toISOString();
@@ -32,9 +33,14 @@ function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
     // الطلب بكلام عادي: إيه اللي هيتعمل، وإيه اللي هيتغير، ومن غير اسم أداة
     // ولا درجة خطر ولا JSON خام. التفاصيل سطور قصيرة تحت الفعل.
     const action = copy.approvals.actionFor({ name: tool.name, args, description: tool.description });
+    // أي سر جوه الفعل أو التفاصيل بيتشال قبل الإرسال: الطلب بيفضل في سجل
+    // الشات على تليجرام، والقيمة اللي بتتكتب في خانة (كلمة سر، توكن جوه أمر)
+    // مش مكانها رسالة.
+    const safeAction = secrets.redact(action).text;
     const text = copy.approvals.request({
-      action,
-      details: copy.approvals.detailLines({ args: sanitizeArgs(args), action }),
+      action: safeAction,
+      details: copy.approvals.detailLines({ args: sanitizeArgs(args), action: safeAction })
+        .map((line) => secrets.redact(line).text),
       riskWord: copy.approvals.riskWord(risk),
       minutes: Math.max(1, Math.round(seconds / 60)),
       canButtons,

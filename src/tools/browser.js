@@ -117,6 +117,19 @@ function typeRisk(args = {}) {
   return 1;
 }
 
+// فورم بيدوس زرار «ادفع» أو «احجز» مش «تعبئة فورم»: الفعل اللي بيحصل في الآخر
+// هو اللي بيحدد الخطر. قبل كده الأداة كانت خطر ٢ دايمًا، فالموافقة كانت بتتطلب
+// على «هكتب في الخانات» بينما اللي بيتنفذ دفع — أو بتعدي من غير سؤال لو
+// التصريح ٢. الضغط نفسه في click بيتحقق من اسم العنصر، والفورم لازم يعمل زيه.
+function fillFormRisk(args = {}) {
+  const intent = String(args.intent || '').toLowerCase();
+  if (RISKY_INTENTS.includes(intent)) return 3;
+  const target = [args.submit_text, args.submit_role, args.submit_selector].filter(Boolean).join(' ');
+  if (target && PAY_INTENT.test(target)) return 3;
+  if (args.submit === true) return 3;
+  return 2;
+}
+
 function openRisk(args = {}) {
   const url = String(args.url || '');
   if (/(checkout|payment|\/pay\b|purchase|cart\/checkout)/i.test(url)) return 3;
@@ -300,6 +313,12 @@ async function fillForm(args, ctx) {
 
     let submitted = false;
     if (args.submit_text || args.submit_role || args.submit_selector) {
+      // نفس حكم البوابة عند التنفيذ: دوس زرار دفع من غير موافقة خطر ٣ ميحصلش،
+      // حتى لو الأداة اتنادت من مسار تاني.
+      if (fillFormRisk(args) >= 3 && Number(ctx.approvedRisk || 0) < 3) {
+        return notes.join('\n') + '\n\nالعنصر اللي هدوسه «' + String(args.submit_text || args.submit_role || args.submit_selector).slice(0, 80)
+          + '» — ده فعل لا رجعة فيه (دفع/حجز/تأكيد) ومحتاج موافقة. مش هدوسه من غير موافقة.';
+      }
       const btn = await nav.findLocator(page, {
         text: args.submit_text,
         role: args.submit_role,
@@ -634,6 +653,7 @@ module.exports = [
     handler: type
   },
   {
+    riskFor: fillFormRisk,
     name: 'browser_fill_form',
     description: 'تعبئة فورم كامل مرة واحدة (تسجيل دخول، بحث متقدم، أي فورم). بتاخد قائمة خانات بالرقم اللي شفته في browser_read، وبتدوس زرار الإرسال. استخدمها بدل سلسلة browser_type متكررة.',
     risk: 2,

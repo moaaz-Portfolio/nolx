@@ -56,7 +56,11 @@ function requiresApproval(tool, grant) {
 
 // قبل ما نعرض الطلب عليه، نخفي أي حاجة سرية من المعروض
 function sanitizeArgs(args) {
-  const SECRET_KEYS = /pass|secret|token|cookie|api[_-]?key|auth|otp|code/i;
+  // المفاتيح دي بتتشال من المعروض قبل ما الطلب يتبعت لصاحبه. القيم اللي بتتكتب
+  // في خانة (value) أو جوه فورم (fields) أو كود/محتوى ملف هي نفسها ممكن تكون
+  // سر — مش بس المفتاح اللي اسمه «password». قبل كده كلمة سر بتتكتب في خانة
+  // دخول كانت بتطلع في رسالة الموافقة على تليجرام زي ما هي.
+  const SECRET_KEYS = /pass|secret|token|cookie|api[_-]?key|auth|otp|code|value|fields/i;
   const walk = (v, depth = 0) => {
     if (depth > 4) return '…';
     if (Array.isArray(v)) return v.slice(0, 10).map((x) => walk(x, depth + 1));

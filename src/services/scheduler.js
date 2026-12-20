@@ -54,9 +54,30 @@ function createScheduler({ db, config, agent, tasks, tg, logger }) {
     return rows.length;
   }
 
+  // مهمة فضلت 'running' من تشغيل فات: العملية ماتت وهي بتنفذها. مش بنعيدها
+  // لوحدنا (ممكن تكون عملت الفعل بالفعل — دفعة أو رسالة)، وبنقفلها ونقول
+  // لصاحبها. قبل كده كانت بتفضل 'running' للأبد: لا بتنفذ ولا حد عارف.
+  async function recover() {
+    const stuck = db.all("SELECT * FROM scheduled_tasks WHERE status = 'running'");
+    let closed = 0;
+    for (const row of stuck) {
+      const r = db.run("UPDATE scheduled_tasks SET status = 'failed' WHERE id = ? AND status = 'running'", [row.id]);
+      if (!Number(r.changes || 0)) continue;
+      closed++;
+      try {
+        await tg.sendMessage(row.chat_id, copy.services.scheduledInterrupted({ prompt: row.prompt }));
+      } catch (err) {
+        logger.error('scheduler: مقدرتش أبلغ عن مهمة مجدولة اتقطعت', row.id, err.message);
+      }
+    }
+    if (closed) logger.warn(`scheduler: ${closed} مهمة مجدولة كانت عالقة — اتقفلت واتبلغ عنها`);
+    return closed;
+  }
+
   let timer = null;
   function start(intervalMs = 30000) {
     if (timer) return;
+    recover().catch((err) => logger.error('scheduler: recover فشل', err.message));
     timer = setInterval(() => { tick().catch((e) => logger.error('scheduler tick', e.message)); }, intervalMs);
     logger.info(`المجدول شغال (كل ${Math.round(intervalMs / 1000)} ثانية)`);
   }
@@ -66,7 +87,7 @@ function createScheduler({ db, config, agent, tasks, tg, logger }) {
     timer = null;
   }
 
-  return { due, tick, start, stop, runOne };
+  return { due, tick, start, stop, runOne, recover };
 }
 
 module.exports = { createScheduler };

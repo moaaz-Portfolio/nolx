@@ -77,12 +77,30 @@ function createJobs({ db, config, logger }) {
     return db.all("SELECT * FROM job_messages WHERE status = 'pending' ORDER BY id ASC LIMIT ?", [Number(limit) || 20]);
   }
 
+  // حجز الرسالة قبل إرسالها: النداء المتزامن التاني (نبضة المشغّل + خروج
+  // العامل، أو إعادة تشغيل) بيلاقيها مش 'pending' ومبيبعتهاش تاني. قبل كده
+  // الاتنين كانوا بيقروا نفس الصف ويبعتوا نفس النتيجة مرتين لصاحبك.
+  function claimMessage(id) {
+    const r = db.run("UPDATE job_messages SET status = 'sending', attempts = attempts + 1 WHERE id = ? AND status = 'pending'", [Number(id)]);
+    return r.changes > 0;
+  }
+
   function markMessageSent(id) {
-    db.run("UPDATE job_messages SET status = 'sent', sent_at = ?, attempts = attempts + 1 WHERE id = ?", [now(), Number(id)]);
+    db.run("UPDATE job_messages SET status = 'sent', sent_at = ? WHERE id = ?", [now(), Number(id)]);
+  }
+
+  // رسالة علقت في 'sending' لأن العملية ماتت في نص الإرسال: بتتقفل 'failed'
+  // (مش بترجع 'pending')، عشان مفيش إرسال مكرر. الضياع بيبان في اللوج،
+  // والتكرار مش بيبان لحد.
+  function recoverStuckMessages(minutes = 10) {
+    const cutoff = new Date(Date.now() - Math.max(1, Number(minutes) || 10) * 60000).toISOString();
+    const r = db.run("UPDATE job_messages SET status = 'failed', error = ? WHERE status = 'sending' AND created_at < ?",
+      ['اتقطع وقت الإرسال', cutoff]);
+    return Number(r.changes || 0);
   }
 
   function markMessageFailed(id, error) {
-    db.run("UPDATE job_messages SET status = 'failed', attempts = attempts + 1, error = ? WHERE id = ?",
+    db.run("UPDATE job_messages SET status = 'failed', error = ? WHERE id = ?",
       [String(error == null ? '' : error).slice(0, 500), Number(id)]);
   }
 
@@ -209,8 +227,13 @@ function createJobs({ db, config, logger }) {
     return true;
   }
 
+  // رد صاحبه بيتسجل، والحالة تفضل زي ما هي (waiting_on_user). العامل الحي
+  // بيلاقي الرد ويكمّل بنفسه، وملكية الصف بتفضل معاه. قبل كده الحالة كانت
+  // بتبقى 'queued' والعامل لسه شغال: المشغّل بيشوف صف 'queued' ويفتح عامل
+  // تاني، والعامل القديم بيكمّل من غير ملكية — نفس الخطوة تتنفذ مرتين (رسالة
+  // مرتين أو دفعة مرتين). لو العامل مات، recover() هو اللي بيرجّعه الطابور.
   function answer(id, text) {
-    db.run("UPDATE jobs SET status = 'queued', user_reply = ?, updated_at = ? WHERE id = ? AND status IN ('waiting_on_user','blocked')",
+    db.run("UPDATE jobs SET user_reply = ?, updated_at = ? WHERE id = ? AND status IN ('waiting_on_user','blocked')",
       [String(text || '').slice(0, 1000), now(), Number(id)]);
   }
 
@@ -232,7 +255,20 @@ function createJobs({ db, config, logger }) {
       );
       if (parked || deadApproval) {
         cancel(row.id, 'الشغل كان واقف — اتقفل عشان رسالتك الجديدة تتنفذ');
-        if (logger) logger.warn(`jobs: شغل #${row.id} كان واقف — اتقفل ومش هياخد الرسالة الجديدة`);
+        // الإغلاق مش بيسكت: صاحبه مستني شغل، ولو مردش عليه هيفتكر إنه ماشي.
+        // الرسالة بتتسجل في outbox الشغل نفسه وبتوصل على قناته، وبتقول إن
+        // رسالته دي هتتعامل كطلب جديد وإن اللي فات ضاع.
+        try {
+          enqueueMessage({
+            jobId: row.id,
+            chatId: row.chat_id,
+            channel: row.channel || 'telegram',
+            text: copy.jobs.parkedClosed({ goal: row.goal, why: parked ? 'مستني ردك من فترة' : 'الموافقة اللي كان مستنيها انتهت' })
+          });
+        } catch (err) {
+          if (logger) logger.error('jobs: مقدرتش أسجل رسالة قفل الشغل الواقف — ' + err.message);
+        }
+        if (logger) logger.warn(`jobs: شغل #${row.id} كان واقف — اتقفل ومش هياخد الرسالة الجديدة، وصاحبه اتبلغ`);
         continue;
       }
       if (!target) target = row;
@@ -294,15 +330,22 @@ function createJobs({ db, config, logger }) {
         if (logger) logger.warn(`jobs: شغل #${row.id} كان شغال و${why} — رجع الطابور من خطوة ${Number(row.step_index) || 0}`);
       }
     }
+    // شغل مستني رد: بيرجع الطابور بس لو اللي كان ماسكه مات. الشغل اللي عامله
+    // عايش بيفضل مستني — إرجاعه الطابور معناه عامل تاني يبدأ نفس الخطوة،
+    // والعامل الأول يكملها كمان لما صاحبه يرد.
     const answeredRows = db.all(
-      `SELECT j.id FROM jobs j
+      `SELECT j.id, j.owner_pid FROM jobs j
        WHERE j.status = 'waiting_on_user'
          AND NOT EXISTS (SELECT 1 FROM open_loops l WHERE l.task_id = j.task_id AND l.status = 'open' AND l.kind = 'question')`
     );
+    let requeued = 0;
     for (const row of answeredRows) {
-      db.run("UPDATE jobs SET status = 'queued', updated_at = ? WHERE id = ?", [now(), row.id]);
+      const ownerAlive = row.owner_pid ? isAlive(row.owner_pid) : false;
+      if (ownerAlive) continue;
+      const r = db.run("UPDATE jobs SET status = 'queued', updated_at = ? WHERE id = ? AND status = 'waiting_on_user'", [now(), row.id]);
+      if (r.changes > 0) requeued++;
     }
-    return { resumed: orphans.length, answered: answeredRows.length, orphans };
+    return { resumed: orphans.length, answered: requeued, orphans };
   }
 
   function queued(limit = maxConcurrent) {
@@ -320,7 +363,7 @@ function createJobs({ db, config, logger }) {
     pidAlive,
     finish, fail, cancel, waitForUser, resume, answer, onOwnerMessage, recover, queued, recent,
     claimRefusal,
-    enqueueMessage, pendingMessages, markMessageSent, markMessageFailed,
+    enqueueMessage, pendingMessages, claimMessage, markMessageSent, markMessageFailed, recoverStuckMessages,
     ACTIVE, TERMINAL, maxConcurrent
   };
 }

@@ -62,7 +62,11 @@ function normalizeResult(res) {
       photos: res.photos || [],
       documents: res.documents || [],
       images: res.images || [],
-      status: res.status || null
+      status: res.status || null,
+      // الأداة اللي رجّعت فشل كبيانات (مش exception) لازم تتسجل فشل. قبل كده
+      // أي حاجة مش رامية كانت بتتسجل نجاح، و«آخر أداة نجحت» في نقطة
+      // الاستكمال كانت بتقول إن فعل حصل وهو ما حصلش.
+      ok: res.ok !== false
     };
   }
   return { text: String(res) };
@@ -301,6 +305,21 @@ function createAgent(deps) {
     }
 
     const content = truncate(result.text, 8000);
+    // الأداة رجّعت فشل كبيانات: بيتسجل فشل، ومبيتحسبش نجاح ولا نقطة استكمال.
+    if (result.ok === false) {
+      if (intentId) {
+        try {
+          tasks.markToolCall(intentId, { ok: false, error: `tool_failed: ${content.slice(0, 400)}`, errorClass: 'tool', ms });
+        } catch (_) {}
+      } else {
+        tasks.recordToolCall({
+          taskId: task.id, toolName: tool.name, args, risk, ok: false,
+          error: `tool_failed: ${content.slice(0, 400)}`, errorClass: 'tool', ms
+        });
+      }
+      tasks.recordToolResult({ toolCallId: intentId, taskId: task.id, content, truncated: content.length < result.text.length });
+      return { text: content, ok: false };
+    }
     // النيّة بتتقفل بنجاح وهي نفسها السجل: من اللحظة دي الفعل مسجل كمنفذ
     let callRowId = intentId;
     if (intentId) {

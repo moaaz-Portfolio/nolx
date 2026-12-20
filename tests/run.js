@@ -3649,8 +3649,14 @@ module.exports = {
     const taken = jobs.onOwnerMessage(chatId, 'رسالة جديدة');
     assert.strictEqual(taken, 1, 'الشغل الواقف مش المفروض ياخد الرسالة');
     assert.strictEqual(store.db.get('SELECT status FROM jobs WHERE id = ?', [parkedId]).status, 'cancelled', 'الواقف لازم يتقفل');
-    assert.strictEqual(store.db.get('SELECT status FROM jobs WHERE id = ?', [freshId]).status, 'queued', 'الشغل الطازج بيرجع الطابور بردّه');
+    // الشغل الطازج بياخد الرد ومبيسيبش صاحبه: الحالة بتفضل «مستني رد» والعامل
+    // الحي هو اللي بيكمّل (مكانش المفروض صف يبقى «في الطابور» وفيه عامل شغال
+    // عليه — التشغيل اللي بعده كان بيعيد نفس الخطوة). اللي بترجّعه الطابور
+    // هو recover لما العامل يكون مات.
+    assert.strictEqual(store.db.get('SELECT status FROM jobs WHERE id = ?', [freshId]).status, 'waiting_on_user', 'الشغل الطازج لسه مستني عامله يكمّل');
     assert.strictEqual(store.db.get('SELECT user_reply FROM jobs WHERE id = ?', [freshId]).user_reply, 'رسالة جديدة');
+    jobs.recover({ alive: () => false });
+    assert.strictEqual(store.db.get('SELECT status FROM jobs WHERE id = ?', [freshId]).status, 'queued', 'الشغل اللي عامله مات بيرجع الطابور بردّه');
     store.db.close();
   });
 
@@ -4320,8 +4326,11 @@ module.exports = {
 
     assert.strictEqual(jobs.onOwnerMessage(chatId, 'كمّل'), 1, 'الرد لازم يروح للشغل');
     const row = store.db.get('SELECT * FROM jobs WHERE id = ?', [jobId]);
-    assert.strictEqual(row.status, 'queued', 'الشغل لازم يرجع الطابور');
-    assert.strictEqual(row.user_reply, 'كمّل');
+    assert.strictEqual(row.user_reply, 'كمّل', 'الرد لازم يتسجل');
+    assert.strictEqual(row.status, 'waiting_on_user', 'الحالة مينفعش تبقى «في الطابور» وفيه عامل لسه ماسك الشغل');
+    // العامل مات (الصف مش بتاع حد): بيرجع الطابور ويكمّل من نفس الخطوة
+    jobs.recover({ alive: () => false });
+    assert.strictEqual(store.db.get('SELECT status FROM jobs WHERE id = ?', [jobId]).status, 'queued', 'الشغل لازم يرجع الطابور لما عامله يموت');
 
     jobs.claim(jobId);
     jobs.completeStep(jobId, 1);

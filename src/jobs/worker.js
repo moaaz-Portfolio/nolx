@@ -179,7 +179,13 @@ async function main() {
     while (Date.now() < until) {
       const row = jobs.get(job.id);
       if (row && row.user_reply) {
-        jobs.resume(job.id, CLAIM_TOKEN);
+        // الملكية بتتأكد قبل ما نكمّل: لو الصف اتسحب مننا (اتلغى، أو تشغيل
+        // تاني لقطه)، كمّلنا هنا معناه نفس الخطوة تتنفذ مرتين.
+        if (!jobs.resume(job.id, CLAIM_TOKEN) || !stillMine()) {
+          logLine('الصف مش ملكي بعد رد صاحبه — بخرج');
+          db.close();
+          process.exit(0);
+        }
         logLine(`صاحبه رد على السؤال: ${String(row.user_reply).slice(0, 80)}`);
         return { ok: true, value: row.user_reply };
       }

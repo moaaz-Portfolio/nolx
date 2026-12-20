@@ -5722,6 +5722,23 @@ module.exports = {
     assert.deepStrictEqual(g.moneyAmounts('ابحث معيش الا 500 جنيه'), ['500'], 'مبلغ قاله هو');
   });
 
+  await test('١٧٠. ادعاء شراء أو دفع من غير أثر أداة بيتلقط، واللي قاله هو مش ادعاء', async () => {
+    // الجرد: CLAIM_RULES بتغطي الإرسال والكود والتسجيل والحذف، ومش مغطية
+    // «تم الحجز» و«تم الشراء» و«دفعت» و«اشتريت». يعني البوت يقدر يقول لصاحبه
+    // إن حاجة اتحجزت أو فلوسه اتصرفت وهو مش متأكد.
+    const g = require('../src/ai/guards');
+    assert.deepStrictEqual(g.claimsWithoutProof('تم الحجز يا فندم، الفندق أكد.', '', ''), ['purchase'], 'ادعاء حجز من غير أثر');
+    assert.deepStrictEqual(g.claimsWithoutProof('دفعت تمن التذكرة خلاص.', '', ''), ['purchase'], 'ادعاء دفع من غير أثر');
+    assert.deepStrictEqual(g.claimsWithoutProof('اشتريت لك المقعد اللي جنب الشباك.', '', ''), ['purchase'], 'ادعاء شراء من غير أثر');
+    // أثر من أداة حقيقية = مش ادعاء
+    assert.deepStrictEqual(g.claimsWithoutProof('تم الحجز يا فندم.', 'booking confirmed #12345', ''), [], 'الحجز حصل فعلًا');
+    // هو اللي قالها بنفسه: مش ادعاء من البوت
+    assert.deepStrictEqual(g.claimsWithoutProof('دفعت الفاتورة.', '', 'دفعت الفاتورة خلاص'), [], 'كلامه هو مش ادعاء');
+    // والقواعد القديمة لسه شغالة
+    assert.deepStrictEqual(g.claimsWithoutProof('مسحت الملف.', '', ''), ['delete'], 'قاعدة الحذف');
+    assert.deepStrictEqual(g.claimsWithoutProof('تمام، معاك.', '', ''), [], 'كلام عادي');
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

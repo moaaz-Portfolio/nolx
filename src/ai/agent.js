@@ -525,7 +525,7 @@ function createAgent(deps) {
         // فيه دفتر أدلة (ledger) بيحكم على كل ادعاء مقابل استدعاء ناجح بعينه،
         // والتحقق بيتنقل عليه بدل ما يبقى فيه مدققين بيختلفوا.
         const allToolText = db.all('SELECT content FROM tool_results WHERE task_id = ?', [task.id]).map((r) => r.content || '').join('\n');
-        const unproven = claimsWithoutProof(draft, allToolText);
+        const unproven = claimsWithoutProof(draft, allToolText, userText);
         if (unproven.length) {
           if (!evidenceNudged) {
             evidenceNudged = true;

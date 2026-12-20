@@ -150,14 +150,25 @@ const CLAIM_RULES = [
   // "اتسجلت" لوحدها مش ادعاء حساب: البوت بيقول "الخطة اتسجلت" و"الحلقة اتسجلت"
   // وده كلام عن شغله هو، مش عن تسجيل في موقع. لازم يبقى فيه حساب في الكلام.
   { kind: 'signup', claim: /(تم\s*(إنشاء|انشاء|عمل|تسجيل)\s*(الحساب|حساب)|(الحساب|حساب)\s*(اتعمل|اتسجل|اتنشأ)|سجلت\s*(حساب|في\s*الموقع)|(sign\s*up|signed\s*up|create[d]?\s+account))/i, proof: /(sign|register|welcome|dashboard|حساب)/i },
-  { kind: 'delete', claim: /(تم\s*(الحذف|حذف)|مسحت|اتحذف|حذفت)/i, proof: /(delet|remove|حذف|اتحذف|مسحت)/i }
+  { kind: 'delete', claim: /(تم\s*(الحذف|حذف)|مسحت|اتحذف|حذفت)/i, proof: /(delet|remove|حذف|اتحذف|مسحت)/i },
+  // الشراء والدفع: أخطر ادعاء في الليستة. «تم الحجز» أو «دفعت» من غير أثر
+  // من أداة معناها إنه بيقول لصاحبه إن حاجة اتحجزت أو فلوسه اتصرفت، وهي
+  // محصلتش. الجرد لقى الحالة دي مش مغطاة خالص.
+  { kind: 'purchase', claim: /(تم\s*(الحجز|الشراء|الدفع|الخصم)|اشتريت(ه|ها)?(\s*لك)?|دفعت|اتدفع|حجزت|اتحجز|اتشرى)/i, proof: /(order|booking|receipt|paid|payment|confirmed|تم الحجز|تم الشراء|تم الدفع|رقم الطلب|تأكيد الحجز|فاتورة)/i }
 ];
 
-function claimsWithoutProof(draftText, toolText) {
+function claimsWithoutProof(draftText, toolText, userText = '') {
   const draft = String(draftText || '');
   const tools = String(toolText || '');
+  const user = toLatinDigits(String(userText || ''));
   return CLAIM_RULES
-    .filter((r) => r.claim.test(draft) && !r.proof.test(tools))
+    .filter((r) => {
+      const m = r.claim.exec(draft);
+      if (!m) return false;
+      // هو اللي قالها: «دفعت الفاتورة» في كلامه مش ادعاء من البوت.
+      if (user && user.includes(String(m[0]).trim())) return false;
+      return !r.proof.test(tools);
+    })
     .map((r) => r.kind);
 }
 

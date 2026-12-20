@@ -38,6 +38,7 @@ jobs:
           WA_LINK_MODE: pairing
           WA_AUTH_DIR: wa-auth
           WA_MAX_RECONNECTS: '4'
+          WA_PAIR_TIMEOUT_MS: '1800000'
           WA_OWNER_NUMBERS: ${{ secrets.WA_OWNER_NUMBERS }}
           WA_PAIR_NUMBER: ${{ secrets.WA_PAIR_NUMBER }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}

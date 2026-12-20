@@ -8,6 +8,7 @@ const { truncate, summarize } = require('../utils/text');
 const control = require('../services/control');
 const { readPlan } = require('../memory/plans');
 const { looksLikeInstructionDump, isCasual, sanitizeHistory, NEUTRAL, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits, claimsWithoutProof, PERSONA_DRIFT } = require('./guards');
+const gemini = require('./gemini');
 
 // رسالة واحدة قصيرة عند الإيقاف. من غير أي كلام زيادة.
 const STOPPED_TEXT = 'وقفت زي ما طلبت.';
@@ -274,6 +275,15 @@ function createAgent(deps) {
       });
     }
     const toolSchemas = casual ? [] : registry.schemas();
+    // مستوى التفكير بيتحدد مرة واحدة للمهمة، مش لكل خطوة: تغييره في نص الجلسة
+    // بيكسر الكاش الضمني كله (توثيق جوجل) وبيقطع thought_signature.
+    const thinkingLevel = gemini.chooseLevel({
+      kind: casual ? 'casual' : (userText && looksLikeResearch(userText) ? 'research' : 'agent'),
+      hasTools: toolSchemas.length > 0,
+      base: config.model.thinking.level,
+      floor: config.model.thinking.floor
+    });
+    logger.info(`agent: تفكير ${gemini.describe(thinkingLevel)} — ${toolSchemas.length} أداة`);
     let lastText = '';
     // لو المزود رفض الصور مرة، مبنبعتش تاني في نفس المهمة
     let imagesAllowed = true;
@@ -310,7 +320,7 @@ function createAgent(deps) {
 
       let res;
       try {
-        res = await provider.chat({ messages, tools: toolSchemas });
+        res = await provider.chat({ messages, tools: toolSchemas, thinkingLevel });
       } catch (err) {
         const cls = classifyError(err);
         tasks.recordError({ taskId: task.id, toolName: 'model', method: 'chat', error: err.message, errorClass: cls, attempts: 3 });
@@ -321,7 +331,7 @@ function createAgent(deps) {
         return { text: `مش قادر أكلم الموديل: ${String(err.message).slice(0, 200)}\n${hint}`, status: cls === 'auth' ? 'blocked' : 'paused', taskId: task.id };
       }
 
-      cost.record({ taskId: task.id, usage: res.usage, model: config.model.name });
+      cost.record({ taskId: task.id, usage: res.usage, model: res.model || config.model.name });
       if (res.imagesSupported === false && imagesAllowed) {
         imagesAllowed = false;
         logger.warn('agent: الموديل مش بيقبل صور — الشغل هيكمل على النص والشجرة بس');

@@ -1,4 +1,11 @@
-# Merge state (2026-12-20 23:10 EET)
+# Merge state (2026-12-20 23:34 EET)
+
+`fix/hard-task-findings` = da7eb46 merge + 296233e (answer-vs-new-request routing + question expiry). Suite 153 passed / 0 failed / 2 skipped, run in three windows (TO=٧٠, FROM=٧٠ TO=١٢٠, FROM=١٢٠) because the suite now exceeds one call. Patch against 0fa8fe4 attached in the report to parent, checked with git apply --check.
+
+Still open:
+- the lapse notice fires on the next inbound message, not on a timer. A scheduler entry would announce it at the moment of expiry.
+- QUESTION_TTL_MIN default is 10 minutes (my choice, not the owner's).
+- deploy-side: /data/profiles is not mounted in the Dockerfile, so browser logins die on redeploy (found while answering a live question about Smart Academy).
 
 `fix/hard-task-findings` is merged with `origin/main` (0fa8fe4) as commit 5e80591 and pushed. Suite: 151 passed, 0 failed, 2 skipped (١٢٤ ledger, ١١٨ pdfjs-dist not installed). Patch that applies to 0fa8fe4 is attached in the report to parent and generated with `git diff origin/main...HEAD`.
 

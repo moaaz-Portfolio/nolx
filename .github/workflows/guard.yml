@@ -50,6 +50,14 @@ jobs:
           node-version: '22'
       - name: install deps
         run: npm install --no-audit --no-fund --omit=optional
+      - name: TESTS_ONLY must be empty in CI
+        # رقم أخضر على جزء من السويت أسوأ من رقم أحمر.
+        run: |
+          set -euo pipefail
+          if [ -n "${TESTS_ONLY:-}" ]; then
+            echo "::error::TESTS_ONLY=$TESTS_ONLY — السويت في الـCI لازم يكون كامل"
+            exit 1
+          fi
       - name: run suite
         run: node tests/run.js
 

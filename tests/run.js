@@ -10,6 +10,7 @@ const fakes = require('./fakes');
 
 const ROOT = path.resolve(__dirname, '..');
 const results = [];
+let filtered = 0;
 let debugBag = [];
 const OWNER = '111';
 
@@ -78,7 +79,7 @@ function wanted(name) {
 }
 
 async function test(name, fn, opts = {}) {
-  if (!wanted(name)) return;
+  if (!wanted(name)) { filtered++; return; }
   debugBag = [];
   if (opts.skip) {
     results.push({ name, status: 'SKIP', note: opts.reason });
@@ -211,6 +212,7 @@ function makeReplyHarness({ reactionsSupported = true, failReaction = false, pro
 
 async function main() {
   console.log('=== اختبارات مشروع deepseek-agent ===\n');
+  if (process.env.TESTS_ONLY) console.log(`⚠️ TESTS_ONLY=${process.env.TESTS_ONLY} — السويت ده جزء مش الكل\n`);
 
   // ---------------------------------------------------------------- 1) السجل
   await test('١. سجل الأدوات بيحمّل كل الأدوات وبيرفض التالف', async () => {
@@ -4658,11 +4660,47 @@ module.exports = {
     store.db.close();
   });
 
+  await test('١٤٢. سحب الطلب بيقفل الموافقة المستنية، فزرارها القديم مبيبقاش شغال', async () => {
+    const { createHandler } = require('../src/bot/handler');
+    const store = openStore(path.join(tmpdir('withdraw-'), 'w.db'));
+    const quiet2 = { info() {}, warn() {}, error() {}, debug() {} };
+    const sent = [];
+    const channels = {
+      sendMessage: async (chat, text) => { sent.push(text); return { message_id: 1 }; },
+      sendChatAction: async () => {},
+      supportsButtons: () => true
+    };
+    const handler = createHandler({
+      config: { permissions: { defaultGrant: 2, approvalTimeoutSec: 60, askTimeoutSec: 60 }, limits: { maxMinutes: 5 }, progress: { minEditMs: 0 }, notifyProgress: false, telegram: { ownerId: '111' } },
+      logger: quiet2, db: store.db, tasks: store.tasks, conversations: store.conversations,
+      facts: store.facts, cost: {}, registry: {}, recovery: store.recovery,
+      approvals: { audit() {}, gate: async () => ({ allowed: true }) },
+      agent: { run: async () => ({ text: 'تمام' }) }, channels,
+      commands: { handle: async () => null, HELP: '' },
+      progress: { begin: () => ({ status: async () => {}, finish: async () => {}, fail: async () => {} }) },
+      human: { has: () => false, resolve() {} }
+    });
+    const task = store.tasks.create({ chatId: '111', objective: 'شغّل أمر' });
+    store.db.run(
+      "INSERT INTO approvals (task_id, chat_id, tool_name, args_json, risk, status, requested_at) VALUES (?,?,?,?,?,?,?)",
+      [task.id, '111', 'run_command', JSON.stringify({ cmd: 'echo hi' }), 3, 'pending', new Date().toISOString()]
+    );
+    const res = await handler.handleInbound({
+      chatKey: '111', fromId: '111', isOwner: true,
+      text: 'لأ مش عايز تشغل حاجة، انا عايز حاجة تانية خالص'
+    });
+    assert.strictEqual(res.handled, 'approval_withdrawn', 'السحب ما قفلش الطلب: ' + JSON.stringify(res));
+    const row = store.db.get("SELECT status FROM approvals WHERE chat_id = ? ORDER BY id DESC LIMIT 1", ['111']);
+    assert.strictEqual(row.status, 'cancelled', 'صف الموافقة لسه ' + row.status);
+    assert.ok(sent.some((t) => t.includes('قفلت طلب الموافقة')), 'مفيش رد يقول إنه قفل: ' + JSON.stringify(sent));
+    store.db.close();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;
   const skip = results.filter((r) => r.status === 'SKIP').length;
-  console.log(`\n=== النتيجة: ${pass} نجح، ${fail} فشل، ${skip} اتخطى ===`);
+  console.log(`\n=== النتيجة: ${pass} نجح، ${fail} فشل، ${skip} اتخطى${filtered ? ` (اتفلتر ${filtered} — مش سويت كامل)` : ''} ===`);
   for (const r of results) {
     if (r.status !== 'PASS') console.log(`${r.status}: ${r.name} — ${r.note || ''}`);
   }

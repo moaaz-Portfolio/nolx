@@ -23,15 +23,31 @@ jobs:
       - name: install browser
         run: npx --yes patchright install --with-deps chromium || npx --yes playwright install --with-deps chromium
       - name: restore state
+        id: restore
         uses: actions/cache/restore@v4
         with:
-          path: |
-            data
-            profiles
-            wa-auth
+          path: state.enc
           key: nolx-state-${{ github.run_id }}
           restore-keys: |
             nolx-state-
+      - name: decrypt state
+        if: always() && steps.restore.outputs.cache-matched-key != ''
+        env:
+          STATE_CACHE_KEY: ${{ secrets.STATE_CACHE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${STATE_CACHE_KEY:-}" ]; then
+            echo "::error::STATE_CACHE_KEY is missing - refusing to restore unencrypted state"
+            exit 1
+          fi
+          if [ ! -f state.enc ]; then
+            echo "::warning::a legacy unencrypted cache was restored; it is already unpacked and the next save will be encrypted"
+            exit 0
+          fi
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in state.enc -out state.tar.gz -pass env:STATE_CACHE_KEY
+          tar -xzf state.tar.gz
+          rm -f state.enc state.tar.gz
+          echo "state decrypted and unpacked"
       - name: run bot
         env:
           CHANNELS: both
@@ -61,14 +77,26 @@ jobs:
       - name: stop browser
         if: always()
         run: pkill -f 'chrome|chromium|patchright|headless_shell' || true; sleep 4
+      - name: encrypt state
+        if: always()
+        env:
+          STATE_CACHE_KEY: ${{ secrets.STATE_CACHE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${STATE_CACHE_KEY:-}" ]; then
+            echo "::error::STATE_CACHE_KEY is missing - refusing to write plaintext state to the cache"
+            exit 1
+          fi
+          mkdir -p data profiles wa-auth
+          tar -czf state.tar.gz data profiles wa-auth
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in state.tar.gz -out state.enc -pass env:STATE_CACHE_KEY
+          rm -f state.tar.gz
+          ls -l state.enc
       - name: save state
         if: always()
         uses: actions/cache/save@v4
         with:
-          path: |
-            data
-            profiles
-            wa-auth
+          path: state.enc
           key: nolx-state-${{ github.run_id }}
       - name: verify state saved
         if: always()

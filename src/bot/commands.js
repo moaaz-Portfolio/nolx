@@ -113,7 +113,12 @@ function createCommands({ config, tasks, facts, conversations, cost, registry, r
           }
         } catch (_) {}
         if (!stopped.length) return copy.commands.stopNone;
-        return `وقفت: ${stopped.join('، ')}.`;
+        // لو فيه شغل خلفية اتوقف: الخطوة اللي شغالة دلوقتي بتخلص عند أول أداة
+        // (مفيش قطع في نص كتابة)، وبعدها الشغل بيقف — بنقولها له صريح.
+        const tail = stopped.some((x) => String(x).startsWith('الشغل'))
+          ? '\nالخطوة اللي كانت شغالة بتخلص الأول (مفيش قطع في نص كتابة)، وبعدها الشغل بيقف خلاص.'
+          : '';
+        return `وقفت: ${stopped.join('، ')}.${tail}`;
       }
 
       case '/unstick': {

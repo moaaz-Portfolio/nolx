@@ -107,4 +107,10 @@ search.js now has one decision point: modelRelevance decides; `fallbackRelevance
 
 ## Fixed: a background job can ask now (finding 1)
 worker.js keeps ask_user in its registry and supplies a real ask(): the question goes to the chat as "❓ شغل #N مستني ردك", the job goes waiting_on_user, the worker polls the row, and the owner's reply (jobs.onOwnerMessage) resumes it from the same step. jobs.resume() clears the reply and restores 'running'. Measured end to end: question delivered, owner replied "نيل بلازا", job finished with step_index 2 and status done. Test ١٢٧.
-Still open: no cancel path for a running job (finding 2), and kill -9 orphans (finding 3, needs a claim token).
+## Fixed: cancel a running job (finding 2)
+/stop cancels the running background job too, at a step boundary, with one message, and the row ends status=cancelled with last_error naming the owner's command. Test ١٢٨. Commit 8ea87e3.
+
+## Fixed: kill -9 orphans (finding 3)
+The jobs row now knows its owner: owner_pid + owner_token + claimed_at. claim() succeeds only on a queued row, and every job write is guarded by the token, so a second worker (or an old worker whose row was recovered) cannot touch the row; /stop cancels without a token and clears ownership. recover() requeues a running job as soon as its owner pid is dead, and leaves a live owner alone even with a stale heartbeat, so a long step no longer looks like a crash; the 5-minute stale-heartbeat rule stays as a backstop for rows with no owner_pid. The owner is told once when a job is recovered, naming the resume step and warning the in-flight step may repeat. Test ١٢٩. Commit f993288.
+Not yet measured end to end in the harness: a real kill -9 of the bot mid-job, then restart, with the timeline captured (planned next).
+Still open: none of the three concurrency findings.

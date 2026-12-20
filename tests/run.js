@@ -4424,6 +4424,58 @@ module.exports = {
       assert.deepStrictEqual(m.resumeCalls, ['/resume'], JSON.stringify(m.resumeCalls));
     } finally { m.store.db.close(); }
   });
+  await test('١٣٥. إعادة تعيين الذاكرة: data بيتمسح، وwa-auth وprofiles بيفضلوا في الحزمة', async () => {
+    // الوركفلو ده بيمسح النسخة الوحيدة من ذاكرته. لو مسح معاها الجلسة، صاحبه
+    // لازم يربط واتساب من الأول؛ ولو مسح البروفايلات، كل تسجيل دخول بيروح.
+    // الاختبار بيمشي نفس خطوات الوركفلو على شجرة تجريبية وبيتأكد إن اللي
+    // المفروض يفضل فضل فعلاً.
+    const script = path.join(ROOT, 'scripts', 'state-cache.sh');
+    const wf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'reset-memory.yml'), 'utf8');
+
+    // 1) الوركفلو نفسه: المسح على data بس، ومفيش trigger غير يدوي.
+    const rmLines = wf.split('\n').filter((l) => /\brm\s+-rf\b/.test(l));
+    assert.ok(rmLines.length > 0, 'الوركفلو المفروض يمسح data');
+    for (const line of rmLines) {
+      assert.ok(/(^|\s)data(\s|$)/.test(line), 'المسح المفروض يكون على data: ' + line.trim());
+      assert.ok(!/wa-auth|profiles/.test(line), 'الوركفلو بيمسح الجلسة أو البروفايلات: ' + line.trim());
+    }
+    assert.ok(/workflow_dispatch:/.test(wf), 'الإعادة لازم تكون تشغيل يدوي');
+    assert.ok(!/^\s{2}(push|schedule|pull_request):/m.test(wf), 'الإعادة ملهاش trigger غير يدوي');
+
+    // 2) نفس خطوات الوركفلو على شجرة تجريبية: حزم ← فك ← امسح data ← احزم تاني.
+    const dir = tmpdir('state-reset-');
+    fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'profiles', 'p1'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'wa-auth'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'data', 'nolx.db'), 'db');
+    fs.writeFileSync(path.join(dir, 'profiles', 'p1', 'x'), 'prof');
+    fs.writeFileSync(path.join(dir, 'wa-auth', 'wa-auth.db'), 'session');
+
+    const packed = await runBash(`bash ${script} pack`, dir, { STATE_CACHE_KEY: 'k1' });
+    assert.strictEqual(packed.code, 0, packed.out.slice(-400));
+
+    const live = tmpdir('state-reset-live-');
+    fs.copyFileSync(path.join(dir, 'state.enc'), path.join(live, 'state.enc'));
+    const unpacked = await runBash(`bash ${script} unpack`, live, { STATE_CACHE_KEY: 'k1' });
+    assert.strictEqual(unpacked.code, 0, unpacked.out.slice(-400));
+    assert.ok(fs.existsSync(path.join(live, 'wa-auth', 'wa-auth.db')), 'الشجرة التجريبية مش سليمة قبل المسح');
+
+    const wiped = await runBash('rm -rf data && mkdir -p data', live);
+    assert.strictEqual(wiped.code, 0, wiped.out.slice(-200));
+
+    const repacked = await runBash(`bash ${script} pack`, live, { STATE_CACHE_KEY: 'k2' });
+    assert.strictEqual(repacked.code, 0, repacked.out.slice(-400));
+
+    // 3) الحزمة الجديدة: الذاكرة راحت، والجلسة والبروفايل لسه.
+    const after = tmpdir('state-reset-after-');
+    fs.copyFileSync(path.join(live, 'state.enc'), path.join(after, 'state.enc'));
+    const restored = await runBash(`bash ${script} unpack`, after, { STATE_CACHE_KEY: 'k2' });
+    assert.strictEqual(restored.code, 0, restored.out.slice(-400));
+
+    assert.ok(!fs.existsSync(path.join(after, 'data', 'nolx.db')), 'قاعدة البيانات لسه في الحزمة — الذاكرة متمسحتش');
+    assert.strictEqual(fs.readFileSync(path.join(after, 'wa-auth', 'wa-auth.db'), 'utf8'), 'session', 'جلسة واتساب ضاعت مع المسح');
+    assert.strictEqual(fs.readFileSync(path.join(after, 'profiles', 'p1', 'x'), 'utf8'), 'prof', 'بروفايل المتصفح ضاع مع المسح');
+  });
 
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;

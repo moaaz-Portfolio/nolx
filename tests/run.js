@@ -3785,6 +3785,33 @@ module.exports = {
     }
   });
 
+  await test('١٢٤. فعل خطير بدأ ومخلصش مبيتنفذش تاني لوحده بعد استكمال', async () => {
+    const { createAgent } = require('../src/ai/agent');
+    const store = openStore(path.join(tmpdir('intent-'), 'i.db'));
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    let ran = 0;
+    const tool = { name: 'pay_invoice', risk: 3, parameters: { type: 'object', properties: {} }, handler: async () => { ran++; return 'دفعت'; } };
+    const registry = { get: (n) => (n === 'pay_invoice' ? tool : undefined), schemas: () => [], list: () => [tool] };
+    const task = store.tasks.create({ chatId: '111', objective: 'ادفع', grantLevel: 1 });
+    store.db.run(
+      "INSERT INTO tool_calls (task_id, tool_name, args_json, risk, ok, error, error_class, created_at) VALUES (?,?,?,?,?,?,?,?)",
+      [task.id, 'pay_invoice', '{}', 3, 0, 'intent', 'pending', new Date().toISOString()]
+    );
+
+    const agent = createAgent({
+      config: { limits: { maxSteps: 1, maxMinutes: 5, maxSameCallRepeats: 3 }, permissions: { defaultGrant: 3 }, budget: {} },
+      logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+      provider: null, registry, approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+      tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} },
+      ask: async () => ({ ok: false })
+    });
+    const res = await agent.executeTool({ task, tool, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(ran, 0, 'الأداة اتنفذت رغم إن فيه نيّة مفتوحة');
+    assert.ok(/ما اتأكدش إنه خلص/.test(String(res.text)), String(res.text).slice(0, 160));
+    assert.strictEqual(res.blocked, true);
+    store.db.close();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

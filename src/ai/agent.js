@@ -113,6 +113,21 @@ function createAgent(deps) {
       return { text, ok: false };
     }
 
+    // 2.5) فعل خطير بدأ ومخلصش: صف النيّة بيفضل مفتوح لو العملية ماتت في النص.
+    // مينفعش ننفذ تاني من غير قراره — ده الفرق بين محاولة تانية ودفعة تانية.
+    if (risk >= 2) {
+      const dangling = db.get(
+        `SELECT id FROM tool_calls WHERE task_id = ? AND tool_name = ? AND args_json = ? AND ok = 0 AND error = 'intent' ORDER BY id DESC LIMIT 1`,
+        [task.id, tool.name, JSON.stringify(args)]
+      );
+      if (dangling) {
+        const text = `الفعل ده (${tool.name}) كان بدأ قبل كده وما اتأكدش إنه خلص (سجل #${dangling.id}) — يمكن يكون حصل فعلاً. مش هنفذه تاني من غير قرارك: قولّي أنفذه تاني ولا نعتبره خلص.`;
+        // صف النيّة بيفضل مفتوح: لو قفلناه، أول محاولة تانية هتعدي وهنرجع لنفس الغلط.
+        tasks.recordToolCall({ taskId: task.id, toolName: tool.name, args, risk, ok: false, error: 'unresolved_intent', errorClass: 'approval', ms: 0 });
+        return { text, ok: false, blocked: true };
+      }
+    }
+
     // 3) حماية من تكرار فعل لا رجعة فيه نجح قبل كده في نفس المهمة
     if (risk >= 2) {
       const prior = db.get(
@@ -139,6 +154,12 @@ function createAgent(deps) {
     }
 
     // 5) التنفيذ مع مهلة وإعادة محاولة
+    // صف النيّة بيتكتب قبل ما الأداة تشتغل. لو العملية ماتت بعده، الصف بيفضل
+    // مفتوح والخطوة اللي بعد الاستكمال بتلاقيه وبتوقف.
+    let intentId = null;
+    try {
+      intentId = tasks.recordToolCall({ taskId: task.id, toolName: tool.name, args, risk, ok: false, error: 'intent', errorClass: 'pending', ms: 0 });
+    } catch (_) {}
     const started = Date.now();
     const ctx = {
       config, logger, db, tasks, task, chatId, tg,
@@ -192,10 +213,15 @@ function createAgent(deps) {
 
     if (lastError) {
       const cls = classifyError(lastError);
-      tasks.recordToolCall({
-        taskId: task.id, toolName: tool.name, args, risk, ok: false,
-        error: String(lastError.message).slice(0, 800), errorClass: cls, ms
-      });
+      // نفس صف النيّة بيبقى هو سجل المحاولة: صف واحد لكل استدعاء، مش اتنين
+      if (intentId) {
+        try { tasks.markToolCall(intentId, { ok: false, error: String(lastError.message).slice(0, 800), errorClass: cls, ms }); } catch (_) {}
+      } else {
+        tasks.recordToolCall({
+          taskId: task.id, toolName: tool.name, args, risk, ok: false,
+          error: String(lastError.message).slice(0, 800), errorClass: cls, ms
+        });
+      }
       const hint = cls === 'blocked'
         ? 'الموقع رفض الوصول. جرّب أداة تانية (browser_open) أو اطلب تدخل منه بـask_user.'
         : cls === 'auth'
@@ -205,9 +231,16 @@ function createAgent(deps) {
     }
 
     const content = truncate(result.text, 8000);
-    const callRowId = tasks.recordToolCall({
-      taskId: task.id, toolName: tool.name, args, risk, ok: true, error: null, errorClass: null, ms
-    });
+    // النيّة بتتقفل بنجاح وهي نفسها السجل: من اللحظة دي الفعل مسجل كمنفذ
+    let callRowId = intentId;
+    if (intentId) {
+      try { tasks.markToolCall(intentId, { ok: true, error: null, errorClass: null, ms }); } catch (_) { callRowId = null; }
+    }
+    if (!callRowId) {
+      callRowId = tasks.recordToolCall({
+        taskId: task.id, toolName: tool.name, args, risk, ok: true, error: null, errorClass: null, ms
+      });
+    }
     tasks.recordToolResult({ toolCallId: callRowId, taskId: task.id, content, truncated: content.length < result.text.length });
     tasks.setLastSuccess(task.id, `${tool.name}: ${summarize(result.text, 120)}`);
 

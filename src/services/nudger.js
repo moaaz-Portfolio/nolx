@@ -137,7 +137,7 @@ function createNudger({ db, loops, resume, channels, config, logger }) {
     timer = null;
   }
 
-  return { runStart, tick, start, stop, compose, cooling, lastSentAt };
+  return { runStart, tick, start, stop, compose, cooling, lastSentAt, markSent };
 }
 
 module.exports = { createNudger };

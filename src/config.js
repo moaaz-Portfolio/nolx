@@ -238,6 +238,11 @@ function load() {
       resumeUrgentHours: num(env.NUDGE_RESUME_URGENT_HOURS, 2),
       resumeNormalHours: num(env.NUDGE_RESUME_NORMAL_HOURS, 8)
     },
+    // تشيك-إن بعد النشر: الكوميت اللي شغال، وملف فيه آخر الكوميتات
+    deploy: {
+      commit: String(env.GITHUB_SHA || '').trim(),
+      logPath: path.resolve(ROOT, env.DEPLOY_LOG || 'deploy-log.txt')
+    },
     shell: {
       enabled: env.SHELL_ENABLED === '1',
       timeoutMs: num(env.SHELL_TIMEOUT_MS, 30000),

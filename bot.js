@@ -28,6 +28,7 @@ const { createScheduler } = require('./src/services/scheduler');
 const { createLoops } = require('./src/memory/loops');
 const { createResume } = require('./src/memory/resume');
 const { createAsks } = require('./src/bot/asks');
+const { createDeploy } = require('./src/services/deploy');
 const { createNudger } = require('./src/services/nudger');
 const registryLib = require('./src/tools');
 const human = require('./src/bot/human');
@@ -137,15 +138,21 @@ async function main() {
     config, tasks, facts, conversations, cost, registry, recovery, approvals, agent, tg: channels, logger, progress
   });
 
+  // المتابعة: رسالة واحدة أول التشغيل لو فيه حلقة مستحقة، وبعدها مؤقّت بيسكت لو مفيش حاجة.
+  const nudger = createNudger({ db, loops, resume, channels, config, logger });
+  const deploy = createDeploy({ db, config, channels, nudger, loops, logger });
+  nudger.start();
+
   const handler = createHandler({
-    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human, loops, resume
+    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human, loops, resume, deploy
   });
   handlerRef = handler;
 
-  // المتابعة: رسالة واحدة أول التشغيل لو فيه حلقة مستحقة، وبعدها مؤقّت بيسكت لو مفيش حاجة.
-  const nudger = createNudger({ db, loops, resume, channels, config, logger });
-  nudger.start();
-  setTimeout(() => { nudger.runStart().catch((err) => logger.warn('nudge: ' + err.message)); }, 5000);
+  // أول التشغيل: تشيك-إن النشر الأول، وبعده المتابعة. الاتنين بيتشاركوا نفس التهدئة.
+  setTimeout(async () => {
+    try { await deploy.runStart(); } catch (err) { logger.warn('deploy: ' + err.message); }
+    try { await nudger.runStart(); } catch (err) { logger.warn('nudge: ' + err.message); }
+  }, 5000);
 
   // استرجاع بعد أي قطع
   const interrupted = recovery.markInterrupted();

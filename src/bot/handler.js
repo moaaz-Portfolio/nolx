@@ -18,7 +18,7 @@ const now = () => new Date().toISOString();
 
 function createHandler({
   config, logger, db, tasks, conversations, facts, cost, registry, recovery,
-  approvals, agent, channels, commands, progress, human, loops = null, resume = null
+  approvals, agent, channels, commands, progress, human, loops = null, resume = null, deploy = null
 }) {
   // المهمة اللي شغالة دلوقتي في كل شات. بتستخدم عشان ردك على سؤال يظهر في
   // رسالة الحالة بدل ما يتبعت رد جديد.
@@ -38,6 +38,8 @@ function createHandler({
 
     // صاحبك كتب = أي سؤال كان مستني رد منه بقى اتجاوب.
     if (loops) { try { loops.closeQuestions(chatId, 'answered'); } catch (_) {} }
+    // رد على تشيك-إن النشر: بيقفل، ولو قال مش شغال بتتحول حلقة فوراً.
+    if (deploy) { try { deploy.answered(chatId, text); } catch (_) {} }
     const user = conversations.ensureUser({ externalId: fromId, username, firstName: displayName, channel });
     const conversation = conversations.openConversation({ chatId, userId: user.id, title: text.slice(0, 60) });
     if (text) conversations.addMessage({ conversationId: conversation.id, chatId, role: 'user', content: text });

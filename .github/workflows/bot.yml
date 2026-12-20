@@ -15,6 +15,10 @@ jobs:
     timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: write deploy log
+        run: git log -80 --pretty=format:'%H|%s' > deploy-log.txt
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -73,6 +77,7 @@ jobs:
           DB_PATH: data/nolx.db
           BROWSER_SESSIONS_DIR: profiles
           LOG_LEVEL: info
+          DEPLOY_LOG: deploy-log.txt
         run: timeout 21300 node bot.js || true
       - name: stop browser
         if: always()

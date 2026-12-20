@@ -2029,6 +2029,122 @@ module.exports = {
     store.db.close();
   });
 
+  // -------------------------------------------------- تشيك-إن النشر
+  function makeDeploy(store, opts = {}) {
+    const { createLoops } = require('../src/memory/loops');
+    const { createNudger } = require('../src/services/nudger');
+    const { createResume } = require('../src/memory/resume');
+    const { createDeploy } = require('../src/services/deploy');
+    const sent = [];
+    const logPath = path.join(tmpdir('deploylog-'), 'deploy-log.txt');
+    const log = (opts.log || []).map((c) => `${c.sha}|${c.subject}`).join('\n') + '\n';
+    fs.writeFileSync(logPath, log);
+    const config = {
+      telegram: { ownerId: OWNER },
+      nudge: { enabled: true, intervalMin: 60, cooldownMin: opts.cooldownMin === undefined ? 0 : opts.cooldownMin, maxNudges: 2, ttlDays: 7 },
+      deploy: { commit: opts.commit || '', logPath }
+    };
+    const loops = createLoops({ db: store.db, config });
+    const resume = createResume({ db: store.db });
+    const channels = { sendMessage: async (chat, text) => { sent.push({ chat, text }); return { message_id: sent.length }; } };
+    const logger = { info() {}, warn() {}, error() {}, debug() {} };
+    const nudger = createNudger({ db: store.db, loops, resume, channels, config, logger });
+    const deploy = createDeploy({ db: store.db, config, channels, nudger, loops, logger });
+    return { deploy, nudger, loops, sent, config, logPath };
+  }
+
+  const COMMITS = [
+    { sha: 'aaa1111', subject: 'nudge: open loops at run start' },
+    { sha: 'bbb2222', subject: 'wa: whatsapp channel next to telegram' },
+    { sha: 'ccc3333', subject: 'ask: shorter follow-up when unanswered' }
+  ];
+
+  await test('٦٧. كوميت جديد = تشيك-إن واحد بس، من غير هاشات ولا أرقام نسخ', async () => {
+    const store = openStore(path.join(tmpdir('deploy-new-'), 'd.db'));
+    const { deploy, sent } = makeDeploy(store, { commit: 'bbb2222', log: COMMITS });
+    const first = await deploy.runStart();
+    assert.ok(first, 'مفيش تشيك-إن اتبعت');
+    assert.strictEqual(sent.length, 1, `رسالة واحدة بس، اتبعت ${sent.length}`);
+    const text = String(sent[0].text);
+    debugBag.push('text=' + text);
+    assert.ok(text.includes('اشتغل ولا لأ'), 'لازم يسأل اشتغل ولا لأ: ' + text);
+    assert.ok(text.includes('جرّب'), 'لازم فيه حاجة يجربها: ' + text);
+    assert.ok(!text.includes('bbb2222') && !text.includes('aaa1111'), 'مفيش هاشات في الرسالة: ' + text);
+    assert.ok(!/\bv?\d+\.\d+/.test(text), 'مفيش أرقام نسخ: ' + text);
+    assert.ok(!text.includes('whatsapp') && !text.includes('whatsapp'), 'مفيش عناوين كوميتات خام: ' + text);
+    store.db.close();
+  });
+
+  await test('٦٨. نفس الكوميت = مفيش تشيك-إن', async () => {
+    const store = openStore(path.join(tmpdir('deploy-same-'), 'd.db'));
+    const { deploy, sent } = makeDeploy(store, { commit: 'bbb2222', log: COMMITS });
+    await deploy.runStart();
+    assert.strictEqual(sent.length, 1, 'أول مرة بس');
+    const again = await deploy.runStart();
+    assert.strictEqual(again, null, 'نفس الكوميت مش المفروض يبعت تاني');
+    assert.strictEqual(sent.length, 1, `مفيش رسالة زيادة، اتبعت ${sent.length}`);
+    store.db.close();
+  });
+
+  await test('٦٩. تشيك-إن من غير رد بيمنع اللي بعده', async () => {
+    const store = openStore(path.join(tmpdir('deploy-pend-'), 'd.db'));
+    const first = makeDeploy(store, { commit: 'bbb2222', log: COMMITS });
+    await first.deploy.runStart();
+    assert.strictEqual(first.sent.length, 1);
+    // نشر جديد قبل ما يرد
+    const second = makeDeploy(store, { commit: 'ccc3333', log: COMMITS });
+    const out = await second.deploy.runStart();
+    assert.strictEqual(out, null, 'مفيش تشيك-إن تاني وهو لسه مردش');
+    assert.strictEqual(second.sent.length, 0, `اتبعت ${second.sent.length} رسالة زيادة`);
+    const row = second.deploy.pending();
+    assert.ok(row, 'التشيك-إن القديم لسه مستني');
+    assert.ok(String(row.summary).length > 0, 'التغيير الجديد لازم ينضم للمستني');
+    store.db.close();
+  });
+
+  await test('٧٠. الرد بيقفل التشيك-إن، و«مش شغال» بتتحول حلقة فوراً', async () => {
+    const store = openStore(path.join(tmpdir('deploy-reply-'), 'd.db'));
+    const { deploy, loops, sent } = makeDeploy(store, { commit: 'bbb2222', log: COMMITS });
+    await deploy.runStart();
+    assert.ok(deploy.pending(), 'لازم يكون فيه تشيك-إن مستني');
+    const res = deploy.answered(OWNER, 'مش شغال، بيقولي حاجة غريبة');
+    assert.ok(res && res.negative, 'الرد السلبي لازم يتفهم');
+    assert.strictEqual(deploy.pending(), null, 'التشيك-إن لازم يتقفل');
+    const open = loops.open(OWNER);
+    assert.strictEqual(open.length, 1, `لازم حلقة واحدة، فيه ${open.length}`);
+    assert.ok(String(open[0].summary).includes('مش شغال'), open[0].summary);
+    // رد تاني مالوش تشيك-إن مستني: مفيش أثر
+    assert.strictEqual(deploy.answered(OWNER, 'مش شغال'), null, 'مفيش تشيك-إن تاني يتقفل');
+    assert.strictEqual(loops.open(OWNER).length, 1, 'مفيش حلقة زيادة');
+    assert.strictEqual(sent.length, 1);
+    store.db.close();
+  });
+
+  await test('٧١. التهدئة واحدة على كل الرسائل: نداء متابعة بيمنع تشيك-إن النشر', async () => {
+    const store = openStore(path.join(tmpdir('deploy-cool-'), 'd.db'));
+    const { deploy, nudger, loops, sent } = makeDeploy(store, { commit: 'bbb2222', log: COMMITS, cooldownMin: 240 });
+    loops.create({ chatId: OWNER, kind: 'unfinished', summary: 'ملف الأسئلة', ask: 'ابعتلي الملف', dueInMinutes: 60 });
+    makeDue(store);
+    const nudge = await nudger.runStart();
+    assert.ok(nudge, 'المتابعة المفروضة لازم تتبعت');
+    assert.strictEqual(sent.length, 1);
+    const out = await deploy.runStart();
+    assert.strictEqual(out, null, 'تشيك-إن النشر لازم يسكت جوّه التهدئة');
+    assert.strictEqual(sent.length, 1, `مفيش رسالة تانية، اتبعت ${sent.length}`);
+    store.db.close();
+    // ونفس الحال بالعكس، في تشغيل نضيف: تشيك-إن النشر بيمنع المتابعة
+    const store2 = openStore(path.join(tmpdir('deploy-cool2-'), 'd.db'));
+    const fresh = makeDeploy(store2, { commit: 'bbb2222', log: COMMITS, cooldownMin: 240 });
+    fresh.loops.create({ chatId: OWNER, kind: 'unfinished', summary: 'ملف الأسئلة', ask: 'ابعتلي الملف', dueInMinutes: 60 });
+    makeDue(store2);
+    const d2 = await fresh.deploy.runStart();
+    assert.ok(d2, 'تشيك-إن النشر لازم يتبعت الأول');
+    const n2 = await fresh.nudger.runStart();
+    assert.strictEqual(n2, null, 'المتابعة لازم تسكت بعد تشيك-إن النشر');
+    assert.strictEqual(fresh.sent.length, 1, `رسالة واحدة بس، اتبعت ${fresh.sent.length}`);
+    store2.db.close();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

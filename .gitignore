@@ -6,3 +6,4 @@ output/
 profiles/
 *.log
 wa-auth/
+deploy-log.txt

@@ -190,6 +190,15 @@ CREATE TABLE IF NOT EXISTS audit_log (
   ts TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS deploy_checkins (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  commit_sha TEXT NOT NULL,
+  summary TEXT,
+  created_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  answered_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS chat_resume (
   chat_id TEXT PRIMARY KEY,
   line TEXT NOT NULL,

@@ -121,6 +121,14 @@ function createCommands({ config, tasks, facts, conversations, cost, registry, r
         return `وقفت: ${stopped.join('، ')}.${tail}`;
       }
 
+      case '/jobs': {
+        if (!jobs) return 'مفيش مدير شغل في التشغيل ده.';
+        const rows = jobs.active().filter((j) => String(j.chat_id) === String(chatId));
+        if (!rows.length) return 'مفيش شغل شغال في الشات ده.';
+        return rows.map((j) => `#${j.id} [${j.status}] ${String(j.goal).slice(0, 80)} — خطوة ${Number(j.step_index) + 1}`).join('\n');
+
+      }
+
       case '/unstick': {
         // مفتاح الطوارئ: بيقفل أي شغل عالق ويمسح أي موافقة مستنية، عشان
         // رسايله الجديدة تتنفذ بدل ما تتاكل.

@@ -34,6 +34,7 @@ const { createJobs } = require('./src/memory/jobs');
 const { createRunner } = require('./src/jobs/runner');
 const registryLib = require('./src/tools');
 const human = require('./src/bot/human');
+const { createPendingQuestions } = require('./src/bot/pending-questions');
 const { qrToPng } = require('./src/bot/whatsapp-auth');
 const { deleteQuietly } = require('./src/utils/files');
 const fs = require('fs');
@@ -116,22 +117,18 @@ async function main() {
   }
   // أسرار اتخزنت قبل ما الحاجز يتعمل: اتنضفت وقت فتح القاعدة. بنسجل الأرقام
   // بس — ولا قيمة ولا جزء منها بيدخل اللوج.
-  const tasks = createTasks(db);
-  const conversations = createConversations(db);
-  // أسرار اتخزنت قبل ما الحاجز يتعمل: اتنضفت وقت فتح القاعدة. التنضيف لازم
-  // يمشي بعد إنشاء conversations — قبل كده كان بيستخدمه قبل تعريفه (TDZ)،
-  // والخطأ كان بيتبلع، فالإشعار لعمره ما وصل.
   const scrub = db.secretScrub;
   if (scrub && scrub.total) {
-    const summary = `رسايل ${scrub.messages}، مهام ${scrub.tasks}، خطوات ${scrub.steps}، أدوات ${scrub.toolCalls}، نتايج ${scrub.toolResults}، شغل ${scrub.jobs}`;
-    logger.warn(`شيلت أسرار من ${scrub.total} سطر قديم (${summary})`);
+    logger.warn(`شيلت أسرار من ${scrub.total} سطر قديم (رسايل ${scrub.messages}، مهام ${scrub.tasks}، شغل ${scrub.jobs})`);
     try {
       db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
-        [null, 'system', 'secret.scrubbed', summary, new Date().toISOString()]);
-    } catch (err) { logger.warn('تدقيق التنضيف ما اتكتبش: ' + err.message); }
-    try { conversations.setSession('secret_scrub_notice', String(scrub.total)); }
-    catch (err) { logger.warn('إشعار التنضيف ما اتسجلش: ' + err.message); }
+        [null, 'system', 'secret.scrubbed', `رسايل ${scrub.messages}، مهام ${scrub.tasks}، شغل ${scrub.jobs}`, new Date().toISOString()]);
+      conversations.setSession('secret_scrub_notice', String(scrub.total));
+    } catch (_) {}
   }
+
+  const tasks = createTasks(db);
+  const conversations = createConversations(db);
   const facts = createFacts(db);
   const recovery = createRecovery({ db, tasks });
   const provider = createProvider(config, logger);
@@ -181,9 +178,18 @@ async function main() {
   // مفتاح السؤال فيه رقم المهمة: سؤالين من مهمتين شغالين في نفس الشات
   // ميدوسوش على بعض، ورد صاحبك بيروح للمهمة اللي سألت.
   const askKey = (chatId, taskId) => `ask:${chatId}:${taskId == null ? 'any' : taskId}`;
+  // الأسئلة المفتوحة: بتتسجل هنا عشان قرار الرد يشوفها، وكل سؤال ليه عمر
+  // محدود بدل ما يفضل مفتوح للأبد.
+  const pendingQuestions = createPendingQuestions({});
   const ask = async (chatId, question, timeoutMs, taskId) => {
     await channels.sendMessage(chatId, copy.chat.askPrefix(question));
-    return human.waitFor(askKey(chatId, taskId), timeoutMs);
+    const key = askKey(chatId, taskId);
+    pendingQuestions.register({ key, chatId, taskId, text: question });
+    try {
+      return await human.waitFor(key, timeoutMs);
+    } finally {
+      pendingQuestions.clear(key);
+    }
   };
 
   // الحلقات المفتوحة: حاجات وعد بيها أو شغل لسه مخلصش. البوت بيرجع يفتحها بنفسه.
@@ -212,7 +218,7 @@ async function main() {
   nudger.start();
 
   const handler = createHandler({
-    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human, loops, resume, deploy, jobs, jobsRunner,
+    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human, loops, resume, deploy, jobs, jobsRunner, pendingQuestions,
     // قرار الرد بياخد لفة موديل صغيرة، فالمزوّد لازم يوصل للمعالج.
     provider
   });

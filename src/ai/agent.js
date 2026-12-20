@@ -7,7 +7,7 @@ const { classifyError } = require('../utils/retry');
 const { truncate, summarize } = require('../utils/text');
 const control = require('../services/control');
 const { readPlan } = require('../memory/plans');
-const { looksLikeInstructionDump, isCasual, sanitizeHistory, NEUTRAL, looksLikeResearch, NO_SOURCE_LINE } = require('./guards');
+const { looksLikeInstructionDump, isCasual, sanitizeHistory, NEUTRAL, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits } = require('./guards');
 
 // رسالة واحدة قصيرة عند الإيقاف. من غير أي كلام زيادة.
 const STOPPED_TEXT = 'وقفت زي ما طلبت.';
@@ -226,10 +226,12 @@ function createAgent(deps) {
 
   async function run({ task, chatId, userText = null, resume = false, history = [], reporter = null, background = false }) {
     const started = Date.now();
-    const counters = { calls: new Map(), toolCalls: 0 };
+    const counters = { calls: new Map(), toolCalls: 0, toolOk: 0 };
     // حاجز التسريب: مرة واحدة نعيد التوليد، وبعدها سطر محايد.
     let regened = false;
     let numbersNudged = false;
+    // رد بيدّعي نتيجة وكل الأدوات اللي جرّبها فشلت: مرة نطلب منه يتأكد، وبعدها بنقول الحقيقة.
+    let evidenceNudged = false;
     // بحث من غير ولا مصدر: مرة ندفعه يبحث، وبعدها بنقول الحقيقة.
     let researchNudged = false;
     const system = buildSystemPrompt({
@@ -379,6 +381,32 @@ function createAgent(deps) {
           tasks.setStatus(task.id, 'done', { last_success: 'مفيش مصادر' });
           return { text: lastText, status: 'done', taskId: task.id };
         }
+        // حاجز الفلوس: الرد بيقول مبلغ، ومفيش أي أداة في المهمة رجّعت مبلغ،
+        // وصاحبك ما قالش المبلغ بنفسه. يعني الرقم ده مش جاي من مصدر.
+        const draftMoney = moneyAmounts(draft);
+        if (draftMoney.length && counters.toolCalls > 0) {
+          const toolText = db.all('SELECT content FROM tool_results WHERE task_id = ?', [task.id])
+            .map((r) => r.content || '').join('\n');
+          const fromTools = moneyAmounts(toolText);
+          // المبلغ اللي صاحبك قاله بنفسه (حتى من غير كلمة جنيه) مش ادعاء.
+          const userDigits = toLatinDigits(userText || '');
+          const unsourced = draftMoney.filter((a) => !userDigits.includes(a));
+          if (!fromTools.length && unsourced.length) {
+            if (!evidenceNudged) {
+              evidenceNudged = true;
+              logger.warn('agent: الرد فيه مبلغ ومفيش مصدر فيه مبلغ — طلب تأكيد');
+              messages.push({
+                role: 'user',
+                content: 'ردك فيه مبلغ (' + unsourced.slice(0, 3).join(' / ') + ')، ومفيش أي أداة في المهمة دي رجّعت مبلغ ولا صاحبك قاله. مفيش دليل على الرقم ده. يا إما تجيبه من مصدر بـread_url أو browser_open، يا إما تقول لصاحبك بصراحة إنك مش قادر توصل للمعلومة ومش هتخمّن.'
+              });
+              tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: مبلغ في الرد من غير مصدر', payload: { draft: draft.slice(0, 200) } });
+              continue;
+            }
+            lastText = NO_EVIDENCE_LINE;
+            tasks.setStatus(task.id, 'done', { last_success: 'مفيش دليل على المبلغ' });
+            return { text: lastText, status: 'done', taskId: task.id };
+          }
+        }
         lastText = String(msg.content || '').trim();
         tasks.setStatus(task.id, 'done', { last_success: summarize(lastText, 200) });
         return { text: lastText, status: 'done', taskId: task.id };
@@ -425,6 +453,7 @@ function createAgent(deps) {
           });
         }
 
+        if (outcome.ok) counters.toolOk++;
         const textForModel = truncate(outcome.text || '(فاضي)', 4000);
         const roomForImage = imagesAllowed && imagesThisTurn < MAX_IMAGES_PER_TURN;
         const images = roomForImage ? (outcome.images || []).slice(0, MAX_IMAGES_PER_TURN - imagesThisTurn) : [];
@@ -439,8 +468,8 @@ function createAgent(deps) {
         // الذاكرة الشغالة: آخر نتيجتين بيفضلوا كاملين (عشان يشتغل عليهم)، واللي
         // قبلهم بيتقصّر لبدايته بس — يعني بيفضل فاكر إنه زار الصفحة دي وإيه
         // عنوانها، من غير ما نص الصفحة كله يتعاد إرساله مع كل خطوة.
-        const KEEP_FULL = 2;
-        const KEEP_CHARS = 300;
+        const KEEP_FULL = 3;
+        const KEEP_CHARS = 1200;
         const toolMsgs = messages.filter((m) => m.role === 'tool');
         const cutoff = toolMsgs.length - KEEP_FULL;
         for (let i = 0; i < cutoff; i++) {

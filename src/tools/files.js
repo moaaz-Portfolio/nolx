@@ -53,6 +53,27 @@ module.exports = [
     }
   },
   {
+    name: 'view_image',
+    description: 'تشوف صورة محفوظة عندك (صورة بعتها صاحبك أو لقطة من المتصفح). الصورة نفسها بترجع ليك.',
+    risk: 0,
+    parameters: {
+      type: 'object',
+      properties: { filename: { type: 'string', minLength: 1, maxLength: 200 } },
+      required: ['filename']
+    },
+    async handler(args, ctx) {
+      const target = resolveSafe(ctx.config.storage.output, args.filename);
+      if (!fs.existsSync(target)) return `الصورة مش موجودة: ${args.filename}`;
+      const types = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' };
+      const mediaType = types[path.extname(target).toLowerCase()];
+      if (!mediaType) return `مش صورة أعرف أعرضها (${path.extname(target) || 'من غير امتداد'}). المسموح: jpg, png, webp, gif.`;
+      const size = fs.statSync(target).size;
+      if (size > 1500000) return `الصورة كبيرة (${Math.round(size / 1024)} كيلو) — أقصى حاجة أقدر أشوفها 1500 كيلو. لو ينفع صغّرها أو ابعت نسخة أصغر.`;
+      const dataUri = `data:${mediaType};base64,${fs.readFileSync(target).toString('base64')}`;
+      return { text: `دي الصورة: ${args.filename} (${Math.round(size / 1024)} كيلو).`, images: [{ dataUri, mediaType }] };
+    }
+  },
+  {
     name: 'list_files',
     description: 'عرض الملفات الموجودة في مجلد المخرجات.',
     risk: 0,

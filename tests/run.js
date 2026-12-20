@@ -123,7 +123,7 @@ async function main() {
     const expected = ['ask_user', 'browser_click', 'browser_close', 'browser_expect', 'browser_extract',
       'browser_fill_form', 'browser_open', 'browser_read', 'browser_screenshot', 'browser_scroll',
       'browser_select', 'browser_snapshot', 'browser_tabs', 'browser_type', 'browser_upload',
-      'browser_wait_for', 'list_files', 'plan', 'read_file', 'read_url', 'recall', 'remember',
+      'browser_wait_for', 'list_files', 'view_image', 'plan', 'read_file', 'read_url', 'recall', 'remember',
       'run_command', 'run_python', 'schedule_task', 'site_login', 'web_search', 'write_file',
       'note_loop', 'close_loop', 'note_resume', 'start_job', 'job_status', 'sysinfo'];
     for (const name of expected) assert.ok(tools.has(name), `ناقصة أداة: ${name}`);
@@ -3278,6 +3278,74 @@ module.exports = {
 
     assert.ok(fs.existsSync(path.join(dir, 'data', corruptName)), 'الملف التالف بيفضل على الديسك للمراجعة');
   });
+
+  await test('١٠٦. view_image بترجع الصورة للموديل وترفض اللي مش صورة', async () => {
+    const tools = require('../src/tools/files');
+    const view = tools.find((t) => t.name === 'view_image');
+    assert.ok(view, 'view_image لازم يكون موجود');
+    assert.strictEqual(view.risk, 0, 'عرض صورة مش فعل خطر');
+    const out = tmpdir('view-img-');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8AAAwAB/AF+A2gsAAAAAElFTkSuQmCC', 'base64');
+    fs.writeFileSync(path.join(out, 'p.png'), png);
+    fs.writeFileSync(path.join(out, 'x.txt'), 'not an image');
+    const ctx = { config: { storage: { output: out } } };
+
+    const res = await view.handler({ filename: 'p.png' }, ctx);
+    assert.ok(res && Array.isArray(res.images) && res.images.length === 1, 'لازم ترجع صورة: ' + JSON.stringify(res));
+    assert.ok(/^data:image\/png;base64,/.test(res.images[0].dataUri), 'الصيغة لازم تبقى data URI');
+    assert.ok(typeof (await view.handler({ filename: 'x.txt' }, ctx)) === 'string', 'ملف مش صورة بيترجع كلام مش صورة');
+    assert.ok(/مش صورة/.test(await view.handler({ filename: 'x.txt' }, ctx)));
+    assert.ok(/مش موجودة/.test(await view.handler({ filename: 'nope.png' }, ctx)));
+    let escaped = '';
+    try { await view.handler({ filename: '../etc/passwd' }, ctx); } catch (err) { escaped = err.message; }
+    assert.ok(/خارج المجلد المسموح/.test(escaped), 'مفيش خروج بره المجلد: ' + escaped);
+  });
+
+  // ------------------------------------- 14) ملفات وصور من صاحب البوت
+  {
+    const tgF = await fakes.startFakeTelegram();
+    const modelF = await fakes.startFakeModel([{ role: 'assistant', content: 'وصلني.' }]);
+    const dirF = tmpdir('file-in-');
+    const dbF = path.join(dirF, 'agent.db');
+    const outF = path.join(dirF, 'output');
+    const botF = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tgF.apiBase,
+      MODEL_BASE_URL: modelF.baseUrl,
+      DB_PATH: dbF,
+      OUTPUT_DIR: outF,
+      SANDBOX_DIR: path.join(outF, 'sandbox')
+    }), tgF);
+    await botF.ready;
+
+    await test('١٠٧. ملف بيبعته صاحبك بيتنزّل ومساره بيروح للموديل', async () => {
+      modelF.state.script = [{ role: 'assistant', content: 'قريت الملف اللي بعته.' }];
+      modelF.state.served = 0;
+      const doc = tgF.pushDocument('اقرا الملف ده', { fileName: 'خطة.txt', content: 'سطر أول في الملف' });
+      const reply = await tgF.waitForSend((m) => String(m.text || '').includes('قريت الملف'), 12000);
+      assert.ok(reply.text.includes('قريت الملف'));
+      const saved = path.join(outF, 'sandbox', `${doc.updateId}-خطة.txt`);
+      assert.ok(fs.existsSync(saved), 'الملف لازم يتنزّل في الـsandbox: ' + saved);
+      assert.strictEqual(fs.readFileSync(saved, 'utf8'), 'سطر أول في الملف');
+      const seen = JSON.stringify(modelF.state.requests.map((r) => r.messages));
+      assert.ok(seen.includes(`${doc.updateId}-خطة.txt`), 'مسار الملف لازم يوصل للموديل');
+      assert.ok(seen.includes('read_file'), 'لازم يدلّه على الأداة اللي يقرا بيها');
+    });
+
+    await test('١٠٨. صورة بيبعتها صاحبك بتتنزّل وبيروح للموديل مسارها مع view_image', async () => {
+      modelF.state.script = [{ role: 'assistant', content: 'شوفت الصورة.' }];
+      modelF.state.served = 0;
+      const ph = tgF.pushPhoto('شوف الصورة دي');
+      const reply = await tgF.waitForSend((m) => String(m.text || '').includes('شوفت الصورة'), 12000);
+      assert.ok(reply.text.includes('شوفت الصورة'));
+      const saved = path.join(outF, 'sandbox', `${ph.updateId}-photo-${ph.updateId}.jpg`);
+      assert.ok(fs.existsSync(saved), 'الصورة لازم تتنزّل: ' + saved);
+      const seen = JSON.stringify(modelF.state.requests.map((r) => r.messages));
+      assert.ok(seen.includes(`photo-${ph.updateId}.jpg`), 'اسم الصورة لازم يوصل للموديل');
+      assert.ok(seen.includes('view_image'), 'لازم يدلّه على view_image');
+    });
+
+    try { await botF.stop(); } finally { await tgF.close(); await modelF.close(); }
+  }
 
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;

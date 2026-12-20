@@ -17,7 +17,7 @@ function readBody(req) {
 
 async function startFakeTelegram() {
   const token = 'TEST:TOKEN';
-  const state = { updates: [], sent: [], edits: [], deleted: [], callbacks: [], nextUpdateId: 1, getUpdatesCalls: 0 };
+  const state = { updates: [], sent: [], edits: [], deleted: [], callbacks: [], files: {}, nextUpdateId: 1, getUpdatesCalls: 0 };
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
@@ -31,6 +31,19 @@ async function startFakeTelegram() {
       res.end(JSON.stringify({ ok: true, result }));
     };
 
+    if (url.pathname.startsWith('/file/')) {
+      const id = url.pathname.split('/').pop();
+      const buf = state.files[id];
+      if (!buf) { res.writeHead(404); return res.end('no file'); }
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      return res.end(buf);
+    }
+    if (method === 'getFile') {
+      const id = String(json.file_id);
+      const buf = state.files[id];
+      if (!buf) { res.writeHead(404, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ ok: false, description: 'file not found' })); }
+      return ok({ file_id: id, file_path: `docs/${id}`, file_size: buf.length });
+    }
     if (method === 'getMe') return ok({ id: 999, is_bot: true, username: 'test_bot' });
     if (method === 'getUpdates') {
       state.getUpdatesCalls++;
@@ -89,6 +102,42 @@ async function startFakeTelegram() {
         }
       });
       return id;
+    },
+    pushDocument(text, { fileName = 'notes.txt', content = 'ملاحظات', chatId = '111', fromId = '111' } = {}) {
+      const id = state.nextUpdateId++;
+      const fileId = `doc${id}`;
+      const bytes = Buffer.from(content, 'utf8');
+      state.files[fileId] = bytes;
+      state.updates.push({
+        update_id: id,
+        message: {
+          message_id: id,
+          date: Math.floor(Date.now() / 1000),
+          chat: { id: Number(chatId), type: 'private' },
+          from: { id: Number(fromId), is_bot: false, first_name: 'Owner', username: 'owner' },
+          caption: text,
+          document: { file_id: fileId, file_name: fileName, file_size: bytes.length, mime_type: 'text/plain' }
+        }
+      });
+      return { updateId: id, fileId };
+    },
+    pushPhoto(text, { chatId = '111', fromId = '111' } = {}) {
+      const id = state.nextUpdateId++;
+      const fileId = `photo${id}`;
+      // أصغر PNG صالح (1×1)
+      state.files[fileId] = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8AAAwAB/AF+A2gsAAAAAElFTkSuQmCC', 'base64');
+      state.updates.push({
+        update_id: id,
+        message: {
+          message_id: id,
+          date: Math.floor(Date.now() / 1000),
+          chat: { id: Number(chatId), type: 'private' },
+          from: { id: Number(fromId), is_bot: false, first_name: 'Owner', username: 'owner' },
+          caption: text,
+          photo: [{ file_id: fileId, width: 1, height: 1, file_size: state.files[fileId].length }]
+        }
+      });
+      return { updateId: id, fileId };
     },
     pushCallback(data, { chatId = '111', fromId = '111', messageText = 'طلب موافقة' } = {}) {
       const id = state.nextUpdateId++;

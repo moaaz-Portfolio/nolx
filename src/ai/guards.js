@@ -98,6 +98,26 @@ function looksLikeResearch(text) {
 
 const NO_SOURCE_LINE = 'مفيش مصادر أقدر أتحقق منها، فمش هكتب بحث من دماغي. لو تحب أجرب بحث تاني قولي وأنا أحاول.';
 
+// أرقام عربية -> لاتينية عشان نلاقي المبالغ بأي كتابة
+function toLatinDigits(text) {
+  return String(text == null ? '' : text).replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+}
+
+// كل المبالغ اللي في نص: ١٢٥٠ جنيه، 150 EGP، 3.5 دولار
+const MONEY_RE = /(\d[\d.,]*)\s*(?:جنيه|ج\.م|جنية|ريال|درهم|دينار|دولار|يورو|EGP|USD|SAR|AED|EUR)/gi;
+
+function moneyAmounts(text) {
+  const t = toLatinDigits(text);
+  const out = [];
+  let m;
+  MONEY_RE.lastIndex = 0;
+  while ((m = MONEY_RE.exec(t))) out.push(String(m[1]).replace(/[.,]+$/, ''));
+  return out;
+}
+
+// كل المحاولات فشلت والرد كان بيدّعي نتيجة برقم: ده اللي بيوصل لصاحبك بدالها.
+const NO_EVIDENCE_LINE = 'مش قادر أوصل للمعلومة دي من مصدر، ومش هبعتلك أرقام من غير ما أتأكد منها. لو عندك لينك تاني أو تحب أجرب تاني قولي.';
+
 // سؤال عن الحالة: "وصلت لفين"، "شغال على إيه"، "عملت إيه". ده مش طلب جديد،
 // ده سؤال بيتجاوب من حالة الشغل الحالية على طول.
 const STATUS_ASK = /(وصلت\s*(لفين|فين|لحد\s*فين)|شغال\s*(على|في|علي)\s*(ايه|إيه)|بتعمل\s*(ايه|إيه)|عملت\s*(ايه|إيه)|بقالك\s*(قد\s*ايه|قد\s*إيه|كام)|فاضل\s*(قد\s*ايه|قد\s*إيه)|خلصت\s*(ولا|لسه)|إيه\s*الأخبار|اخبار\s*ايه)/i;
@@ -134,5 +154,5 @@ const NEUTRAL = 'معلش، مش هقدر أرد على ده. تحب نجرب ح
 
 module.exports = {
   MARKERS, TASK_WORDS, NEUTRAL,
-  looksLikeInstructionDump, isCasual, sanitizeHistory, hasMarker, looksNumbered, sharedShingles, looksLikeStatusQuestion, looksLikeResearch, NO_SOURCE_LINE
+  looksLikeInstructionDump, isCasual, sanitizeHistory, hasMarker, looksNumbered, sharedShingles, looksLikeStatusQuestion, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits
 };

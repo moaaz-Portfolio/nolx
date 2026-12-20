@@ -84,6 +84,20 @@ function createTelegram(config, logger) {
       form.append('document', new Blob([fs.readFileSync(filePath)]), require('path').basename(filePath));
       return fetch(`${base}/sendDocument`, { method: 'POST', body: form }).then((r) => r.json());
     },
+    // تنزيل ملف صاحبك اللي بعته على تليجرام. بيرجع المسار اللي اتحفظ فيه.
+    downloadFile: async (fileId, destPath) => {
+      const fs = require('fs');
+      const path = require('path');
+      const info = await call('getFile', { file_id: fileId });
+      if (!info || !info.file_path) throw new Error('تليجرام مرجّعش مسار الملف');
+      // base أصلاً فيها /bot<token>، ورابط الملف بيتبني من apiBase مش منها
+      const res = await fetch(`${config.telegram.apiBase}/file/bot${config.telegram.token}/${info.file_path}`);
+      if (!res.ok) throw new Error(`تنزيل الملف: HTTP ${res.status}`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      fs.mkdirSync(path.dirname(destPath), { recursive: true });
+      fs.writeFileSync(destPath, buf);
+      return { path: destPath, bytes: buf.length, remotePath: info.file_path };
+    },
     getUpdates: (offset, timeoutSec) =>
       call('getUpdates', {
         offset,

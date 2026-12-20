@@ -36,12 +36,47 @@ const registryLib = require('./src/tools');
 const human = require('./src/bot/human');
 const { qrToPng } = require('./src/bot/whatsapp-auth');
 const { deleteQuietly } = require('./src/utils/files');
+const fs = require('fs');
 const { RISK } = require('./src/security/permissions');
 
 function fail(message) {
   logger.error(message);
   console.error('\n' + message + '\n');
   process.exit(1);
+}
+
+
+// ملف أو صورة من صاحب البوت: بننزّلها في الـsandbox، وبندي الموديل مسارها
+// مع أداة المناسبة. من غير كده أي ملف بيضيع والبوت بيقول "ابعت نص".
+// الحد 20 ميجا (سقف تنزيل تليجرام للبوت).
+async function receiveFile(tg, msg, caption) {
+  const photo = Array.isArray(msg.photo) && msg.photo.length ? msg.photo[msg.photo.length - 1] : null;
+  const doc = msg.document || photo;
+  const isPhoto = !msg.document && !!photo;
+  const MAX_BYTES = 20 * 1024 * 1024;
+  const label = (doc && (doc.file_name || doc.file_id)) || 'ملف';
+  if (doc.file_size && doc.file_size > MAX_BYTES) {
+    return `${caption}\n[صاحبك بعت ملف أكبر من 20 ميجا (${label})، مش هينفع أستلمه من تليجرام.]`;
+  }
+  const rawName = doc.file_name || (isPhoto ? `photo-${msg.message_id}.jpg` : `file-${msg.message_id}`);
+  // اسم الملف بييجي من برّه: بنشيل أي حاجة تصلح مسار، وبنقصّره
+  const safeName = String(rawName).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '_').slice(-80) || `file-${msg.message_id}`;
+  const fileName = `${msg.message_id}-${safeName}`;
+  const dest = path.join(config.storage.sandbox, fileName);
+  // المسار اللي بنقوله للموديل لازم يكون نسبةً لمجلد المخرجات، لأن read_file
+  // وview_image بيحلّوا المسار من هناك
+  const rel = path.relative(config.storage.output, dest).split(path.sep).join('/');
+  try {
+    const got = await tg.downloadFile(doc.file_id, dest);
+    logger.info(`ملف داخل اتحفظ: ${rel} (${got.bytes} بايت)`);
+    const note = isPhoto
+      ? `[صاحبك بعت صورة اتحفظت عندك: ${rel} — ${got.bytes} بايت. استخدم view_image بالمسار ده عشان تشوفها.]`
+      : `[ملف من صاحبك اتحفظ عندك: ${rel} — ${got.bytes} بايت. استخدم read_file بالمسار ده عشان تقراه.]`;
+    return caption ? `${caption}\n${note}` : `${note} قولي إيه اللي فيه.`;
+  } catch (err) {
+    logger.warn('تنزيل الملف فشل —', err.message);
+    return `${caption}\n[صاحبك بعت ${isPhoto ? 'صورة' : 'ملف'} (${label}) بس التنزيل فشل: ${err.message}]`;
+  }
 }
 
 async function main() {
@@ -390,10 +425,16 @@ async function main() {
         const msg = update.message;
         const chatKey = String(msg.chat.id);
         const fromId = String(msg.from && msg.from.id);
+        // ملف بعته صاحبك: بيتنزّل في مجلد الـsandbox، ومساره بيروح للموديل
+        // مع نص الرسالة. من غير كده كان أي ملف بيضيع والبوت يقول "ابعت نص".
+        let text = msg.text || msg.caption || '';
+        if ((msg.document || (Array.isArray(msg.photo) && msg.photo.length)) && isOwner(fromId)) {
+          text = await receiveFile(tg, msg, text);
+        }
         handler.handleInbound({
           chatKey,
           fromId,
-          text: msg.text || msg.caption || '',
+          text,
           isOwner: isOwner(fromId),
           channel: 'telegram',
           displayName: (msg.from && msg.from.first_name) || null,

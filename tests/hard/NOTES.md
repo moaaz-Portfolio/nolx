@@ -1,3 +1,11 @@
+# Merge state (2026-12-20 23:10 EET)
+
+`fix/hard-task-findings` is merged with `origin/main` (0fa8fe4) as commit 5e80591 and pushed. Suite: 151 passed, 0 failed, 2 skipped (١٢٤ ledger, ١١٨ pdfjs-dist not installed). Patch that applies to 0fa8fe4 is attached in the report to parent and generated with `git diff origin/main...HEAD`.
+
+Open next:
+- answer-vs-new-request routing inside main's `decideReply` (state.waiting = 'question' + question text + task id), with a bounded expiry that says so when it lapses. Not started on purpose: it belongs on top of the merged reply-mode, not on the older handler.
+- the swallowing behaviour: while a question is pending, any message is taken as the answer. That is what makes two concurrent asks unreachable from the chat; the model-routed decision above is the fix.
+
 # Hard-task audit — working notes
 
 ## Setup

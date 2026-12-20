@@ -277,6 +277,12 @@ const nudge = {
   question: ({ summary = '', attempt = 1 } = {}) => (Number(attempt) <= 1
     ? `سألتك: ${String(summary).slice(0, 240)}\nلسه محتاج ردك عشان أكمل.`
     : `لسه مستني ردك على: ${String(summary).slice(0, 240)}`),
+  // طلب لسه مفتوح: بنقوله إنه فاضل، وبنسيبه هو يقرر.
+  request: ({ title = '', attempt = 1 } = {}) => (Number(attempt) <= 1
+    ? `فاضل من طلبك: ${String(title).slice(0, 240)}`
+    : `لسه مفتوح من طلبك: ${String(title).slice(0, 240)} — تحب نكمل فيه؟`),
+  // فكرة من عندنا، مش طلب منه. بتتقال مرة واحدة، ولو مسكهاش بتسيب.
+  idea: ({ title = '' } = {}) => `فكرة من عندي: ${String(title).slice(0, 240)}\nلو تحب أعملها قولي، ولو مش وقتها سيبها.`,
   promise: ({ summary = '' } = {}) => `وعدتك إني ${String(summary).slice(0, 240)} — لسه مخلصتوش.`,
   unfinished: ({ summary = '' } = {}) => `فاضل من اللي كنا فيه: ${String(summary).slice(0, 240)}`,
   resume: ({ line = '', attempt = 1 } = {}) => (Number(attempt) <= 1
@@ -363,6 +369,8 @@ const SAMPLES = {
   'agent.pausedTime': { minutes: 15 },
   'agent.pausedBudget': { day: 1, month: 10 },
   'nudge.question': { summary: 'أي حساب؟', attempt: 1 },
+  'nudge.request': { title: 'ملف الضرايب', attempt: 1 },
+  'nudge.idea': { title: 'أجمع كل الفواتير في ملف واحد' },
   'nudge.promise': { summary: 'أبعت التقرير' },
   'nudge.unfinished': { summary: 'ملف القرض' },
   'nudge.resume': { line: 'كنا بنجهز الملف', attempt: 1 },

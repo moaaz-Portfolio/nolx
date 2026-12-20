@@ -241,6 +241,33 @@ function load() {
       resumeUrgentHours: num(env.NUDGE_RESUME_URGENT_HOURS, 2),
       resumeNormalHours: num(env.NUDGE_RESUME_NORMAL_HOURS, 8)
     },
+    // النتائج المفتوحة: الطلب بيفضل مفتوح لحد ما يحصل أو يتسحب.
+    // الأرقام دي بتحدد إمتى يرجع البوت يفتح الكلام، وإمتى يسكت.
+    outcomes: {
+      // أقصى عدد متابعات للحاجة الواحدة. بعد كده بتفضل مفتوحة وبسكت عنها.
+      maxNudges: num(env.OUTCOMES_MAX_NUDGES, num(env.NUDGE_MAX, 2)),
+      ttlDays: num(env.OUTCOMES_TTL_DAYS, num(env.NUDGE_TTL_DAYS, 7)),
+      // الفكرة اللي من عندنا ومحدش مسكها بتسيب أسرع
+      ideaTtlDays: num(env.OUTCOMES_IDEA_TTL_DAYS, 3),
+      // وقت النظرة الجاية، وبيتضاعف مع كل متابعة
+      backoffMin: num(env.OUTCOMES_BACKOFF_MIN, 120),
+      // سجل محدود لكل نتيجة، والنتائج المقفولة القديمة بتتشال
+      maxUpdates: num(env.OUTCOMES_MAX_UPDATES, 20),
+      keepClosedPerChat: num(env.OUTCOMES_KEEP_CLOSED, 50),
+      promptLimit: num(env.OUTCOMES_PROMPT_LIMIT, 5)
+    },
+    // بوابة الرسائل اللي البوت بيبدأها بنفسه. مفيش رسالة استباقية بتعديها.
+    outbound: {
+      enabled: env.OUTBOUND_ENABLED !== '0',
+      timezone: env.OUTBOUND_TZ || 'Africa/Cairo',
+      // ساعات الهدوء: من ١٠ بالليل لـ٨ الصبح. الرسالة بتتأجل، مش بتتلغي.
+      quietHours: env.OUTBOUND_QUIET_HOURS !== '0',
+      quietStart: num(env.OUTBOUND_QUIET_START, 22),
+      quietEnd: num(env.OUTBOUND_QUIET_END, 8),
+      // أقل مدة بين رسالتين من البوت نفسه، وأقصى عدد في اليوم
+      minGapMin: num(env.OUTBOUND_MIN_GAP_MIN, 90),
+      maxPerDay: num(env.OUTBOUND_MAX_PER_DAY, 3)
+    },
     // الشغل الطويل: كل شغل بيمشي في عملية لوحدها، والجدول هو مصدر الحقيقة.
     jobs: {
       enabled: env.JOBS_ENABLED !== '0',

@@ -133,6 +133,7 @@ function fakeChannels({ buttons = true } = {}) {
   const api = {
     sent, edits, deleted, photos, documents, actions,
     supportsButtons: () => buttons,
+    supportsInlineButtons: buttons,
     channelOf: (k) => (String(k).startsWith('wa:') ? 'whatsapp' : 'telegram'),
     isAvailable: () => true,
     async sendMessage(chatId, text, extra = {}) {

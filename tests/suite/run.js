@@ -8,21 +8,18 @@
 const path = require('path');
 const harness = require('./harness');
 
-const MODULES = [
-  '01-intent',
-  '02-jobs',
-  '03-state',
-  '04-approvals',
-  '05-tools',
-  '06-language',
-  '07-runtime',
-  '08-provider',
-  '09-e2e'
-];
+// كل ملف .test.js في المجلد بيتحمّل لوحده وبالترتيب — ملف جديد بيتضاف لوحده
+// من غير ما حد يعدّل المشغّل.
+function modules() {
+  return require('fs').readdirSync(__dirname)
+    .filter((f) => f.endsWith('.test.js'))
+    .sort()
+    .map((f) => f.replace(/\.test\.js$/, ''));
+}
 
 function load(only) {
   const loaded = [];
-  for (const name of MODULES) {
+  for (const name of modules()) {
     if (only && !name.includes(only)) continue;
     try {
       require(path.join(__dirname, name + '.test.js'));

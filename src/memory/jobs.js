@@ -87,22 +87,44 @@ function createJobs({ db, config, logger }) {
   // حجز الشغل للعامل. الحجز على 'queued' بس: الشغل اللي بيتنفذ دلوقتي مش
   // بيتنفذ مرتين لو اتنادى عليه أكتر من مرة. اللي اتقطع بيرجع 'queued'
   // في recover() قبل ما يتفتحله عامل.
-  function claim(id) {
+  //
+  // كل شغل ليه مالك: العملية اللي فتحته (owner_pid) وتوكن بتاعها
+  // (owner_token). التوكن هو اللي بيمنع عملية تانية — أو عملية قديمة اتقطعت
+  // والشغل رجع الطابور — إنها تكتب على الصف وتدوس على شغل حد تاني.
+  function claim(id, token, pid) {
     const ts = now();
     const r = db.run(
-      "UPDATE jobs SET status = 'running', last_heartbeat = ?, started_at = COALESCE(started_at, ?), updated_at = ? WHERE id = ? AND status = 'queued'",
-      [ts, ts, ts, Number(id)]
+      `UPDATE jobs SET status = 'running', owner_token = ?, owner_pid = ?, claimed_at = ?,
+              last_heartbeat = ?, started_at = COALESCE(started_at, ?), updated_at = ?
+       WHERE id = ? AND status = 'queued'`,
+      [token ? String(token) : null, Number(pid) || null, ts, ts, ts, ts, Number(id)]
     );
     return r.changes > 0;
   }
 
-  function heartbeat(id) {
-    db.run('UPDATE jobs SET last_heartbeat = ?, updated_at = ? WHERE id = ?', [now(), now(), Number(id)]);
+  // الصف لسه ملك العملية دي؟ أي كتابة على الشغل بتعدي من owns() الأول.
+  function owns(id, token) {
+    const row = db.get('SELECT owner_token FROM jobs WHERE id = ?', [Number(id)]);
+    if (!row) return false;
+    if (!token) return row.owner_token == null;
+    return row.owner_token === String(token);
+  }
+
+  // كتابة محمية بالتوكن: لو الصف بقى لحد تاني، التحديث مبيلمسش حاجة وبيرجع false
+  function guarded(id, token, sql, params) {
+    if (!token) return db.run(sql, params).changes > 0;
+    const r = db.run(sql + ' AND owner_token = ?', params.concat([String(token)]));
+    return r.changes > 0;
+  }
+
+  function heartbeat(id, token) {
+    return guarded(id, token, 'UPDATE jobs SET last_heartbeat = ?, updated_at = ? WHERE id = ?',
+      [now(), now(), Number(id)]);
   }
 
   // أهم سطر في الملف: الخطوة بتتسجل خلصت قبل ما اللي بعدها يبدأ.
-  function completeStep(id, index) {
-    db.run('UPDATE jobs SET step_index = ?, last_heartbeat = ?, updated_at = ? WHERE id = ?',
+  function completeStep(id, index, token) {
+    return guarded(id, token, 'UPDATE jobs SET step_index = ?, last_heartbeat = ?, updated_at = ? WHERE id = ?',
       [Number(index) + 1, now(), now(), Number(id)]);
   }
 
@@ -114,37 +136,44 @@ function createJobs({ db, config, logger }) {
       [String(reason == null ? '' : reason).slice(0, 500), ts, ts, Number(id)]);
   }
 
-  function finish(id, result) {
+  function finish(id, result, token) {
     const ts = now();
-    db.run("UPDATE jobs SET status = 'done', result = ?, ended_at = ?, updated_at = ? WHERE id = ?",
+    return guarded(id, token, "UPDATE jobs SET status = 'done', result = ?, ended_at = ?, updated_at = ? WHERE id = ?",
       [String(result == null ? '' : result).slice(0, 4000), ts, ts, Number(id)]);
   }
 
-  function fail(id, reason) {
+  function fail(id, reason, token) {
     const ts = now();
-    db.run("UPDATE jobs SET status = 'failed', last_error = ?, ended_at = ?, updated_at = ? WHERE id = ?",
+    return guarded(id, token, "UPDATE jobs SET status = 'failed', last_error = ?, ended_at = ?, updated_at = ? WHERE id = ?",
       [String(reason == null ? '' : reason).slice(0, 1000), ts, ts, Number(id)]);
   }
 
+  // الإلغاء من صاحب الشغل (أمر من الشات) مش محتاج توكن: هو اللي بيسحب الملكية
+  // من العملية، فأي كتابة بعد كده من العامل بترجع false وبيخرج.
   function cancel(id, reason = 'اتلغى') {
     const ts = now();
-    db.run("UPDATE jobs SET status = 'cancelled', last_error = ?, ended_at = ?, updated_at = ? WHERE id = ?",
+    db.run("UPDATE jobs SET status = 'cancelled', last_error = ?, ended_at = ?, updated_at = ?, owner_token = NULL WHERE id = ?",
       [String(reason).slice(0, 500), ts, ts, Number(id)]);
   }
 
   // مستني رد من صاحبك: الشغل واقف، والسؤال متسجل حلقة مفتوحة عشان يرجع
   // من نفس مسار المتابعة اللي موجود.
-  function waitForUser(id, question) {
+  function waitForUser(id, question, token) {
     const ts = now();
-    db.run("UPDATE jobs SET status = 'waiting_on_user', result = ?, last_heartbeat = ?, updated_at = ? WHERE id = ?",
+    return guarded(id, token, "UPDATE jobs SET status = 'waiting_on_user', result = ?, last_heartbeat = ?, updated_at = ? WHERE id = ?",
       [String(question || '').slice(0, 1000), ts, ts, Number(id)]);
   }
 
   // الشغل رجع يكمل بعد ما صاحبه رد: الحالة ترجع running والرد يتشال.
-  function resume(id) {
+  function resume(id, token) {
     const ts = now();
+    if (token) {
+      return db.run("UPDATE jobs SET status = 'running', user_reply = NULL, last_heartbeat = ?, updated_at = ? WHERE id = ? AND status IN ('waiting_on_user','blocked') AND owner_token = ?",
+        [ts, ts, Number(id), String(token)]).changes > 0;
+    }
     db.run("UPDATE jobs SET status = 'running', user_reply = NULL, last_heartbeat = ?, updated_at = ? WHERE id = ? AND status IN ('waiting_on_user','blocked')",
       [ts, ts, Number(id)]);
+    return true;
   }
 
   function answer(id, text) {
@@ -179,20 +208,55 @@ function createJobs({ db, config, logger }) {
     return taken;
   }
 
-  // إعادة التشغيل: شغل كان شغال وقلبه وقف (التشغيل اللي قبله اتقطع) بيرجع
-  // الطابور من نفس مكانه. وشغل كان مستني رد ورده جه (الحلقة اتقفلت) بيرجع كمان.
-  function recover({ staleMinutes } = {}) {
+  // العملية اللي فتحت الشغل لسه عايشة؟ ده اللي بيفرّق الشغل اليتيم (العملية
+  // ماتت) عن الشغل اللي بيتنفذ دلوقتي — من غير ما نستنى ٥ دقايق نبضة بايتة.
+  function pidAlive(pid) {
+    const n = Number(pid);
+    if (!Number.isFinite(n) || n <= 0) return false;
+    try {
+      process.kill(n, 0);
+      return true;
+    } catch (err) {
+      // EPERM يعني العملية موجودة بس مش من حقنا نبعتلها إشارة
+      return !!(err && err.code === 'EPERM');
+    }
+  }
+
+  // إعادة التشغيل: شغل كان شغال وصاحب العملية بتاعته مات بيرجع الطابور من نفس
+  // مكانه. الشغل اللي صاحبه عايش مبيتلمسش — حتى لو نبضته بايتة، لأن النبضة
+  // البايتة على عملية حية معناها خطوة طويلة، مش عملية ميتة. النبضة البايتة
+  // فضلت كشبكة أمان للصفوف القديمة اللي ملهاش owner_pid.
+  function recover({ staleMinutes, alive } = {}) {
+    const isAlive = typeof alive === 'function' ? alive : pidAlive;
     const raw = Number.isFinite(Number(staleMinutes)) ? Number(staleMinutes) : Number(cfg.heartbeatStaleMin);
     // 0 معناها "أي نبضة قديمة تعتبر ميتة" — مش "استخدم الافتراضي"
     const stale = Number.isFinite(raw) ? Math.max(0, raw) : 5;
     const cutoff = new Date(Date.now() - Math.max(0, stale) * 60000).toISOString();
-    const staleRows = db.all(
-      "SELECT id FROM jobs WHERE status = 'running' AND (last_heartbeat IS NULL OR last_heartbeat <= ?)",
-      [cutoff]
+    const runningRows = db.all(
+      "SELECT id, chat_id, channel, task_id, owner_pid, owner_token, last_heartbeat, step_index, plan_json FROM jobs WHERE status = 'running'"
     );
-    for (const row of staleRows) {
-      db.run("UPDATE jobs SET status = 'queued', updated_at = ? WHERE id = ?", [now(), row.id]);
-      if (logger) logger.warn(`jobs: شغل #${row.id} كان شغال ووقفته مقاطعة — رجع الطابور من خطوة ${(get(row.id) || {}).step_index}`);
+    const orphans = [];
+    for (const row of runningRows) {
+      let orphan = false;
+      if (row.owner_pid) {
+        orphan = !isAlive(row.owner_pid);
+      } else {
+        orphan = !(row.last_heartbeat && row.last_heartbeat > cutoff);
+      }
+      if (!orphan) continue;
+      const why = row.owner_pid
+        ? 'اتقطع: العملية اللي كانت شغالة عليه ماتت'
+        : 'اتقطع: نبضته بايتة من غير عملية معروفة';
+      const r = db.run(
+        `UPDATE jobs SET status = 'queued', owner_token = NULL, owner_pid = NULL, claimed_at = NULL,
+                last_error = ?, updated_at = ?
+         WHERE id = ? AND status = 'running' AND owner_token IS ?`,
+        [why, now(), row.id, row.owner_token]
+      );
+      if (r.changes > 0) {
+        orphans.push({ ...row, step_index: Number(row.step_index) || 0, why });
+        if (logger) logger.warn(`jobs: شغل #${row.id} كان شغال و${why} — رجع الطابور من خطوة ${Number(row.step_index) || 0}`);
+      }
     }
     const answeredRows = db.all(
       `SELECT j.id FROM jobs j
@@ -202,7 +266,7 @@ function createJobs({ db, config, logger }) {
     for (const row of answeredRows) {
       db.run("UPDATE jobs SET status = 'queued', updated_at = ? WHERE id = ?", [now(), row.id]);
     }
-    return { resumed: staleRows.length, answered: answeredRows.length };
+    return { resumed: orphans.length, answered: answeredRows.length, orphans };
   }
 
   function queued(limit = maxConcurrent) {
@@ -216,7 +280,8 @@ function createJobs({ db, config, logger }) {
 
   return {
     looksLikeJobQuestion,
-    get, planOf, active, activeCount, runningCount, queuedCount, create, claim, heartbeat, completeStep,
+    get, planOf, active, activeCount, runningCount, queuedCount, create, claim, owns, heartbeat, completeStep,
+    pidAlive,
     finish, fail, cancel, waitForUser, resume, answer, onOwnerMessage, recover, queued, recent,
     enqueueMessage, pendingMessages, markMessageSent, markMessageFailed,
     ACTIVE, TERMINAL, maxConcurrent

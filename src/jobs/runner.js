@@ -7,6 +7,32 @@ const { spawn } = require('child_process');
 
 const WORKER = path.join(__dirname, 'worker.js');
 
+// الشغل اليتيم بيرجع الطابور ويكمّل لوحده، وبنقوله مرة واحدة إن ده حصل:
+// الخطوة اللي كانت شغالة ساعتها ممكن تكون اتنفذت فعلها قبل ما العملية تقع،
+// فالسكوت عليها كان معناه إنه يفتكر إن حاجة اتعملت مرة وهي اتعملت مرتين.
+function orphanNotice(orphan, total) {
+  const at = `الخطوة ${Number(orphan.step_index) + 1}${total ? ' من ' + total : ''}`;
+  return `♻️ شغل #${orphan.id} اتقطع في النص (العملية اللي كانت شغالة عليه ماتت) ورجع يكمل من ${at}.\n`
+    + 'الخطوة اللي كانت شغالة ساعتها ممكن تكون اتعملت فعلًا قبل ما يقع، فهتتعاد مرة — قولي لو شوفت حاجة اتعملت مرتين.';
+}
+
+function notifyOrphans(jobs, logger, orphans) {
+  let sent = 0;
+  for (const orphan of (orphans || [])) {
+    try {
+      const total = jobs.planOf(orphan).length || 0;
+      jobs.enqueueMessage({
+        jobId: orphan.id, chatId: orphan.chat_id, channel: orphan.channel,
+        text: orphanNotice(orphan, total)
+      });
+      sent++;
+    } catch (err) {
+      if (logger) logger.warn(`jobs: مقدرش يسجل رسالة استرجاع الشغل #${orphan.id} — ${err.message}`);
+    }
+  }
+  return sent;
+}
+
 function createRunner({ db, config, logger, jobs, channels }) {
   const cfg = config.jobs || {};
   const maxConcurrent = Math.max(1, Number(cfg.maxConcurrent) || 2);
@@ -95,12 +121,13 @@ function createRunner({ db, config, logger, jobs, channels }) {
   // بيتنادى أول التشغيل وكل فترة: بيلقط اللي اتقطع، وبيبدأ اللي في الطابور.
   function tick() {
     if (cfg.enabled === false) return { started: 0, resumed: 0 };
-    let resumed = { resumed: 0, answered: 0 };
+    let resumed = { resumed: 0, answered: 0, orphans: [] };
     try {
       resumed = jobs.recover();
     } catch (err) {
       logger.warn('jobs: recover فشل — ' + err.message);
     }
+    notifyOrphans(jobs, logger, resumed.orphans);
     // رسايل شغل قديمة مستنية من تشغيل فات
     flushOutbox().catch((err) => logger.warn('jobs: flush فشل — ' + err.message));
     let started = 0;
@@ -135,4 +162,4 @@ function createRunner({ db, config, logger, jobs, channels }) {
   return { tick, start, stop, running, spawnJob, flushOutbox, maxConcurrent };
 }
 
-module.exports = { createRunner, WORKER };
+module.exports = { createRunner, WORKER, orphanNotice, notifyOrphans };

@@ -3917,6 +3917,78 @@ module.exports = {
     }
   });
 
+  await test('١٢٩. الشغل اليتيم بيتعرف من غير ما نستنى ٥ دقايق، والتوكن بيمنع عملية تانية تكتب عليه', async () => {
+    // المشكلة قبل كده: عامل اتقتل بـ kill -9 بيسيب صف 'running' بنبضة طازة،
+    // فالتشغيل اللي بعده ما بيلقطهوش غير بعد ٥ دقايق، وأي عامل تاني للشغل
+    // نفسه يقدر يكتب على الصف. الحل: الصف بيعرف مين بيملكه (pid + token).
+    const database = require(path.join(ROOT, 'src/memory/database'));
+    const { createJobs } = require(path.join(ROOT, 'src/memory/jobs'));
+    const { notifyOrphans, orphanNotice } = require(path.join(ROOT, 'src/jobs/runner'));
+    const dbFile = path.join(tmpdir('job-claim-'), 'a.db');
+    const config = { jobs: { maxConcurrent: 1, heartbeatStaleMin: 5 }, storage: { db: dbFile } };
+    const logger = { info() {}, warn() {}, error() {} };
+    const db = database.open(dbFile);
+    const jobs = createJobs({ db, config, logger });
+    try {
+      const job = jobs.create({ chatId: OWNER, goal: 'شغل طويل', steps: ['أ', 'ب', 'ج'] });
+
+      // عملية حقيقية ماتت: بنفتح عملية ونستنى خروجها، وبعدها الـ pid بتاعها ميت
+      const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+      const deadPid = dead.pid;
+      await new Promise((r) => dead.on('exit', r));
+      assert.strictEqual(jobs.pidAlive(deadPid), false, 'العملية المفروضة إنها ميتة');
+      assert.strictEqual(jobs.pidAlive(process.pid), true, 'العملية الحالية عايشة');
+
+      assert.strictEqual(jobs.claim(job.id, 'tok-A', deadPid), true, 'الحجز الأول');
+      assert.strictEqual(jobs.completeStep(job.id, 0, 'tok-A'), true, 'الخطوة الأولى بتتسجل');
+      jobs.heartbeat(job.id, 'tok-A');
+
+      // عامل تاني لنفس الشغل: ميقدرش يحجز ولا يكتب
+      assert.strictEqual(jobs.claim(job.id, 'tok-B', process.pid), false, 'حجز تاني على نفس الشغل مرفوض');
+      assert.strictEqual(jobs.completeStep(job.id, 2, 'tok-B'), false, 'عامل تاني مبيكتبش على الصف');
+      assert.strictEqual(jobs.get(job.id).step_index, 1, 'خطوة الصف متلمستش');
+
+      // اليتيم: النبضة طازة (لسه حالاً) ومع ذلك بيتلقط فورًا لأن العملية ميتة
+      const rec = jobs.recover({ staleMinutes: 5 });
+      assert.strictEqual(rec.orphans.length, 1, 'لازم يلقط شغل واحد يتيم: ' + JSON.stringify(rec.orphans));
+      const after = jobs.get(job.id);
+      assert.strictEqual(after.status, 'queued', 'اليتيم رجع الطابور: ' + JSON.stringify(after));
+      assert.strictEqual(after.owner_pid, null, 'الملكية اتسحبت');
+      assert.strictEqual(after.step_index, 1, 'الخطوة اللي خلصت محفوظة');
+      // العامل القديم لو صحى بعد كده ميقدرش يكتب
+      assert.strictEqual(jobs.completeStep(job.id, 1, 'tok-A'), false, 'التوكن القديم مبيكتبش بعد الاسترجاع');
+
+      // صاحب حي: النبضة بايتة من ١٠ دقايق وبرضه مبيتلمسش — ده اللي كان بيخلي
+      // تشغيل تاني يفتح عامل على شغل لسه بيتنفذ
+      assert.strictEqual(jobs.claim(job.id, 'tok-C', process.pid), true, 'حجز جديد بعد الاسترجاع');
+      db.run('UPDATE jobs SET last_heartbeat = ? WHERE id = ?', [new Date(Date.now() - 10 * 60000).toISOString(), job.id]);
+      const live = jobs.recover({ staleMinutes: 5 });
+      assert.strictEqual(live.orphans.length, 0, 'صاحب حي مش يتيم: ' + JSON.stringify(live.orphans));
+      assert.strictEqual(jobs.get(job.id).status, 'running', 'الشغل لسه شغال');
+      assert.strictEqual(jobs.get(job.id).owner_pid, process.pid, 'المالك متسجل');
+
+      // صاحبك بيتقاله مرة واحدة إن الشغل اتقطع ورجع
+      const orphanRow = { ...jobs.get(job.id), step_index: 1, chat_id: OWNER, channel: 'telegram' };
+      const text = orphanNotice(orphanRow, 3);
+      assert.ok(/اتقطع/.test(text) && /الخطوة 2 من 3/.test(text), 'نص الاسترجاع: ' + text.slice(0, 160));
+      assert.ok(/اتعاد مرة|اتعملت مرتين/.test(text), 'لازم يقول إن الخطوة ممكن تتكرر: ' + text.slice(0, 200));
+      assert.strictEqual(notifyOrphans(jobs, logger, [orphanRow]), 1, 'رسالة استرجاع واحدة');
+      const msgs = jobs.pendingMessages(10);
+      assert.strictEqual(msgs.length, 1, 'رسالة مستنية واحدة: ' + JSON.stringify(msgs.map((m) => m.text)));
+      assert.ok(/♻️ شغل #1/.test(String(msgs[0].text)), 'الرسالة في الطابور: ' + String(msgs[0].text).slice(0, 120));
+      assert.strictEqual(msgs[0].channel, 'telegram', 'الرسالة على قناة الشغل');
+
+      // وشغل مستني رد صاحبه وبعت الرد: النبضة البايتة مالهاش علاقة، الحلقة اللي
+      // اتقفلت هي اللي بترجعه — لسه شغال زي ما كان
+      jobs.waitForUser(job.id, 'سؤال', 'tok-C');
+      db.run('UPDATE jobs SET last_heartbeat = ? WHERE id = ?', [new Date(Date.now() - 10 * 60000).toISOString(), job.id]);
+      const waiting = jobs.recover({ staleMinutes: 5 });
+      assert.strictEqual(waiting.orphans.length, 0, 'المستني رد مش يتيم');
+    } finally {
+      db.close();
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

@@ -65,6 +65,32 @@ async function openUrl(args, ctx) {
   }
 }
 
+// خطر الفعل بيتحدد من اللي بيعمله، مش من اسم الأداة. ضغطة على "اشتري" أو
+// "ادفع" مش زي ضغطة على "التالي" — والتانية محتاجة موافقته.
+const PAY_INTENT = /(pay|order|buy|checkout|purchase|confirm|delete|remove|transfer|subscribe|ادفع|اشتري|اشترى|أكد|تأكيد|احذف|امسح|تحويل|اشترك)/i;
+const RISKY_INTENTS = ['pay', 'order', 'buy', 'checkout', 'purchase', 'confirm', 'delete', 'remove', 'transfer', 'subscribe'];
+
+function clickRisk(args = {}) {
+  const intent = String(args.intent || '').toLowerCase();
+  if (RISKY_INTENTS.includes(intent)) return 3;
+  const target = [args.text, args.name, args.selector].filter(Boolean).join(' ');
+  if (PAY_INTENT.test(target)) return 3;
+  return 1;
+}
+
+function typeRisk(args = {}) {
+  if (args.submit === true) return 3;
+  const intent = String(args.intent || '').toLowerCase();
+  if (RISKY_INTENTS.includes(intent)) return 3;
+  return 1;
+}
+
+function openRisk(args = {}) {
+  const url = String(args.url || '');
+  if (/(checkout|payment|\/pay\b|purchase|cart\/checkout)/i.test(url)) return 3;
+  return 1;
+}
+
 async function click(args, ctx) {
   try {
     const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
@@ -495,6 +521,7 @@ const baseProps = {
 
 module.exports = [
   {
+    riskFor: openRisk,
     name: 'browser_open',
     description: 'فتح رابط في متصفح حقيقي ظاهر (patchright + كروم) والحصول على نص الصفحة. استخدمه لما read_url يفشل أو لما الصفحة محتاجة جافاسكريبت. بيحتفظ بجلسة تسجيل الدخول.',
     risk: 1,
@@ -511,6 +538,7 @@ module.exports = [
     handler: openUrl
   },
   {
+    riskFor: clickRisk,
     name: 'browser_click',
     description: 'ضغط على عنصر في الصفحة المفتوحة. بيحاول بالـrole، بعدها بالنص الظاهر، بعدها بالـCSS.',
     risk: 1,
@@ -521,6 +549,7 @@ module.exports = [
         selector: { type: 'string', maxLength: 300, description: 'CSS selector (اختياري)' },
         role: { type: 'string', maxLength: 40, description: 'دور العنصر: button, link, textbox…' },
         name: { type: 'string', maxLength: 200, description: 'الاسم المرئي للعنصر مع role' },
+        intent: { type: 'string', maxLength: 40, description: 'اللي الضغطة بتعمله: pay/order/buy/confirm/delete/transfer أو read/navigate. لو الفعل بيدفع أو بيأكد أو بيحذف، لازم تقولها.' },
         text: { type: 'string', maxLength: 200, description: 'النص الظاهر على العنصر' },
         session: baseProps.session,
         wait_ms: { type: 'integer', minimum: 0, maximum: 15000 }
@@ -530,6 +559,7 @@ module.exports = [
     handler: click
   },
   {
+    riskFor: typeRisk,
     name: 'browser_type',
     description: 'كتابة نص في خانة إدخال في الصفحة المفتوحة، مع إمكانية الضغط على Enter.',
     risk: 1,

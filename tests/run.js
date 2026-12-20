@@ -3171,6 +3171,28 @@ module.exports = {
     wa.stop();
   });
 
+  await test('١٠٢. خطر المتصفح بيتحدد من الفعل: دفع/تأكيد/حذف = 3، وضغطة عادية = 1', async () => {
+    const tools = require('../src/tools/browser');
+    const by = Object.fromEntries(tools.map((t) => [t.name, t]));
+    const { effectiveRisk } = require('../src/security/permissions');
+    const cfg = {};
+
+    assert.strictEqual(effectiveRisk(by.browser_click, { text: 'اشتري دلوقتي' }, cfg), 3, 'زرار شراء لازم خطر 3');
+    assert.strictEqual(effectiveRisk(by.browser_click, { text: 'Delete account' }, cfg), 3, 'زرار حذف لازم خطر 3');
+    assert.strictEqual(effectiveRisk(by.browser_click, { intent: 'pay' }, cfg), 3, 'intent=pay لازم خطر 3');
+    assert.strictEqual(effectiveRisk(by.browser_click, { text: 'التالي' }, cfg), 1, 'ضغطة عادية خطر 1');
+
+    assert.strictEqual(effectiveRisk(by.browser_type, { selector: '#a', value: 'x', submit: true }, cfg), 3, 'type مع submit لازم خطر 3');
+    assert.strictEqual(effectiveRisk(by.browser_type, { selector: '#a', value: 'x' }, cfg), 1, 'type عادي خطر 1');
+
+    assert.strictEqual(effectiveRisk(by.browser_open, { url: 'https://shop.example/checkout' }, cfg), 3, 'الذهاب لصفحة دفع لازم خطر 3');
+    assert.strictEqual(effectiveRisk(by.browser_open, { url: 'https://shop.example/' }, cfg), 1, 'فتح صفحة عادية خطر 1');
+
+    const click = by.browser_click.parameters.properties;
+    assert.ok(click.intent, 'browser_click لازم يكون فيه intent');
+    assert.ok(by.browser_click.riskFor && by.browser_type.riskFor && by.browser_open.riskFor, 'riskFor لازم يكون موجود');
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

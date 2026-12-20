@@ -5,7 +5,7 @@
 // الملف ده هو المكان الوحيد اللي بيقرر "فاهم ولا مش فاهم". كل حاجة تانية
 // (البرومبت، أداة recall، الحاجز في الوكيل) بتقرا من هنا، عشان الحكم يبقى
 // واحد: إما فيه دليل، أو مفيش — ومفيش حالة تالتة اسمها "أهو غالبًا".
-const { tokens, looksLikePastReference, looksLikeSharedReference } = require('./text');
+const { tokens } = require('./text');
 
 // أقل درجة نعتبر بيها إن الكلام القديم ليه علاقة بالسؤال. أقل من كده =
 // تشابه عابر (كلمة مشتركة زي "الشغل")، ولو دخل البرومبت هيلخبط مش هيساعد.
@@ -44,29 +44,24 @@ function createRecall({ memory, conversations = null, config = {} }) {
       } catch (_) { /* البحث فشل: بنكمل بالذاكرة، ومش بنخمّن */ }
     }
     const historyHits = (hist.items || []).filter((h) => h.score >= HISTORY_MIN);
-    const pastRef = looksLikePastReference(text);
-    // إحالة صريحة لكلام بينّا إحنا الاتنين — دي اللي بتستوجب حكم "فاهم/مش فاهم"
-    const sharedRef = looksLikeSharedReference(text);
-    // إحالة من غير كلام: "اللي عملته امبارح" مفيهاش كلمة تطابق حاجة. الحل
-    // مش بحث بكلمات — الحل إننا نرجّع آخر حاجة اشتغلنا عليها فعلاً.
+    // الاسترجاع بيشتغل على كل رسالة، مش لما الرسالة "تبان" إحالة لكلام قديم.
+    // مفيش قايمة كلمات بتقرر هو يقصد إيه: بنجيب الدليل، والموديل هو اللي
+    // يفهم منه.
     let recent = [];
-    if (sharedRef && memory.recentWork) {
+    if (memory.recentWork) {
       try { recent = memory.recentWork(chatId, { limit: 4, days: historyDays, excludeTaskId }); } catch (_) { recent = []; }
     }
     const hasEvidence = Boolean((mem.confident && mem.items.length) || historyHits.length || recent.length);
     return {
       query: text,
-      pastReference: pastRef,
-      sharedReference: sharedRef,
       memories: mem.items || [],
       memoryConfident: Boolean(mem.confident),
       history: historyHits,
       recent,
       scanned: { memories: mem.scanned || 0, messages: hist.scanned || 0 },
-      // فيه دليل حقيقي: ذاكرة واثقة، أو كلام قديم قريب من السؤال.
-      // "إحالة لكلام قديم" من غير أي دليل = مش فاهم، ولازم يقول كده.
       found: hasEvidence,
-      missing: sharedRef && !hasEvidence
+      // حقيقة بنية، مش استنتاج من كلامه: الاسترجاع رجع فاضي.
+      empty: !hasEvidence
     };
   }
 

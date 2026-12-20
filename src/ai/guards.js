@@ -25,7 +25,7 @@ const TASK_WORDS = /(ابحث|دور على|هات|جيب|نزّل|نزل|حمّ
 const CASUAL = /^(x|o|×|او|أو|اكس|دوري|العب|العبي|لعبت|خد|خدت|كسبت|كسبان|خسرت|يلا|يلّا|تمام|ماشي|اه|أه|لأ|لا|ايوه|أيوه|هه+|هههه+|هاها+|hi|hey|hello|ok|okay|lol|nice|good|👍|🙂|😂|❤️|شكرا|شكراً|تسلم|صباح|مساء|ازيك|إزيك|عامل ايه|إيه الأخبار|اخبارك)[\s!؟?.,،…]*$/i;
 
 // "كتبتها بالغلط"، "متجاهل"، "مش قاصد": دي مش طلب — دي سحب للرسالة اللي قبلها.
-const MISTAKE = /(كتبته\s*ا?\s*بالغلط|كتبتها\s*بالغلط|بالغلط\s*خلاص|غلط\s*في\s*الكتابة|مش\s*قاصد|مقصدتش|متجاهل(ها|ه|وها)?|تجاهل(ها|ه)?|انسى\s*(الموضوع|الرسالة|الرساله)|انسي\s*(الموضوع|الرسالة|الرساله)|مقصودش|مش\s*ده\s*المقصود|الرسالة\s*دي\s*غلط|الرساله\s*دي\s*غلط)/i;
+const MISTAKE = /(كتبته\s*ا?\s*بالغلط|كتبتها\s*بالغلط|بالغلط\s*خلاص|غلط\s*في\s*الكتابة|مش\s*قاصد|مش\s*قصد(ي|ى|ه|ها)|مش\s*قصده|مقصدتش|مقصدش\s*(حاجة|حاجه)?|مش\s*ده\s*قصدي|متجاهل(ها|ه|وها)?|تجاهل(ها|ه)?|انسى\s*(الموضوع|الرسالة|الرساله)|انسي\s*(الموضوع|الرسالة|الرساله)|مقصودش|مش\s*ده\s*المقصود|الرسالة\s*دي\s*غلط|الرساله\s*دي\s*غلط)/i;
 
 function isMistake(text) {
   return MISTAKE.test(String(text || ''));
@@ -131,7 +131,7 @@ function moneyAmounts(text) {
 // رجّعت نفس المعنى = كلام من دماغ الموديل، مش حدث.
 const CLAIM_RULES = [
   { kind: 'code', claim: /(تم\s*إرسال|اترسل|اتبعت|بعتنا|وصل)\s*(لك\s*)?(رمز|كود)|(رمز|كود)\s*(التحقق\s*)?(وصل|اترسل)/i, proof: /(code\s*(we\s*)?(sent|was sent|has been sent)|sent\s*(a\s*)?(code|verification)|verification\s*code|enter the code|رمز\s*التحقق|تم\s*إرسال\s*(رمز|كود)|اترسل\s*(رمز|كود)|otp)/i },
-  { kind: 'sent', claim: /(تم\s*(الإرسال|الارسال)|اتبعت(ت)?\s*(الرسالة|الرساله|الإيميل|الايميل)?|بعتت\s*(الرسالة|الرساله|الإيميل|الايميل)|الرسالة\s*اتبعتت)/i, proof: /(sent|message_id|تم الإرسال|delivered|ok:\s*true)/i },
+  { kind: 'sent', claim: /(تم\s*(الإرسال|الارسال|إرسال|ارسال)|اتبعت(ت)?\s*(الرسالة|الرساله|الإيميل|الايميل)?|بعتت\s*(الرسالة|الرساله|الإيميل|الايميل)|الرسالة\s*اتبعتت)/i, proof: /(sent|message_id|تم الإرسال|delivered|ok:\s*true)/i },
   { kind: 'signup', claim: /(تم\s*(إنشاء\s*الحساب|انشاء\s*الحساب|التسجيل)|اتسجلت|الحساب\s*اتعمل|اتعمل\s*الحساب)/i, proof: /(sign|register|welcome|dashboard|حساب)/i },
   { kind: 'delete', claim: /(تم\s*(الحذف|حذف)|مسحت|اتحذف|حذفت)/i, proof: /(delet|remove|حذف|اتحذف|مسحت)/i }
 ];
@@ -186,17 +186,7 @@ function sanitizeHistory(history, systemPrompt = '') {
 
 const NEUTRAL = copy.agent.neutral;
 
-// الاعتراف الصريح: "مش معايا"، "مش فاكر"، "معنديش". ده الرد الصح لما صاحبك
-// يشاور على كلام قديم ومفيش عنه أي حاجة — وده اللي بيمنع البوت إنه يخمّن
-// بثقة ويضحك عليه.
-const HONEST_ADMISSION = /(مش\s*(معايا|فاكر|فاكرة|متذكر|متذكرة|عارف|عارفة|عندي|متأكد)|معنديش|مفيش\s*عندي|مفيش\s*حاجة\s*(عندي|محفوظة)|مش\s*قادر\s*(أفتكر|افتكر|أتذكر)|مش\s*واضح\s*ليا|قولي\s*(ليا)?\s*(إنت\s*)?(كنت\s*)?بتتكلم|i\s*(don'?t|do\s*not)\s*(have|remember|know|recall)|no\s*(record|memory)\s*of|not\s*sure\s*what)/i;
-
-function admitsNotKnowing(text) {
-  return HONEST_ADMISSION.test(String(text || ''));
-}
-
 module.exports = {
   MARKERS, TASK_WORDS, NEUTRAL,
   looksLikeInstructionDump, isCasual, sanitizeHistory, hasMarker, looksNumbered, sharedShingles, looksLikeStatusQuestion, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits, claimsWithoutProof, CLAIM_RULES, isMistake, PERSONA_DRIFT,
-  HONEST_ADMISSION, admitsNotKnowing
 };

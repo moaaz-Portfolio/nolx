@@ -7,7 +7,7 @@ const { classifyError } = require('../utils/retry');
 const { truncate, summarize } = require('../utils/text');
 const control = require('../services/control');
 const { readPlan } = require('../memory/plans');
-const { looksLikeInstructionDump, isCasual, sanitizeHistory, NEUTRAL, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits, claimsWithoutProof, PERSONA_DRIFT, admitsNotKnowing } = require('./guards');
+const { looksLikeInstructionDump, isCasual, sanitizeHistory, NEUTRAL, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, moneyAmounts, toLatinDigits, claimsWithoutProof, PERSONA_DRIFT } = require('./guards');
 const copy = require('../bot/copy');
 // رسالة واحدة قصيرة عند الإيقاف. من غير أي كلام زيادة.
 const STOPPED_TEXT = 'وقفت زي ما طلبت.';
@@ -15,9 +15,37 @@ const STOPPED_TEXT = 'وقفت زي ما طلبت.';
 function withTimeout(promise, ms, label) {
   let timer;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label}: تعدى الوقت المسموح (${ms}ms)`)), ms);
+    timer = setTimeout(() => {
+      // الرسالة بالعربي زي ما هي، والكود هو اللي التصنيف بيتقرا منه. قبل كده
+      // classifyError كان بيدور على كلمة إنجليزية والرسالة عربية، فالمهلة كانت
+      // بتتحسب "فشل عادي" — والفرق بين الاتنين هو دفعة تانية.
+      const err = new Error(`${label}: تعدى الوقت المسموح (${ms}ms)`);
+      err.code = 'ETIMEDOUT';
+      err.timeout = true;
+      reject(err);
+    }, ms);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+// هل نقدر نجزم إن الفعل محصلش؟ الفئات الوحيدة اللي بتقول كده هي اللي بتمنع
+// التنفيذ قبل ما يبدأ: التحقق من الوسائط، رفض الصلاحية، رفض الموقع، مش موجود،
+// حد المعدل، ورفض الموافقة. أي خطأ تاني — مهلة، شبكة، أو أي رسالة أداة رمتها
+// بنفسها — معناه إننا مش عارفين، والفعل الخطير افتراضه «مش معروف» مش «فشل».
+//
+// مش قايمة كلمات: أي استثناء من أداة خطيرة = مفيش نتيجة رجعت = مش معروف، إلا
+// لو الأداة نفسها قالت noEffect:true (يعني اتأكدت إنها ما عملتش حاجة).
+const NO_EFFECT_CLASSES = ['validation', 'auth', 'blocked', 'not_found', 'rate_limit', 'approval'];
+
+function outcomeIsKnown(err, cls) {
+  if (!err) return true;
+  if (err.noEffect === true) return true;
+  return NO_EFFECT_CLASSES.includes(cls);
+}
+
+// للتوافق: أي حاجة مش معروفة بتتعامل على إنها مجهولة.
+function isUnknownOutcome(err, cls) {
+  return !outcomeIsKnown(err, cls);
 }
 
 // صورة واحدة في الجولة الواحدة. أكتر من كده = توكنات على الفاضي.
@@ -112,6 +140,33 @@ function createAgent(deps) {
       return { text, ok: false };
     }
 
+    // 2.5) فعل خطير بدأ ومخلصش: صف النيّة بيفضل مفتوح لو العملية ماتت في النص.
+    // مينفعش ننفذ تاني من غير قراره — ده الفرق بين محاولة تانية ودفعة تانية.
+    if (risk >= 2) {
+      // صاحبه قال «اعتبره خلص»: الفعل ده متساب ومش بيتنفذ تاني في المهمة دي —
+      // الخطوة بتتعدى، والمهمة تكمّل من غيرها. قبل كده الصف كان بيتقفل بـ
+      // intent_resolved_done والتنفيذ كان بيعيد، يعني «خلص» كانت بتدفع تاني.
+      const settled = db.get(
+        `SELECT id FROM tool_calls WHERE task_id = ? AND tool_name = ? AND args_json = ? AND ok = 0 AND error = 'intent_resolved_done' ORDER BY id DESC LIMIT 1`,
+        [task.id, tool.name, JSON.stringify(args)]
+      );
+      if (settled) {
+        const text = `الفعل ده (${tool.name}) بدأ قبل كده وما اتأكدش إنه خلص، وصاحبه اعتبره خلص (سجل #${settled.id}). مش هينفذ تاني. كمّل من غيره وقول له إيه اللي مشيت فيه.`;
+        tasks.recordToolCall({ taskId: task.id, toolName: tool.name, args, risk, ok: false, error: 'settled_by_owner', errorClass: 'approval', ms: 0 });
+        return { text, ok: false, blocked: true, blockedReason: 'settled_done', settledIntent: settled.id };
+      }
+      const dangling = db.get(
+        `SELECT id FROM tool_calls WHERE task_id = ? AND tool_name = ? AND args_json = ? AND ok = 0 AND error = 'intent' ORDER BY id DESC LIMIT 1`,
+        [task.id, tool.name, JSON.stringify(args)]
+      );
+      if (dangling) {
+        const text = `الفعل ده (${tool.name}) كان بدأ قبل كده وما اتأكدش إنه خلص (سجل #${dangling.id}) — يمكن يكون حصل فعلاً. مش هنفذه تاني من غير قرارك: قولّي أنفذه تاني ولا نعتبره خلص.`;
+        // صف النيّة بيفضل مفتوح: لو قفلناه، أول محاولة تانية هتعدي وهنرجع لنفس الغلط.
+        tasks.recordToolCall({ taskId: task.id, toolName: tool.name, args, risk, ok: false, error: 'unresolved_intent', errorClass: 'approval', ms: 0 });
+        return { text, ok: false, blocked: true, blockedReason: 'unknown_outcome', danglingIntent: dangling.id };
+      }
+    }
+
     // 3) حماية من تكرار فعل لا رجعة فيه نجح قبل كده في نفس المهمة
     if (risk >= 2) {
       const prior = db.get(
@@ -138,6 +193,12 @@ function createAgent(deps) {
     }
 
     // 5) التنفيذ مع مهلة وإعادة محاولة
+    // صف النيّة بيتكتب قبل ما الأداة تشتغل. لو العملية ماتت بعده، الصف بيفضل
+    // مفتوح والخطوة اللي بعد الاستكمال بتلاقيه وبتوقف.
+    let intentId = null;
+    try {
+      intentId = tasks.recordToolCall({ taskId: task.id, toolName: tool.name, args, risk, ok: false, error: 'intent', errorClass: 'pending', ms: 0 });
+    } catch (_) {}
     const started = Date.now();
     const ctx = {
       config, logger, db, tasks, task, chatId, tg,
@@ -195,10 +256,24 @@ function createAgent(deps) {
 
     if (lastError) {
       const cls = classifyError(lastError);
-      tasks.recordToolCall({
-        taskId: task.id, toolName: tool.name, args, risk, ok: false,
-        error: String(lastError.message).slice(0, 800), errorClass: cls, ms
-      });
+      // مهلة أو قتل في النص = النتيجة مش معروفة، مش فشل. لو سجلناها فشل، المحاولة
+      // الجاية هتعدي وتعمل العملية مرتين.
+      // فعل خطير من غير نتيجة = مش معروف. الأفعال المقروءة مش محتاجة الحاجز ده.
+      const unknownOutcome = risk >= 2 && isUnknownOutcome(lastError, cls);
+      const intentState = unknownOutcome ? 'intent' : null;
+      // نفس صف النيّة بيبقى هو سجل المحاولة: صف واحد لكل استدعاء، مش اتنين
+      if (intentId) {
+        if (intentState) {
+          try { tasks.markToolCall(intentId, { ok: false, error: 'intent', errorClass: 'unknown', ms }); } catch (_) {}
+        } else {
+          try { tasks.markToolCall(intentId, { ok: false, error: String(lastError.message).slice(0, 800), errorClass: cls, ms }); } catch (_) {}
+        }
+      } else {
+        tasks.recordToolCall({
+          taskId: task.id, toolName: tool.name, args, risk, ok: false,
+          error: String(lastError.message).slice(0, 800), errorClass: cls, ms
+        });
+      }
       const hint = cls === 'blocked'
         ? 'الموقع رفض الوصول. جرّب أداة تانية (browser_open) أو اطلب تدخل منه بـask_user.'
         : cls === 'auth'
@@ -208,9 +283,16 @@ function createAgent(deps) {
     }
 
     const content = truncate(result.text, 8000);
-    const callRowId = tasks.recordToolCall({
-      taskId: task.id, toolName: tool.name, args, risk, ok: true, error: null, errorClass: null, ms
-    });
+    // النيّة بتتقفل بنجاح وهي نفسها السجل: من اللحظة دي الفعل مسجل كمنفذ
+    let callRowId = intentId;
+    if (intentId) {
+      try { tasks.markToolCall(intentId, { ok: true, error: null, errorClass: null, ms }); } catch (_) { callRowId = null; }
+    }
+    if (!callRowId) {
+      callRowId = tasks.recordToolCall({
+        taskId: task.id, toolName: tool.name, args, risk, ok: true, error: null, errorClass: null, ms
+      });
+    }
     tasks.recordToolResult({ toolCallId: callRowId, taskId: task.id, content, truncated: content.length < result.text.length });
     tasks.setLastSuccess(task.id, `${tool.name}: ${summarize(result.text, 120)}`);
 
@@ -240,8 +322,6 @@ function createAgent(deps) {
     let researchNudged = false;
     // انحراف الشخصية: كلام صحبة/قعدة — البوت مساعد مش رفيق
     let personaNudged = false;
-    // إحالة لكلام قديم ومفيش عنه دليل: مرة نطلب منه يعترف، وبعدها بنقولها بإيدينا.
-    let recallNudged = false;
 
     // الاسترجاع قبل البرومبت: القليل اللي ليه علاقة بالرسالة دي بس — مش
     // آخر ٢٥ حقيقة ولا سكب كل الذاكرة. ولو مفيش، البرومبت بيقول "مفيش"
@@ -267,7 +347,7 @@ function createAgent(deps) {
           relevant,
           history: retrieval.history,
           recent: retrieval.recent,
-          missing: retrieval.missing
+          empty: retrieval.empty
         };
       } catch (err) {
         logger.warn('agent: الاسترجاع فشل — ' + err.message);
@@ -402,25 +482,6 @@ function createAgent(deps) {
           tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: سطر محايد بدل رد ملوّث', payload: { draft: draft.slice(0, 200) } });
           lastText = NEUTRAL;
           tasks.setStatus(task.id, 'done', { last_success: summarize(lastText, 200) });
-          return { text: lastText, status: 'done', taskId: task.id };
-        }
-        // حاجز الذاكرة: صاحبك بيشاور على كلام قديم بينكم، ومفيش عندنا أي حاجة
-        // عنه — لا في الذاكرة ولا في السجل. الرد الصح واحد: يقول كده. الرد
-        // اللي بيكمّل بثقة هو بالظبط العيب اللي البوت بيتعمل عشانه.
-        if (retrieval && retrieval.missing && !admitsNotKnowing(draft)) {
-          if (!recallNudged) {
-            recallNudged = true;
-            logger.warn('agent: إحالة لكلام قديم من غير دليل — طلب اعتراف');
-            messages.push({
-              role: 'user',
-              content: 'صاحبك بيشاور على كلام قديم بينكم ("اللي قلتلك عليه" أو زيها)، ومفيش عندك أي حاجة عنه — لا في الذاكرة ولا في الكلام القديم. متقولش "زي ما اتفقنا" ولا تختلق تفاصيل. ردك: سطر واحد يقول إن الكلام ده مش معاك، وتسأله يوضّح.'
-            });
-            tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: إحالة لكلام قديم من غير دليل', payload: { draft: draft.slice(0, 200) } });
-            continue;
-          }
-          // المرة التانية: السطر الصريح بيتبعت بإيدينا. مش تخمين، ومش سكوت.
-          lastText = recall ? recall.notFoundLine(userText || '') : 'الكلام ده مش معايا. قولي إنت كنت بتتكلم عن إيه.';
-          tasks.setStatus(task.id, 'done', { last_success: 'مفيش دليل على الكلام القديم' });
           return { text: lastText, status: 'done', taskId: task.id };
         }
         // شبكة أمان للأرقام: sysinfo هي الطريقة الصح، بس لو الموديل ادّعى أرقام
@@ -616,4 +677,4 @@ function createAgent(deps) {
   return { run, executeTool };
 }
 
-module.exports = { createAgent, withTimeout, buildToolContent, storableMessage, pruneImages, MAX_IMAGES_PER_TURN, IMAGE_PLACEHOLDER };
+module.exports = { createAgent, withTimeout, isUnknownOutcome, outcomeIsKnown, buildToolContent, storableMessage, pruneImages, MAX_IMAGES_PER_TURN, IMAGE_PLACEHOLDER };

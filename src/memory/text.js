@@ -10,7 +10,9 @@
 // تشكيل + تطويل. التطويل (ـ) بيتكتب جوه الكلمة وبيخلّي "محمـد" مش "محمد".
 const DIACRITICS = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g;
 
-// كلمات الحشو: لو سيبناها، أي سؤال عن أي حاجة بيطابق أي حاجة.
+// كلمات الحشو: دي ميكانيكا البحث المحلي بس — بتحدد ترتيب المطابقة، ومفيش
+// أي قرار في البوت بيتاخد من القايمة دي. مين بيسأل عن إيه = الموديل.
+// (قايمة كلمات لتصفية الضجيج من الفهرسة، مش قاعدة معنى.)
 // (ضمير + حرف جر + أداة ربط، مصري وفصحى وإنجليزي)
 const STOP = new Set([
   'من', 'في', 'على', 'علي', 'عن', 'الي', 'اللي', 'ان', 'انه', 'انها', 'انا', 'انت', 'انتي',
@@ -114,29 +116,4 @@ function overlap(queryTokens, docTokens, idf) {
   return score * (0.35 + 0.65 * coverage);
 }
 
-// إحالة لكلام قديم بينّا إحنا الاتنين: "اللي قلتلك عليه"، "زي ما اتفقنا"،
-// "نفس اللي عملته امبارح". ده مش طلب بحث، ده إحالة لكلام مشترك — ولو مفيش
-// كلام مشترك، الصح إننا نقول كده بدل ما نخمّن.
-const SHARED_REFERENCE = /((اللي|الي)\s*(قلتلك|قولتلك|اتكلمنا\s*عليه|كنا\s*فيه|عملناه|عملته|اتفقنا\s*عليه|اتفقنا)|(زي|زى|نفس)\s*(اللي|الي)?\s*(ما|اللي)?\s*(قلت|قولت|عملت|اتفقنا|اتكلمنا)|(قولت|قلت)\s*ليا\s*(امبارح|قبل)|اتفقنا\s*(امبارح|قبل\s*كده|قبل\s*كدا)|(what|that)\s+i\s+(told|said)|as\s+(i|we)\s+(said|agreed)|we\s+agreed|last\s+time\s+(we|i)|(the|that)\s+(thing|stuff)\s+(i|we)\s+(told|did))/i;
-
-// إحالة زمنية عامة (امبارح، من شوية). لوحدها مش دليل إنه بيتكلم عن كلام
-// بينّا، فمش بنبني عليها حكم "مش فاهم" — بس بنستخدمها ندوّر أوسع.
-const TIME_REFERENCE = /(امبارح|امس|المشاريه|من\s*شويه|من\s*شوية|لسه\s*شويه|قبل\s*كده|قبل\s*كدا|yesterday|earlier\s+today|last\s+night)/i;
-
-function looksLikePastReference(text) {
-  const t = normalizePreserving(text);
-  return SHARED_REFERENCE.test(t) || TIME_REFERENCE.test(t);
-}
-
-// الإحالة اللي بتفرض حكم صريح: كلام مشترك بينّا.
-function looksLikeSharedReference(text) {
-  return SHARED_REFERENCE.test(normalizePreserving(text));
-}
-
-// normalizePreserving: للكشف بس — بنشيل التشكيل ونوحّد الهمزات، من غير ما
-// نلمس المسافات أو نطبّع الحروف اللي الكلام بيعتمد عليها.
-function normalizePreserving(text) {
-  return String(text == null ? '' : text).replace(DIACRITICS, '').replace(/[أإآ]/g, 'ا');
-}
-
-module.exports = { normalize, stem, tokens, unique, idfOf, overlap, looksLikePastReference, looksLikeSharedReference, STOP, DIACRITICS };
+module.exports = { normalize, stem, tokens, unique, idfOf, overlap, STOP, DIACRITICS };

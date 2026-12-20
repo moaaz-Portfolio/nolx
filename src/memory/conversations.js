@@ -1,6 +1,7 @@
 'use strict';
 const now = () => new Date().toISOString();
 const { tokens, idfOf, overlap } = require('./text');
+const secrets = require('../security/secrets');
 
 function createConversations(db) {
   const api = {
@@ -38,8 +39,11 @@ function createConversations(db) {
     },
 
     addMessage({ conversationId, chatId, role, content }) {
+      // حاجز أخير قبل التخزين: المحتوى ده بيتبعت للموديل في كل دور جاي، فأي سر
+      // فيه بيتشال هنا كمان — مش بس في الرسالة الداخلة.
+      const safe = secrets.redact(String(content == null ? '' : content)).text;
       const r = db.run('INSERT INTO messages (conversation_id, chat_id, role, content, created_at) VALUES (?,?,?,?,?)',
-        [conversationId, String(chatId), role, String(content == null ? '' : content), now()]);
+        [conversationId, String(chatId), role, safe, now()]);
       return r.lastInsertRowid;
     },
 

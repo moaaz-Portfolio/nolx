@@ -374,9 +374,11 @@ function migrate(db) {
   addColumn('open_loops', 'declined INTEGER NOT NULL DEFAULT 0');
   // الشغل الطويل: القناة اللي الشغل جاي منها
   addColumn('jobs', "channel TEXT NOT NULL DEFAULT 'telegram'");
-  // حقائق النظام القديم بتنتقل للذاكرة الجديدة مرة واحدة، بدل ما تتساب ورا
-  migrateFactsIntoMemories(db);
+  // الترتيب مهم: التنضيف الأول، وبعدين النقل. لو النقل اشتغل قبل التنضيف،
+  // كل سطر مكرر في الجدول القديم بيتحول لحقيقة شغالة في الذاكرة الجديدة —
+  // تلات قيم مختلفة لنفس السؤال، وكلها active، ومفيش حاجة بتحل محل حاجة.
   ensureFactsUnique(db);
+  migrateFactsIntoMemories(db);
 }
 
 // الجدول القديم كان بيدوّر على المفتاح وبعدها بيضيف — عمليتين في نفس الوقت
@@ -396,7 +398,13 @@ function migrateFactsIntoMemories(db) {
   try {
     const flag = db.get("SELECT v FROM sessions WHERE k = 'memory:migrated_facts'");
     if (flag) return;
-    const rows = db.all('SELECT key, value, kind, source, created_at FROM memory_records ORDER BY id ASC LIMIT 500');
+    // سطر واحد بس لكل مفتاح: الأحدث. أي نسخة أقدم اتمسحت في ensureFactsUnique،
+    // ولو القاعدة جاية من مكان تاني وفيها تكرار، الشرط ده بيمنع النقل المكرر.
+    const rows = db.all(
+      `SELECT key, value, kind, source, created_at FROM memory_records
+       WHERE id IN (SELECT MAX(id) FROM memory_records GROUP BY key)
+       ORDER BY id ASC LIMIT 500`
+    );
     for (const row of rows) {
       const subject = String(row.key || '').trim().slice(0, 80);
       const body = String(row.value || '').trim().slice(0, 1200);
@@ -499,6 +507,9 @@ function open(file) {
   initSchemaWithRetry(db);
   // البوت بيقرا ده عشان يقول لصاحبه مرة واحدة إن القاعدة اتغيرت
   db.corruption = corruption;
+  // اللي اتخزن قبل ما حاجز الأسرار يتعمل بيتنضف مرة واحدة هنا: رسالة فيها
+  // توكن كانت بتفضل تتبعت للموديل كل دور. التقرير أرقام بس.
+  try { db.secretScrub = require('../security/secrets').scrubStoredSecrets(db); } catch (_) { db.secretScrub = null; }
   return db;
 }
 

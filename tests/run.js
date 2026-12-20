@@ -3797,7 +3797,260 @@ module.exports = {
     }
   });
 
-  await test('١٢٤. الذاكرة: القيمة الجديدة بتحل محل القديمة من غير ما تمسح تاريخها', async () => {
+  await test('١٢٤. فعل خطير بدأ ومخلصش مبيتنفذش تاني لوحده بعد استكمال', async () => {
+    const { createAgent } = require('../src/ai/agent');
+    const store = openStore(path.join(tmpdir('intent-'), 'i.db'));
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    let ran = 0;
+    const tool = { name: 'pay_invoice', risk: 3, parameters: { type: 'object', properties: {} }, handler: async () => { ran++; return 'دفعت'; } };
+    const registry = { get: (n) => (n === 'pay_invoice' ? tool : undefined), schemas: () => [], list: () => [tool] };
+    const task = store.tasks.create({ chatId: '111', objective: 'ادفع', grantLevel: 1 });
+    store.db.run(
+      "INSERT INTO tool_calls (task_id, tool_name, args_json, risk, ok, error, error_class, created_at) VALUES (?,?,?,?,?,?,?,?)",
+      [task.id, 'pay_invoice', '{}', 3, 0, 'intent', 'pending', new Date().toISOString()]
+    );
+
+    const outDir = tmpdir('intent-out-');
+    const agent = createAgent({
+      config: {
+        limits: { maxSteps: 1, maxMinutes: 5, maxSameCallRepeats: 3 },
+        permissions: { defaultGrant: 3 }, budget: {},
+        storage: { output: outDir, sandbox: path.join(outDir, 'sandbox') }
+      },
+      logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+      provider: null, registry, approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+      tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} },
+      ask: async () => ({ ok: false })
+    });
+    const res = await agent.executeTool({ task, tool, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(ran, 0, 'الأداة اتنفذت رغم إن فيه نيّة مفتوحة');
+    assert.ok(/ما اتأكدش إنه خلص/.test(String(res.text)), String(res.text).slice(0, 160));
+    assert.strictEqual(res.blocked, true);
+    // الرسالة اللي بتوصل له لازم تقول الحقيقة، مش «مردتش على طلب موافقة» عمره ما اتبعت
+    assert.strictEqual(res.blockedReason, 'unknown_outcome', 'السبب لازم يبان عشان الرسالة متبقاش كدبة');
+    const copy = require('../src/bot/copy');
+    assert.ok(!/مردتش على طلب الموافقة/.test(copy.agent.blockedApproval({ reason: res.blockedReason })), 'مفيش طلب موافقة اتبعت أصلاً');
+
+    // «اعتبره خلص» معناها ميتنفذش. الصف بيتقفل، والاستدعاء اللي بعده بيترفض —
+    // قبل كده كان بيعدي وينفذ، فكلمة «خلص» كانت بتدفع تاني.
+    store.db.run("UPDATE tool_calls SET error = 'intent_resolved_done' WHERE task_id = ? AND error = 'intent'", [task.id]);
+    const settled = await agent.executeTool({ task, tool, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(ran, 0, '«اعتبره خلص» نفّذت الفعل — ده بالظبط اللي كان بيحصل غلط');
+    assert.strictEqual(settled.blocked, true, 'لازم يترفض مش يتنفذ');
+    assert.strictEqual(settled.blockedReason, 'settled_done', String(settled.text).slice(0, 160));
+    assert.ok(!String(settled.text).includes('دفعت'), 'مفيش تنفيذ: ' + String(settled.text).slice(0, 160));
+
+    // «أعيده» هو الفرع الوحيد اللي بينفذ — مرة واحدة بس
+    store.db.run("UPDATE tool_calls SET error = 'intent_resolved_retry' WHERE task_id = ? AND error = 'intent_resolved_done'", [task.id]);
+    const after = await agent.executeTool({ task, tool, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(ran, 1, 'بعد «أعيده» لازم الفعل يتنفذ مرة واحدة');
+    assert.ok(String(after.text).includes('دفعت'), String(after.text).slice(0, 120));
+
+    // والنجاح بيقفل صف النيّة: مفيش نيّة مفتوحة تفضل وراه
+    const open = store.db.get("SELECT count(*) AS n FROM tool_calls WHERE task_id = ? AND error = 'intent'", [task.id]);
+    assert.strictEqual(Number(open.n), 0, 'النيّة فضلت مفتوحة بعد نجاح الفعل');
+    const done = store.db.get("SELECT count(*) AS n FROM tool_calls WHERE task_id = ? AND tool_name = 'pay_invoice' AND ok = 1", [task.id]);
+    assert.strictEqual(Number(done.n), 1, 'سجل واحد ناجح لكل استدعاء');
+
+    // ٢) مهلة البوت نفسه (withTimeout) = نتيجة مش معروفة، مش فشل. ده المسار
+    // اللي كان بيسمح بمحاولة تانية تدفع تاني، لأن الرسالة عربية والتصنيف كان
+    // بيدور على كلمة إنجليزية.
+    const slowRan = [];
+    const slowStarts = [];
+    const slowTool = {
+      name: 'slow_pay', risk: 3, description: 'دفع بطيء',
+      schema: { type: 'object', properties: {}, additionalProperties: false },
+      // بنعد الدخول مش الخروج: «مابدأش» هي اللي مطلوبة، مش «ماكملش»
+      handler: () => { slowStarts.push(1); return new Promise((resolve) => setTimeout(() => { slowRan.push(1); resolve({ text: 'دفعت' }); }, 4000)); }
+    };
+    const agent2 = createAgent({
+      config: {
+        limits: { toolTimeoutMs: 80, maxSameCallRepeats: 5, maxRetriesPerMethod: 2, maxSteps: 5 },
+        storage: { output: outDir, sandbox: path.join(outDir, 'sandbox') }
+      },
+      logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+      provider: null, registry: { get: () => slowTool }, approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+      tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} },
+      ask: async () => ({ ok: false })
+    });
+    const task2 = store.tasks.create({ chatId: '111', objective: 'ادفع الفاتورة ببطء' });
+    const first = await agent2.executeTool({ task: task2, tool: slowTool, args: { n: 1 }, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(first.ok, false, 'المهلة مش نجاح');
+    const intentRow = store.db.get("SELECT id, error, error_class FROM tool_calls WHERE task_id = ? AND error = 'intent' ORDER BY id DESC LIMIT 1", [task2.id]);
+    assert.ok(intentRow, 'المهلة قفلت صف النيّة كفشل — ده اللي بيسمح بدفعة تانية');
+    const second = await agent2.executeTool({ task: task2, tool: slowTool, args: { n: 1 }, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(second.blocked, true, 'محاولة تانية بعد مهلة لازم تترفض: ' + String(second.text).slice(0, 160));
+    assert.strictEqual(second.blockedReason, 'unknown_outcome', String(second.blockedReason));
+    assert.strictEqual(slowStarts.length, 1, 'الأداة اتدخلت أكتر من مرة رغم إننا مش عارفين نتيجتها: ' + slowStarts.length);
+
+    // ٣) أداة بترمي مهلة بكلامها هي، مش من withTimeout. مش قايمة كلمات: أي
+    // استثناء من فعل خطير = مفيش نتيجة = مش معروف، إلا لو قال noEffect.
+    const ownStarts = [];
+    const ownTimeout = {
+      name: 'own_timeout', risk: 3, description: 'مهلة من الأداة نفسها',
+      schema: { type: 'object', properties: {}, additionalProperties: false },
+      handler: () => {
+        ownStarts.push(1);
+        if (ownStarts.length === 1) throw new Error('المتصفح استنى على الصفحة كتير ومردش');
+        return { text: 'دفعت' };
+      }
+    };
+    const agent3 = createAgent({
+      config: {
+        limits: { toolTimeoutMs: 5000, maxSameCallRepeats: 5, maxRetriesPerMethod: 2, maxSteps: 5 },
+        storage: { output: outDir, sandbox: path.join(outDir, 'sandbox') }
+      },
+      logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+      provider: null, registry: { get: () => ownTimeout }, approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+      tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} },
+      ask: async () => ({ ok: false })
+    });
+    const task3 = store.tasks.create({ chatId: '111', objective: 'مهلة الأداة' });
+    const of = await agent3.executeTool({ task: task3, tool: ownTimeout, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(of.ok, false, 'الأداة رمت، مش نجاح');
+    const row3 = store.db.get("SELECT error FROM tool_calls WHERE task_id = ? AND error = 'intent' ORDER BY id DESC LIMIT 1", [task3.id]);
+    assert.ok(row3, 'خطأ الأداة قفل صف النيّة كفشل — المهلة بكلام الأداة لازم تبقى مجهولة');
+    const os2 = await agent3.executeTool({ task: task3, tool: ownTimeout, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(os2.blocked, true, 'محاولة تانية بعد خطأ مش معروف لازم تترفض: ' + String(os2.text).slice(0, 160));
+    assert.strictEqual(ownStarts.length, 1, 'الأداة اتنفذت تاني بعد خطأ مش معروف: ' + ownStarts.length);
+
+    // وأداة بتقول إنها ما عملتش حاجة (noEffect) مسموح تتعاد — التصنيف بالفئة مش بالكلام
+    const safeStarts = [];
+    const noEffectTool = {
+      name: 'no_effect', risk: 3, description: 'اتأكدت إنها ما عملتش حاجة',
+      schema: { type: 'object', properties: {}, additionalProperties: false },
+      handler: () => {
+        safeStarts.push(1);
+        if (safeStarts.length === 1) { const e = new Error('الوسائط ناقصة'); e.noEffect = true; throw e; }
+        return { text: 'دفعت' };
+      }
+    };
+    const agent4 = createAgent({
+      config: {
+        limits: { toolTimeoutMs: 5000, maxSameCallRepeats: 5, maxRetriesPerMethod: 1, maxSteps: 5 },
+        storage: { output: outDir, sandbox: path.join(outDir, 'sandbox') }
+      },
+      logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+      provider: null, registry: { get: () => noEffectTool }, approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+      tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} },
+      ask: async () => ({ ok: false })
+    });
+    const task4 = store.tasks.create({ chatId: '111', objective: 'noEffect' });
+    await agent4.executeTool({ task: task4, tool: noEffectTool, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    const openRow = store.db.get("SELECT count(*) AS n FROM tool_calls WHERE task_id = ? AND error = 'intent'", [task4.id]);
+    assert.strictEqual(Number(openRow.n), 0, 'noEffect كان المفروض يتسجل فشل معروف مش نيّة مفتوحة');
+    const again4 = await agent4.executeTool({ task: task4, tool: noEffectTool, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.ok(!again4.blocked, 'noEffect المفروض يسمح بمحاولة تانية: ' + String(again4.text).slice(0, 120));
+    store.db.close();
+  });
+
+  await test('١٢٥. سر اتكتب في الشات مبيتخزنش ومبيتبعتش للموديل، وصاحبه بيتبلغ كل مرة', async () => {
+    const { redact } = require('../src/security/secrets');
+    const copy = require('../src/bot/copy');
+
+    // ١) الحاجز نفسه: كل شكل سر معروف بيتشال، والنص العادي مبيتلمسش
+    const TOKEN = '7123456789:AAHfakeTokenValueForTestOnly_1234567890';
+    const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';
+    const cases = [
+      [`التوكن بتاعي ${TOKEN} خليه`, 'telegram-token'],
+      [`المفتاح sk-proj-abcdefghijklmnopqrstuvwxyz123456`, 'api-key'],
+      [`ده توكن جيت هاب ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789`, 'github-token'],
+      [`التوكن ${JWT}`, 'jwt'],
+      [`كلمة السر بتاع الراوتر: hunter2secret`, 'labeled-secret'],
+      [`الباسورد = Pa55w0rd!x`, 'labeled-secret'],
+      [`الكارت 4111 1111 1111 1111 خلاص`, 'card-number'],
+      ['-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----', 'private-key']
+    ];
+    for (const [input, kind] of cases) {
+      const out = redact(input);
+      assert.ok(out.changed, `مش اتشال: ${kind}`);
+      assert.ok(out.kinds.includes(kind), `النوع غلط لـ ${kind}: ${out.kinds.join(',')}`);
+      assert.ok(!out.text.includes(TOKEN) && !out.text.includes('sk-proj-') && !out.text.includes('ghp_')
+        && !out.text.includes('hunter2secret') && !out.text.includes('Pa55w0rd') && !out.text.includes('4111')
+        && !out.text.includes('MIIEowIBAAKCAQEA'), `القيمة فضلت في النص: ${out.text.slice(0, 120)}`);
+    }
+    // الاسم بيفضل، القيمة بتتشال — الرسالة تفضل مفهومة
+    assert.ok(redact('كلمة السر بتاع الراوتر: hunter2secret').text.includes('كلمة السر'), 'الاسم لازم يفضل');
+    // النص العادي مبيتلمسش: رقم موبايل، تاريخ، رقم طلب
+    for (const safe of ['موبايلي 01012345678', 'ميعادنا 2026-12-20 الساعة 9', 'الأوردر رقم 1234567890123',
+      'الحساب 1002003004005', 'كلمني على 011156323742']) {
+      const out = redact(safe);
+      assert.strictEqual(out.changed, false, `اتشال بالغلط: ${safe} -> ${out.text}`);
+    }
+
+    // ٢) من أول الباب: رسالة فيها توكن
+    const { createHandler } = require('../src/bot/handler');
+    const store = openStore(path.join(tmpdir('secret-'), 'nolx.db'));
+    const sent = [];
+    const quiet2 = { info() {}, warn() {}, error() {}, debug() {} };
+    const channels = {
+      sendMessage: async (chat, text) => { sent.push(text); return { message_id: 1 }; },
+      sendChatAction: async () => {},
+      supportsButtons: () => true
+    };
+    let modelSaw = null;
+    const handler = createHandler({
+      config: { permissions: { defaultGrant: 2, approvalTimeoutSec: 60, askTimeoutSec: 60 }, limits: { maxMinutes: 5 }, progress: { minEditMs: 0 }, notifyProgress: false, telegram: { ownerId: '111' } },
+      logger: quiet2, db: store.db, tasks: store.tasks, conversations: store.conversations,
+      facts: store.facts, cost: {}, registry: {}, recovery: store.recovery, approvals: { audit() {}, gate: async () => ({ allowed: true }) },
+      agent: {
+        run: async ({ chatId }) => {
+          // ده اللي الموديل بيشوفه فعلاً في الدور اللي بعده
+          modelSaw = store.conversations.messages(chatId, 20).map((m) => m.content).join('\n');
+          return { text: 'تمام' };
+        }
+      },
+      channels, commands: { handle: async () => null, HELP: '' },
+      progress: { begin: () => ({ status: async () => {}, finish: async () => {}, fail: async () => {} }) },
+      human: { has: () => false, resolve() {} }
+    });
+
+    const chatId = '111';
+    await handler.handleInbound({ chatKey: chatId, fromId: '111', text: `ابحث عن التوكن ${TOKEN} وقولي ده بتاع إيه`, isOwner: true });
+    await sleep(80);
+    const stored = store.conversations.messages(chatId, 20);
+    const storedText = stored.map((m) => m.content).join('\n');
+    assert.ok(!storedText.includes(TOKEN), 'التوكن اتخزن في المحادثة: ' + storedText.slice(0, 120));
+    assert.ok(storedText.includes('[قيمة سرية اتشالت]'), 'لازم يبان إن فيه حاجة اتشالت');
+    const task = store.tasks.current(chatId);
+    assert.ok(task, 'الطلب المفروض يعمل مهمة');
+    assert.ok(!String(task.objective).includes(TOKEN), 'التوكن دخل هدف المهمة: ' + String(task.objective).slice(0, 120));
+    if (modelSaw !== null) assert.ok(!modelSaw.includes(TOKEN), 'التوكن وصل للموديل');
+    const notices = sent.filter((t) => t.includes('شيلت من رسالتك'));
+    assert.strictEqual(notices.length, 1, 'إشعار واحد بس: ' + JSON.stringify(sent));
+    assert.ok(!notices[0].includes(TOKEN), 'الإشعار نفسه فيه التوكن');
+
+    // ٣) رسالة تانية فيها سر تاني: إشعار تاني برضه — السكوت عن التانية معناه إنه
+    // بيسرب من غير ما يعرف
+    await handler.handleInbound({ chatKey: chatId, fromId: '111', text: 'ابحث عن الجيت هاب ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 برضه', isOwner: true });
+    await sleep(80);
+    assert.strictEqual(sent.filter((t) => t.includes('شيلت من رسالتك')).length, 2, 'التانية عدت في سكوت: ' + JSON.stringify(sent.filter((t) => t.includes('شيلت'))));
+    const audits = store.db.all("SELECT detail FROM audit_log WHERE action = 'secret.redacted'");
+    assert.strictEqual(audits.length, 2, 'كل مرة لازم تتسجل: ' + audits.length);
+    for (const a of audits) assert.ok(!String(a.detail).includes(TOKEN) && !String(a.detail).includes('ghp_'), 'السجل فيه قيمة: ' + a.detail);
+
+    // ٤) اللي اتخزن قبل الحاجز بيتنضف وقت فتح القاعدة
+    store.db.run("INSERT INTO messages (conversation_id, chat_id, role, content, created_at) VALUES (?,?,?,?,?)",
+      [1, chatId, 'user', `سر قديم ${TOKEN}`, new Date().toISOString()]);
+    store.db.close();
+    const dbFile = path.join(tmpdir('secret-scrub-'), 'nolx.db');
+    const first = openStore(dbFile);
+    first.db.run("INSERT INTO messages (conversation_id, chat_id, role, content, created_at) VALUES (?,?,?,?,?)",
+      [1, '111', 'user', `سر قديم ${TOKEN}`, new Date().toISOString()]);
+    first.db.run("INSERT INTO tasks (chat_id, objective, status, created_at, updated_at) VALUES (?,?,?,?,?)",
+      ['111', `اعمل حاجة بـ ${TOKEN}`, 'done', new Date().toISOString(), new Date().toISOString()]);
+    first.db.close();
+    const reopened = openStore(dbFile);
+    assert.ok(reopened.db.secretScrub && reopened.db.secretScrub.total >= 2, 'التنضيف ماجاش: ' + JSON.stringify(reopened.db.secretScrub));
+    const after = reopened.db.all('SELECT content FROM messages');
+    for (const r of after) assert.ok(!String(r.content).includes(TOKEN), 'سر قديم فضل في المحادثة: ' + r.content);
+    const obj = reopened.db.all('SELECT objective FROM tasks');
+    for (const r of obj) assert.ok(!String(r.objective).includes(TOKEN), 'سر قديم فضل في هدف مهمة: ' + r.objective);
+    assert.ok(copy.services.secretsScrubbed.includes('غيّره'), 'رسالة التنضيف لازم تقول له يغيّره');
+    reopened.db.close();
+  });
+
+  await test('١٢٦. الذاكرة: القيمة الجديدة بتحل محل القديمة من غير ما تمسح تاريخها', async () => {
     const dir = tmpdir('mem-');
     const st = openMemoryStore(path.join(dir, 'm.db'));
     const first = st.memory.remember({ subject: 'قرار_الاستضافة', body: 'اختار Vast.ai للساعة', kind: 'decision' });
@@ -3816,8 +4069,7 @@ module.exports = {
     assert.ok(bodies.includes('Railway'), 'الجديد لازم يبقى في البرومبت');
     assert.ok(!bodies.includes('Vast.ai'), 'القديم مينفعش يتخانق مع الجديد في البرومبت');
     st.db.close();
-  });
-  await test('١٢٥. قناة تانية: اللي قاله على واتساب بيتلاقى وهو بيكتب على تليجرام', async () => {
+  });  await test('١٢٧. قناة تانية: اللي قاله على واتساب بيتلاقى وهو بيكتب على تليجرام', async () => {
     const dir = tmpdir('mem-');
     const st = openMemoryStore(path.join(dir, 'm.db'));
     const wa = st.conversations.openConversation({ chatId: '201017545857@s.whatsapp.net' });
@@ -3837,8 +4089,7 @@ module.exports = {
     assert.strictEqual(fromOther.items[0].sameChat, false, 'ولازم يبان إنه من شات تاني');
     assert.ok(String(fromOther.items[0].content).includes('باب اللوق'));
     st.db.close();
-  });
-  await test('١٢٦. الالتقاط التلقائي: اللي اتعمل واللي فشل بيتكتبوا من غير موديل', async () => {
+  });  await test('١٢٨. الالتقاط التلقائي: اللي اتعمل واللي فشل بيتكتبوا من غير موديل', async () => {
     const dir = tmpdir('mem-');
     const st = openMemoryStore(path.join(dir, 'm.db'));
     st.memory.captureTask({
@@ -3859,8 +4110,7 @@ module.exports = {
     st.memory.captureTask({ chatId: '111', objective: 'تمام', reply: 'تمام', status: 'done', casual: true });
     assert.strictEqual(st.memory.stats().byKind.event || 0, before, 'كلام عادي ميتخزنش كحدث');
     st.db.close();
-  });
-  await test('١٢٧. التقليم مابيمسحش القرارات ولا المعلّق — الأحداث بس', async () => {
+  });  await test('١٢٩. التقليم مابيمسحش القرارات ولا المعلّق — الأحداث بس', async () => {
     const dir = tmpdir('mem-');
     const st = openMemoryStore(path.join(dir, 'm.db'), { memory: { maxActive: 20, maxAgeDays: 1 } });
     st.memory.remember({ subject: 'قرار_الدفع', body: 'هيدفع بفيزا الراجل مش بكارت دولار', kind: 'decision' });
@@ -3875,8 +4125,7 @@ module.exports = {
     assert.ok(subjects.includes('معلّق_الخاتم'), 'المعلّق لازم يعيش: ' + JSON.stringify(subjects));
     assert.ok(subjects.filter((x) => x.startsWith('حدث')).length <= 20, 'الأحداث هي اللي بتتقلم: ' + subjects.length);
     st.db.close();
-  });
-  await test('١٢٨. القناة بتتحدّث: نفس الهوية بقت من قناة تانية', async () => {
+  });  await test('١٣٠. القناة بتتحدّث: نفس الهوية بقت من قناة تانية', async () => {
     const dir = tmpdir('mem-');
     const st = openMemoryStore(path.join(dir, 'm.db'));
     const first = st.conversations.ensureUser({ externalId: '555', channel: 'telegram' });
@@ -3884,8 +4133,7 @@ module.exports = {
     const again = st.conversations.ensureUser({ externalId: '555', channel: 'whatsapp' });
     assert.strictEqual(again.channel, 'whatsapp', 'القناة الجديدة لازم تتسجل مش تفضل القديمة');
     st.db.close();
-  });
-  await test('١٢٩. الحقائق القديمة: كتابة واحدة لكل مفتاح حتى لو اتكتبت مرتين', async () => {
+  });  await test('١٣١. الحقائق القديمة: كتابة واحدة لكل مفتاح حتى لو اتكتبت مرتين', async () => {
     const dir = tmpdir('mem-');
     const st = openMemoryStore(path.join(dir, 'm.db'));
     st.db.run('INSERT INTO memory_records (key, value, kind, created_at, updated_at) VALUES (?,?,?,?,?)',
@@ -3897,8 +4145,7 @@ module.exports = {
     assert.strictEqual(rows[0].value, 'القاهرة', 'القيمة الأحدث هي اللي تفضل');
     st.db.close();
   });
-
-  await test('١٣٠. التقليم مابيمسحش القرارات ولا المعلّق — الأحداث بس', async () => {
+  await test('١٣٢. التقليم مابيمسحش القرارات ولا المعلّق — الأحداث بس', async () => {
     const dir = tmpdir('mem-');
     const st = openMemoryStore(path.join(dir, 'm.db'), { memory: { maxActive: 20, maxAgeDays: 1 } });
     st.memory.remember({ subject: 'قرار_الدفع', body: 'هيدفع بفيزا الراجل مش بكارت دولار', kind: 'decision' });
@@ -3913,8 +4160,7 @@ module.exports = {
     assert.ok(subjects.includes('معلّق_الخاتم'), 'المعلّق لازم يعيش: ' + JSON.stringify(subjects));
     assert.ok(subjects.filter((x) => x.startsWith('حدث')).length <= 20, 'الأحداث هي اللي بتتقلم: ' + subjects.length);
     st.db.close();
-  });
-  await test('١٣١. القناة بتتحدّث: نفس الهوية بقت من قناة تانية', async () => {
+  });  await test('١٣٣. القناة بتتحدّث: نفس الهوية بقت من قناة تانية', async () => {
     const dir = tmpdir('mem-');
     const st = openMemoryStore(path.join(dir, 'm.db'));
     const first = st.conversations.ensureUser({ externalId: '555', channel: 'telegram' });
@@ -3922,8 +4168,7 @@ module.exports = {
     const again = st.conversations.ensureUser({ externalId: '555', channel: 'whatsapp' });
     assert.strictEqual(again.channel, 'whatsapp', 'القناة الجديدة لازم تتسجل مش تفضل القديمة');
     st.db.close();
-  });
-  await test('١٣٢. الحقائق القديمة: كتابة واحدة لكل مفتاح حتى لو اتكتبت مرتين', async () => {
+  });  await test('١٣٤. الحقائق القديمة: كتابة واحدة لكل مفتاح حتى لو اتكتبت مرتين', async () => {
     const dir = tmpdir('mem-');
     const st = openMemoryStore(path.join(dir, 'm.db'));
     st.db.run('INSERT INTO memory_records (key, value, kind, created_at, updated_at) VALUES (?,?,?,?,?)',
@@ -3934,8 +4179,7 @@ module.exports = {
     assert.strictEqual(rows.length, 1, 'مفتاح واحد = سطر واحد: ' + rows.length);
     assert.strictEqual(rows[0].value, 'القاهرة', 'القيمة الأحدث هي اللي تفضل');
     st.db.close();
-  });
-  await test('١٣٣. الذاكرة بتعيش بعد إعادة التشغيل: قرار اتاخد قبل القطع بيتفتكر بعده', async () => {
+  });  await test('١٣٥. الذاكرة بتعيش بعد إعادة التشغيل: قرار اتاخد قبل القطع بيتفتكر بعده', async () => {
     const dir = tmpdir('mem-bot-');
     const dbFile = path.join(dir, 'agent.db');
     const tg = await fakes.startFakeTelegram();
@@ -3970,24 +4214,23 @@ module.exports = {
       await tg.close();
       await model.close();
     }
-  });
-  await test('١٣٤. إعادة تشغيل بقاعدة فاضية: "اللي قلتلك عليه" بتقابل "مش معايا" مش تخمين', async () => {
+  });  await test('١٣٦. قاعدة فاضية: البرومبت بيقول "مفيش حاجة" كحقيقة، ومفيش كلام بيتقال بدل الموديل', async () => {
     const dir = tmpdir('mem-bot-');
     const dbFile = path.join(dir, 'agent.db');
     const tg = await fakes.startFakeTelegram();
-    // موديل بيخمّن بثقة مرتين ورا بعض — بالظبط العيب اللي بيتصلح
-    const confident = { role: 'assistant', content: 'أيوه زي ما قلتلك، الخطة كانت إننا نعمل سكريبت مزامنة الساعة ٣ ونرفعه على السيرفر.' };
-    const model = await fakes.startFakeModel([confident, confident, confident]);
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'تمام، شوفت السؤال.' }]);
     const bot = spawnBot(baseEnv({ TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile }), tg);
     await bot.ready;
     try {
       tg.pushMessage('اللي قلتلك عليه امبارح عن الخطة');
-      const reply = await tg.waitForSend((m) => String(m.text || '').includes('مش هخمّن') || String(m.text || '').includes('مش معايا'), 15000);
-      assert.ok(/مفيش عندي|مش معايا/.test(reply.text), 'الرد لازم يعترف: ' + reply.text);
-      assert.ok(!/زي ما قلتلك/.test(reply.text), 'مفيش تخمين في الرد النهائي: ' + reply.text);
-      // حاجز واحد على الأقل نادى الموديل تاني برسالة "مفيش عندك حاجة"
-      const nudged = model.state.requests.some((r) => JSON.stringify(r.messages).includes('مفيش عندك أي حاجة'));
-      assert.ok(nudged, 'لازم يبقى فيه تنبيه للموديل إنه مش فاكر');
+      const reply = await tg.waitForSend((m) => String(m.text || '').includes('شوفت السؤال'), 15000);
+      const prompt = JSON.stringify(model.state.requests[0].messages[0]);
+      // الحقيقة البنيوية: الاسترجاع رجع فاضي، والبرومبت بيقولها صريح
+      assert.ok(/مفيش عندك أي حاجة محفوظة/.test(prompt), 'البرومبت لازم يقول إن مفيش حاجة: ' + prompt.slice(0, 400));
+      assert.ok(!/ذاكرة دايمة|من الكلام القديم/.test(prompt), 'مفيش دليل بيتحط في البرومبت من العدم');
+      // والقرار قرار الموديل: الرد بيوصل زي ما هو، مفيش قايمة كلمات بتبدله
+      assert.ok(String(reply.text).includes('شوفت السؤال'), 'الرد بيوصل زي ما الموديل كتبه: ' + reply.text);
+      assert.strictEqual(model.state.served, 1, 'جولة واحدة: مفيش تنبيه بالكلمات بيعيد التوليد');
     } finally {
       debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 90))).slice(0, 800));
       await bot.stop();
@@ -3995,7 +4238,7 @@ module.exports = {
       await model.close();
     }
   });
-  await test('١٣٥. "نفس اللي عملته امبارح": الكلام القديم بيرجع للسياق من غير إعادة تشغيل', async () => {
+  await test('١٣٧. "نفس اللي عملته امبارح": الكلام القديم بيرجع للسياق من غير إعادة تشغيل', async () => {
     const dir = tmpdir('mem-bot-');
     const dbFile = path.join(dir, 'agent.db');
     const tg = await fakes.startFakeTelegram();
@@ -4031,6 +4274,45 @@ module.exports = {
       await model.close();
     }
   });
+  await test('١٣٨. قاعدة قديمة فيها تكرار: النقل بياخد سطر واحد لكل مفتاح، والأحدث', async () => {
+    const dir = tmpdir('mem-mig-');
+    const file = path.join(dir, 'old.db');
+    // قاعدة بالشكل القديم: نفس المفتاح بتلات قيم مختلفة، زي ما كان بيحصل
+    // لما البوت وعامل شغل يكتبوا في نفس الوقت.
+    const raw = require('../src/memory/database').openDatabase(file);
+    raw.exec(`CREATE TABLE memory_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, value TEXT NOT NULL,
+      kind TEXT DEFAULT 'fact', source TEXT, task_id INTEGER,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+    const ts = (m) => new Date(Date.now() - m * 60000).toISOString();
+    const ins = (k, v, m) => raw.run('INSERT INTO memory_records (key, value, kind, source, created_at, updated_at) VALUES (?,?,?,?,?,?)',
+      [k, v, 'fact', 'agent', ts(m), ts(m)]);
+    ins('client_phone', '01000000001', 30);
+    ins('client_phone', '01000000002', 20);
+    ins('client_phone', '01000000003', 10);
+    ins('timezone', 'Africa/Cairo', 5);
+    raw.close();
+
+    const db = require('../src/memory/database').open(file);
+    const { createMemory } = require('../src/memory/store');
+    const memory = createMemory({ db, config: {} });
+    const phone = db.all("SELECT * FROM memories WHERE subject = 'client_phone'");
+    const active = phone.filter((r) => r.status === 'active');
+    assert.strictEqual(active.length, 1, 'حقيقة واحدة شغالة لكل مفتاح: ' + JSON.stringify(phone.map((r) => [r.status, r.body])));
+    assert.strictEqual(active[0].body, '01000000003', 'الأحدث هو اللي يفضل: ' + active[0].body);
+    const tz = db.get("SELECT * FROM memories WHERE subject = 'timezone' AND status = 'active'");
+    assert.ok(tz && tz.body === 'Africa/Cairo', 'الباقي بينتقل زي ما هو');
+    // والبرومبت مايحملش تلات إجابات لنفس السؤال
+    const relevant = db.all("SELECT * FROM memories WHERE subject = 'client_phone' AND status = 'active'");
+    const prompt = require('../src/ai/prompts').buildSystemPrompt({
+      config: {}, facts: [], tools: [], memories: { standing: memory.standing(10), open: [], relevant, recent: [], history: [] }
+    });
+    const phoneLines = prompt.split('\n').filter((l) => l.includes('client_phone'));
+    assert.strictEqual(phoneLines.length, 1, 'سطر واحد عن التليفون في البرومبت: ' + JSON.stringify(phoneLines));
+    assert.ok(phoneLines[0].includes('01000000003'), 'والسطر ده فيه القيمة الأحدث');
+    db.close();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

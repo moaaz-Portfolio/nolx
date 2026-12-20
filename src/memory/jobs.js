@@ -145,7 +145,7 @@ function createJobs({ db, config, logger }) {
   function onOwnerMessage(chatId, text) {
     const chat = String(chatId);
     const rows = db.all("SELECT * FROM jobs WHERE status IN ('waiting_on_user','blocked') AND chat_id = ? ORDER BY id DESC", [chat]);
-    let taken = 0;
+    let target = null;
     for (const row of rows) {
       const last = Date.parse(row.last_heartbeat || row.updated_at || row.created_at || '');
       const parked = !Number.isFinite(last) || (Date.now() - last) > PARKED_MINUTES * 60000;
@@ -158,10 +158,13 @@ function createJobs({ db, config, logger }) {
         if (logger) logger.warn(`jobs: شغل #${row.id} كان واقف — اتقفل ومش هياخد الرسالة الجديدة`);
         continue;
       }
-      answer(row.id, text);
-      taken++;
+      if (!target) target = row;
     }
-    return taken;
+    // رسالة واحدة بترد على انتظار واحد بس (الأحدث من اللي لسه طازة). قبل كده
+    // كانت بتجاوب على كل الشغل الواقف مرة واحدة.
+    if (!target) return 0;
+    answer(target.id, text);
+    return 1;
   }
 
   // إعادة التشغيل: شغل كان شغال وقلبه وقف (التشغيل اللي قبله اتقطع) بيرجع

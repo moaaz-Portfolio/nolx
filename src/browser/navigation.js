@@ -207,6 +207,21 @@ async function detectBlock(page) {
   return { blocked: true, reason: `الصفحة فيها علامة حماية (${String(hit).slice(1, 40)})` };
 }
 
+// وصف العنصر اللي هيتضغط: اسمه زي ما قارئ الشاشة بيشوفه، ودوره، وفورم لو فيه.
+async function describeTarget(locator) {
+  try {
+    return await locator.evaluate((el) => {
+      const name = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '')
+        .replace(/\s+/g, ' ').trim().slice(0, 80);
+      const role = el.getAttribute('role') || el.tagName.toLowerCase();
+      const form = el.closest && el.closest('form');
+      return { name, role, formAction: form ? String(form.getAttribute('action') || '') : '' };
+    });
+  } catch (_) {
+    return { name: '', role: '', formAction: '' };
+  }
+}
+
 // هل فيه طبقة فوق العنصر (كوكيز/مودال) بتمنع الضغط؟ بترجع وصف الطبقة أو ''
 async function coveredBy(page, locator) {
   try {
@@ -428,4 +443,4 @@ async function pageSummary(page) {
   return { title, url, text, fields, nav, links };
 }
 
-module.exports = { goto, settle, detectBlock, coveredBy, findLocator, pageSummary, listFields, fieldsBlock, snapshot, treeBlock, siteNav, navBlock, pageLinks, linksBlock };
+module.exports = { goto, settle, detectBlock, coveredBy, describeTarget, findLocator, pageSummary, listFields, fieldsBlock, snapshot, treeBlock, siteNav, navBlock, pageLinks, linksBlock };

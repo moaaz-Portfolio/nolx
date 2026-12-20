@@ -45,12 +45,34 @@ const HELP = [
 ].join('\n');
 
 // ---------------------------------------------------------------- المحادثة
+// اسم النوع بالكلام العادي. القيمة نفسها مش بتظهر هنا أبداً.
+const KIND_WORDS = {
+  'private-key': 'مفتاح خاص',
+  'telegram-token': 'توكن بوت',
+  'github-token': 'توكن GitHub',
+  'api-key': 'مفتاح API',
+  'stripe-key': 'مفتاح دفع',
+  'google-key': 'مفتاح Google',
+  'aws-key': 'مفتاح AWS',
+  'slack-token': 'توكن Slack',
+  jwt: 'توكن دخول',
+  'labeled-secret': 'كلمة سر',
+  'card-number': 'رقم كارت'
+};
+const kindWord = (kind) => KIND_WORDS[kind] || 'حاجة سرية';
+
 const chat = {
   emptyMessage: 'مش وصلني نص. ابعته تاني، ولو معاك ملف ابعته في نفس الرسالة.',
   unknownCommand: (cmd) => `مش عارف الأمر "${cmd}". دي الأوامر اللي معايا:\n${HELP}`,
   commandFailed: 'الأمر ده وقع وأنا بنفذه. جربه تاني بعد شوية.',
   stopped: 'وقفتها.',
   mistake: 'تمام، مشيت عليها. مفيش حاجة مستنية منك.',
+  // رسالة كان فيها سر: بنقول إننا شلناه قبل ما يتسجل، وننصحه يغيّره لو كان
+  // حقيقي. مفيش أي جزء من القيمة في الرد.
+  secretRemoved: (kinds = []) => {
+    const what = kinds.length ? kinds.map(kindWord).join('، ') : 'حاجة سرية';
+    return `شيلت من رسالتك ${what} قبل ما تتسجل. مش هتتحفظ ولا هتتبعت لحد، ولو أي واحدة منها كان سر حقيقي غيّره من مكانه.`;
+  },
   answerAck: 'وصلني، بكمّل…',
   accessDenied: 'مش مسموح.',
   // تأكيد استلام طلب جديد. الحالة بتتقال زي ما هي: شغال، مستني موافقة، أو فاضي.
@@ -259,6 +281,7 @@ const agent = {
   modelAuthError: 'الموديل رافض المفتاح. راجع MODEL_API_KEY في ملف الإعدادات، وبعدها ابعت الطلب تاني.',
   modelDown: 'الموديل مش راد دلوقتي. جرب تاني بعد شوية، والشغل اللي فات محفوظ.',
   blockedApproval: ({ reason = 'timeout' } = {}) => {
+    if (reason === 'unknown_outcome') return 'الفعل ده كان بدأ قبل كده وما اتأكدش إنه خلص — يعني يمكن يكون حصل فعلاً. مش هعيده لوحدي. قولّي: أعيده، ولا نعتبره خلص؟';
     if (reason === 'denied') return 'ماشي، مش هعملها. وقفت المهمة، ولو غيرت رأيك قولّي.';
     if (reason === 'send_failed') return 'مقدرتش أبعتلك طلب الموافقة، فوقفت قبل ما أعمل أي حاجة. جرب تاني.';
     return 'مردتش على طلب الموافقة، فقفلته ومش هعمل حاجة. لو لسه عايزها، قولّي وأنا أطلبه تاني.';
@@ -305,6 +328,10 @@ const services = {
     'قاعدة البيانات كانت تالفة في التشغيل ده، فبدأت واحدة جديدة نضيفة.',
     'اللي كان جواها مش موجود دلوقتي، ولو حصل تاني هقولك.'
   ].join('\n'),
+  secretsScrubbed: [
+    'كان فيه رسايل قديمة اتكتب فيها مفاتيح أو كلمات سر، وشيلتها من السجل.',
+    'لو أي واحد منها كان سر حقيقي، غيّره من مكانه — التسجيل القديم كان بيتبعت للموديل كل مرة.'
+  ].join('\n'),
   whatsappConnected: 'واتساب اتوصل. ابعت رسالتك عادي.',
   whatsappNewDevice: 'واتساب اتوصل، وجهاز جديد اتضاف.',
   pairingCode: ({ code = '', number = '' } = {}) => [
@@ -347,6 +374,7 @@ const SAMPLES = {
   'chat.fileDownloadFailed': { kind: 'الصورة', reason: 'timeout' },
   'chat.greetingWhileBusy': { objective: 'بحث' },
   'chat.askPrefix': { question: 'أي حساب؟' },
+  'chat.secretRemoved': { kinds: ['telegram-token'] },
   'commands.status': { objective: 'بحث', state: 'شغالة', steps: 3, toolCalls: 4, failed: 1, since: 'من ٣ دقايق', lastOk: 'فتحت الصفحة', lastError: 'الصفحة رفضت', pending: 'أبعت إيميل', openErrors: 1 },
   'commands.unstickDone': { jobs: 1, tasks: 1, approvals: 1 },
   'commands.historyRow': { objective: 'بحث', state: 'خلصت', when: 'من ساعة' },

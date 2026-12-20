@@ -141,21 +141,39 @@ async function main() {
     schemas: () => registryLib.schemas(loaded.tools),
     list: () => registryLib.list(loaded.tools)
   });
-  // الشغل في الخلفية مالوش قناة يسأل فيها: ask_user بيتشال من أدواته بدل ما
-  // يفضل يزوّد عدّاد أسئلة لسؤال عمره ما اتبعت لصاحبه.
+  // الشغل في الخلفية بيسأل صاحبه فعلًا: السؤال بيتبعت على الشات، والشغل
+  // بيستنى رده في الجدول (waiting_on_user)، وأول ما يرد بيكمّل من نفس الخطوة.
+  // قبل كده كان ask_user متشال من أدوات العامل والبرومبت لسه بيقوله استخدمه.
   const baseRegistry = measured.registry;
-  const registry = {
-    get: (name) => (name === 'ask_user' ? undefined : baseRegistry.get(name)),
-    schemas: () => baseRegistry.schemas().filter((s) => {
-      const name = (s && s.function && s.function.name) || (s && s.name) || '';
-      return name !== 'ask_user';
-    }),
-    list: () => baseRegistry.list().filter((t) => t && t.name !== 'ask_user')
+  const registry = baseRegistry;
+  const ASK_TIMEOUT_MS = 30 * 60 * 1000;
+  const askOwner = async (askChatId, question, timeoutMs) => {
+    const q = String(question || '').slice(0, 1000);
+    if (!q) return { ok: false, reason: 'empty' };
+    try {
+      await channels.sendMessage(String(askChatId || chatId), `❓ شغل #${job.id} مستني ردك:\n${q}\n\nابعت ردك هنا وأنا هكمّل من نفس الخطوة.`);
+    } catch (err) {
+      logger.warn(`worker: مقدرتش أبعت سؤال الشغل #${job.id} — ${err.message}`);
+      return { ok: false, reason: 'send_failed' };
+    }
+    jobs.waitForUser(job.id, q);
+    const until = Date.now() + Math.min(Number(timeoutMs) || ASK_TIMEOUT_MS, ASK_TIMEOUT_MS);
+    while (Date.now() < until) {
+      const row = jobs.get(job.id);
+      if (row && row.user_reply) {
+        jobs.resume(job.id);
+        logLine(`صاحبه رد على السؤال: ${String(row.user_reply).slice(0, 80)}`);
+        return { ok: true, value: row.user_reply };
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    jobs.resume(job.id);
+    return { ok: false, reason: 'timeout' };
   };
   const agent = createAgent({
     config, logger, db, tasks, facts, recovery, provider, registry, approvals,
     tg: channels, cost, loops, resume, asks, jobs,
-    ask: async () => ({ ok: false, reason: 'no_channel' })
+    ask: askOwner
   });
 
   // المهمة بتاعت الشغل: واحدة لكل شغل، عشان حماية "الفعل اللي اتنفذ خلاص"

@@ -3825,6 +3825,49 @@ module.exports = {
     search.resetRelevanceFallback();
   });
 
+  await test('١٢٧. شغل في الخلفية بيسأل صاحبه فعلًا ويكمّل من ردّه', async () => {
+    // قبل كده ask_user كان متشال من أدوات العامل والبرومبت لسه بيقوله استخدمه،
+    // فالسؤال كان بيرجع no_channel والشغل يقف أو يخترع.
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([async ({ messages }) => {
+      const users = messages.filter((m) => m.role === 'user').map((m) => String(m.content || ''));
+      const last = users[users.length - 1] || '';
+      const used = messages.some((m) => m.role === 'tool');
+      if (/بتشتغل على شغل في الخلفية/.test(last)) {
+        if (/اسم الفندق/.test(last)) return { role: 'assistant', content: 'اسم الفندق: نيل بلازا' };
+        if (!used) return fakes.toolCall('q1', 'ask_user', { question: 'اسم الفندق اللي أحجز فيه؟', timeout_sec: 120 });
+        return { role: 'assistant', content: 'خلصت الخطوة.' };
+      }
+      if (/اعمل شغل/.test(last) && !used) {
+        return fakes.toolCall('j1', 'start_job', { goal: 'حجز فندق', steps: ['اسأل صاحبك عن اسم الفندق', 'هات عنوان example.com'] });
+      }
+      return { role: 'assistant', content: 'تمام.' };
+    }]);
+    const dbFile = path.join(tmpdir('job-ask-'), 'a.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile,
+      NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0', JOBS_TICK_SEC: '1'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('اعمل شغل حجز فندق في الخلفية من خطوتين');
+      const q = await tg.waitForSend((m) => /مستني ردك/.test(String(m.text || '')), 40000);
+      assert.ok(/اسم الفندق/.test(String(q.text)), 'السؤال لازم يوصل بصيغته: ' + String(q.text).slice(0, 200));
+      tg.pushMessage('نيل بلازا');
+      const done = await tg.waitForSend((m) => /خلصت|وقفت الشغل/.test(String(m.text || '')), 60000);
+      assert.ok(/خلصت/.test(String(done.text)), 'الشغل لازم يخلص بعد الرد: ' + String(done.text).slice(0, 200));
+      const store = openStore(dbFile);
+      const job = store.db.get('SELECT status, step_index FROM jobs WHERE id = 1');
+      assert.strictEqual(job.status, 'done', 'حالة الشغل: ' + JSON.stringify(job));
+      store.db.close();
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 80))).slice(0, 700));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

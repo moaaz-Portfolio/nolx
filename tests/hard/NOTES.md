@@ -104,3 +104,7 @@ search.js now has one decision point: modelRelevance decides; `fallbackRelevance
 - FINDING (open): a background job cannot ask the owner anything — ask_user is removed from the worker's registry and `ask` returns no_channel, so `jobs.waitForUser` has no caller path from a question. The worker prompt still tells the model to use ask_user.
 - FINDING (open): there is no user command to cancel a running job. /stop cancels the task, not the job; jobs.cancel is only reached from the worker itself.
 - Reverted attempt: an exit handler that requeued/failed a job whose worker exited while the row said 'running'. Observed it failing a live job (#2, code 0) because a second worker spawned for the same id exits without claiming. Needs a claim-token or owner-pid check before it can be trusted.
+
+## Fixed: a background job can ask now (finding 1)
+worker.js keeps ask_user in its registry and supplies a real ask(): the question goes to the chat as "❓ شغل #N مستني ردك", the job goes waiting_on_user, the worker polls the row, and the owner's reply (jobs.onOwnerMessage) resumes it from the same step. jobs.resume() clears the reply and restores 'running'. Measured end to end: question delivered, owner replied "نيل بلازا", job finished with step_index 2 and status done. Test ١٢٧.
+Still open: no cancel path for a running job (finding 2), and kill -9 orphans (finding 3, needs a claim token).

@@ -140,6 +140,13 @@ function createJobs({ db, config, logger }) {
       [String(question || '').slice(0, 1000), ts, ts, Number(id)]);
   }
 
+  // الشغل رجع يكمل بعد ما صاحبه رد: الحالة ترجع running والرد يتشال.
+  function resume(id) {
+    const ts = now();
+    db.run("UPDATE jobs SET status = 'running', user_reply = NULL, last_heartbeat = ?, updated_at = ? WHERE id = ? AND status IN ('waiting_on_user','blocked')",
+      [ts, ts, Number(id)]);
+  }
+
   function answer(id, text) {
     db.run("UPDATE jobs SET status = 'queued', user_reply = ?, updated_at = ? WHERE id = ? AND status IN ('waiting_on_user','blocked')",
       [String(text || '').slice(0, 1000), now(), Number(id)]);
@@ -210,7 +217,7 @@ function createJobs({ db, config, logger }) {
   return {
     looksLikeJobQuestion,
     get, planOf, active, activeCount, runningCount, queuedCount, create, claim, heartbeat, completeStep,
-    finish, fail, cancel, waitForUser, answer, onOwnerMessage, recover, queued, recent,
+    finish, fail, cancel, waitForUser, resume, answer, onOwnerMessage, recover, queued, recent,
     enqueueMessage, pendingMessages, markMessageSent, markMessageFailed,
     ACTIVE, TERMINAL, maxConcurrent
   };

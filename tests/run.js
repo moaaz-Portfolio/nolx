@@ -3704,6 +3704,16 @@ module.exports = {
     assert.ok(search.matchCount(it('إيطاليا', 'وزراء'), 'رئيس وزراء ايطاليا') >= 1);
   });
 
+  await test('١٢٢. «الخطة اتسجلت» مش ادعاء تسجيل حساب', async () => {
+    // الحاجز كان بيقفل أي رد فيه "اتسجلت" على إنه ادعاء إنشاء حساب، فالرد
+    // الصحيح "الخطة اتسجلت والحلقة اتقفلت" كان بيتحول لـ"مش قادر أوصل للمعلومة".
+    const g = require('../src/ai/guards');
+    assert.deepStrictEqual(g.claimsWithoutProof('الخطة اتسجلت، والحلقة اتقفلت.', 'سجلت الخطة\nقفلت الحلقة'), []);
+    assert.deepStrictEqual(g.claimsWithoutProof('تم إنشاء الحساب على الموقع', 'page loaded'), ['signup']);
+    assert.deepStrictEqual(g.claimsWithoutProof('اتسجلت في الموقع', 'Welcome to your dashboard'), []);
+    assert.deepStrictEqual(g.claimsWithoutProof('تم إرسال كود التحقق', 'sent a verification code'), []);
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

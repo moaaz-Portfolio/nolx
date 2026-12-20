@@ -1,0 +1,34 @@
+name: model-probe
+
+# سؤال واحد بيتكرر ومحدش عنده إجابة مؤكدة عليه: المفتاح الحالي بيغطي أي موديل،
+# والموديل ده بيتكلم مع أي endpoint. الرن ده بيسأل الـAPI نفسه وبيطبع كود الرد
+# لأي موديل بنسميه. تشغيل يدوي بس، ومبيكتبش أي سر في اللوج.
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: 'أسماء الموديلات مفصولة بفاصلة'
+        type: string
+        default: 'gemini-helium,gemini-3.5-flash-lite'
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: ask the api which models the key covers
+        env:
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          BASE: ${{ vars.BENCH_MODEL_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
+          MODELS: ${{ inputs.models }}
+        run: |
+          set -uo pipefail
+          echo "base: $BASE"
+          IFS=',' read -ra LIST <<< "$MODELS"
+          for m in "${LIST[@]}"; do
+            body=$(printf '{"model":"%s","messages":[{"role":"user","content":"قول كلمة واحدة: تمام"}],"max_tokens":16}' "$m")
+            code=$(curl -sS -o /tmp/out.json -w '%{http_code}' "$BASE/chat/completions" \
+              -H "Authorization: Bearer $MODEL_API_KEY" -H 'Content-Type: application/json' -d "$body")
+            echo "=== $m -> HTTP $code"
+            head -c 400 /tmp/out.json; echo
+          done

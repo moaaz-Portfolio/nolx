@@ -89,8 +89,8 @@ function stripEvasion(text) {
 // والتقريب على الكلمات الواضحة بس — الكلمة الملتبسة اللي فيها غلطة مش بتتمسح.
 function allowedDistance(word) {
   const n = [...word].length;
-  if (n <= 3) return 0;
-  if (n <= 5) return 1;
+  if (n <= 4) return 0;
+  if (n <= 6) return 1;
   return 2;
 }
 

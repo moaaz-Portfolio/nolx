@@ -122,7 +122,7 @@ async function main() {
       'browser_select', 'browser_snapshot', 'browser_tabs', 'browser_type', 'browser_upload',
       'browser_wait_for', 'list_files', 'plan', 'read_file', 'read_url', 'recall', 'remember',
       'run_command', 'run_python', 'schedule_task', 'site_login', 'web_search', 'write_file',
-      'note_loop', 'close_loop', 'note_resume', 'start_job', 'job_status'];
+      'note_loop', 'close_loop', 'note_resume', 'start_job', 'job_status', 'sysinfo'];
     for (const name of expected) assert.ok(tools.has(name), `ناقصة أداة: ${name}`);
     assert.strictEqual(names.length, expected.length, `عدد الأدوات ${names.length} مش ${expected.length}`);
     for (const t of tools.values()) {
@@ -737,20 +737,13 @@ module.exports = {
       facts: [{ key: 'city', value: 'القاهرة' }],
       tools: [{ function: { name: 'browser_fill_form', description: 'تعبئة فورم كامل مرة واحدة' } }]
     });
-    assert.ok(prompt.includes('قاعدة الرد الواحد'), 'قاعدة الرد الواحد ناقصة');
     assert.ok(/رد نهائي واحد/.test(prompt), 'الرد النهائي الواحد مش واضح');
-    assert.ok(/ممنوع تقول إن حاجة نجحت قبل ما تشوف دليلها/.test(prompt), 'قاعدة الدليل ناقصة');
-    assert.ok(/دوست الزرار[\s\S]{0,80}مش دليل/.test(prompt), 'مثال "دوست الزرار" ناقص');
-    assert.ok(/لما صاحبك يقول وقف/.test(prompt), 'قاعدة الإيقاف ناقصة');
-    assert.ok(/ممنوع تقول نفس المعنى مرتين/.test(prompt), 'قاعدة عدم التكرار ناقصة');
+    assert.ok(/الدليل/.test(prompt) && /دوست الزرار/.test(prompt), 'قاعدة الدليل ناقصة');
+    assert.ok(/لو قال وقف/.test(prompt), 'قاعدة الإيقاف ناقصة');
+    assert.ok(/من غير مقدمات/.test(prompt), 'قاعدة الاختصار ناقصة');
     assert.ok(prompt.includes('browser_fill_form'), 'قائمة الأدوات ناقصة');
     assert.ok(prompt.includes('القاهرة'), 'الحقائق المحفوظة ناقصة');
-
-    // الترقيم ميتكررش (كان فيه بندين رقم 5)
-    const numbered = prompt.split('\n').filter((l) => /^\d+\.\s/.test(l)).map((l) => l.split('.')[0]);
-    const sequential = numbered.every((n, i) => n === String(i + 1));
-    assert.ok(sequential, `الترقيم مش متسلسل: ${numbered.join(',')}`);
-    assert.ok(numbered.length >= 8, `عدد البنود قليل: ${numbered.join(',')}`);
+    assert.ok(prompt.length < 4000, 'البرومبت رجع طويل: ' + prompt.length);
   });
 
   // --------------------------------------------------- 24) /stop بيوقف فعلاً

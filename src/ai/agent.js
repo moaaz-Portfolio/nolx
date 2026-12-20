@@ -227,10 +227,9 @@ function createAgent(deps) {
   async function run({ task, chatId, userText = null, resume = false, history = [], reporter = null, background = false }) {
     const started = Date.now();
     const counters = { calls: new Map(), toolCalls: 0 };
-    let nudged = false;
-    let numbersNudged = false;
     // حاجز التسريب: مرة واحدة نعيد التوليد، وبعدها سطر محايد.
     let regened = false;
+    let numbersNudged = false;
     // بحث من غير ولا مصدر: مرة ندفعه يبحث، وبعدها بنقول الحقيقة.
     let researchNudged = false;
     const system = buildSystemPrompt({
@@ -351,6 +350,19 @@ function createAgent(deps) {
           tasks.setStatus(task.id, 'done', { last_success: summarize(lastText, 200) });
           return { text: lastText, status: 'done', taskId: task.id };
         }
+        // شبكة أمان للأرقام: sysinfo هي الطريقة الصح، بس لو الموديل ادّعى أرقام
+        // جهاز من غير أي أداة، مش بنسلمها. مرة واحدة بس.
+        const asksAboutHost = /(رام|ذاكرة|مساحة|هارد|ديسك|تخزين|معالج|بروسيسور|أنوية|نواة|\bram\b|\bcpu\b|\bdisk\b|\bstorage\b)/i.test(String(userText || ''));
+        const claimsNumber = /(\d+(\.\d+)?\s*(gb|mb|tb|جيجا|ميجا|تيرا)|\d+\s*%|\d+\s*(نواة|أنوية|core|cores))/i.test(draft);
+        if (!numbersNudged && counters.toolCalls === 0 && asksAboutHost && claimsNumber) {
+          numbersNudged = true;
+          messages.push({
+            role: 'user',
+            content: 'الأرقام دي مش جاية من أداة. استخدم sysinfo (أو run_command زي "free -m" و"df -h") واستخدم الناتج زي ما هو، ولو مشتغلتش قول إنك مش عارف.'
+          });
+          tasks.appendStep(task.id, { kind: 'internal', summary: 'شبكة أمان: أرقام جهاز من غير أداة', payload: { draft: draft.slice(0, 200) } });
+          continue;
+        }
         // بحث من غير مصدر: الكلام ده مش بحث، ده ذاكرة. مش بنسلمه على إنه بحث.
         // خطوات الشغل في الخلفية ليها خطة ومصادرها، ومش بنعامله كطلب بحث من صاحبك.
         if (!background && looksLikeResearch(userText) && counters.toolCalls === 0) {
@@ -367,34 +379,6 @@ function createAgent(deps) {
           tasks.setStatus(task.id, 'done', { last_success: 'مفيش مصادر' });
           return { text: lastText, status: 'done', taskId: task.id };
         }
-        const punting = /[?؟]|مش قادر|مش عارف|ممكن تدلني|ابعتلي رابط|ممكن تبعتلي/.test(draft);
-        // الدفعة دي للشغل بس. كلام عادي (لعبة، سلام، هزار) مش محتاج أدوات،
-        // ودفع الموديل فيها كان بيحطّ كلام تعليمات في وسط الشات كل جولة.
-        if (!nudged && counters.toolCalls === 0 && punting && !isCasual(userText)) {
-          nudged = true;
-          messages.push({
-            role: 'user',
-            content: 'قبل ما ترد: إنت لسه ما استخدمتش ولا أداة في المهمة دي. لو الطلب فيه اسم موقع أو منصة أو شخص أو أي معلومة خارجية، ابحث بـ web_search أو افتح الموقع بـ browser_open الأول، ورد بالدليل اللي لقيته. متسألش صاحبك عن حاجة تقدر تجيبها بنفسك. اسأله بس لو جربت فعلاً ومفيش طريقة.'
-          });
-          tasks.appendStep(task.id, { kind: 'internal', summary: 'دفعة إجبارية: استخدم أداة قبل الرد', payload: { draft: draft.slice(0, 200) } });
-          continue;
-        }
-        // حاجز ضد الأرقام المخترعة: صاحبك سأل عن حاجة في الجهاز (رام/مساحة/معالج)
-        // والموديل رد بأرقام من غير ما يشغّل ولا أداة. بنرجّعه مرة واحدة يشتغل،
-        // أو يقول إنه مش عارف. رقم معقول من دماغه أسوأ من "مش عارف".
-        const asksAboutHost = /(رام|ذاكرة|مساحة|هارد|ديسك|تخزين|معالج|بروسيسور|أنوية|نواة|نسخة|اصدار|إصدار|\bram\b|\bcpu\b|\bdisk\b|\bmemory\b|\bstorage\b|\bssd\b)/i.test(String(userText || ''));
-        const claimsNumber = /(\d+(\.\d+)?\s*(gb|mb|tb|kb|جيجا|ميجا|تيرا|كيلو)|\d+\s*%|\d+\s*(نواة|أنوية|core|cores))/i.test(draft);
-        if (!numbersNudged && counters.toolCalls === 0 && asksAboutHost && claimsNumber) {
-          numbersNudged = true;
-          messages.push({
-            role: 'user',
-            content: 'وقّف. إنت لسه ما شغّلتش ولا أداة، والأرقام اللي كتبتها دي مش جاية من نتيجة أداة. متألفش أرقام عن الجهاز. شغّل run_command (مثلاً "free -m" للرام أو "df -h" للمساحة أو "nproc" للأنوية) واستخدم الناتج زي ما هو. ولو الأمر مشتغلش أو اتقفل، قول لصاحبك إن الأمر متنفذش وإنك مش عارف الرقم.'
-          });
-          tasks.appendStep(task.id, { kind: 'internal', summary: 'دفعة إجبارية: مفيش أرقام من غير نتيجة أداة', payload: { draft: draft.slice(0, 200) } });
-          continue;
-        }
-        // مفيش نص = نص فاضي، مش placeholder بيتطبع لصاحبك. اللي بيبعت هو اللي
-        // يقرر يقول إيه في الحالة دي.
         lastText = String(msg.content || '').trim();
         tasks.setStatus(task.id, 'done', { last_success: summarize(lastText, 200) });
         return { text: lastText, status: 'done', taskId: task.id };

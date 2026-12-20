@@ -36,6 +36,16 @@ function createJobs({ db, config, logger }) {
     return db.all(`SELECT * FROM jobs WHERE status IN (${ACTIVE.map(() => '?').join(',')}) ORDER BY id ASC`, ACTIVE);
   }
 
+  function runningCount() {
+    const row = db.get("SELECT COUNT(*) AS c FROM jobs WHERE status = 'running'");
+    return Number(row && row.c) || 0;
+  }
+
+  function queuedCount() {
+    const row = db.get("SELECT COUNT(*) AS c FROM jobs WHERE status = 'queued'");
+    return Number(row && row.c) || 0;
+  }
+
   function activeCount() {
     const row = db.get(`SELECT COUNT(*) AS c FROM jobs WHERE status IN (${ACTIVE.map(() => '?').join(',')})`, ACTIVE);
     return Number(row && row.c) || 0;
@@ -171,7 +181,7 @@ function createJobs({ db, config, logger }) {
 
   return {
     looksLikeJobQuestion,
-    get, planOf, active, activeCount, create, claim, heartbeat, completeStep,
+    get, planOf, active, activeCount, runningCount, queuedCount, create, claim, heartbeat, completeStep,
     finish, fail, cancel, waitForUser, answer, onOwnerMessage, recover, queued, recent,
     enqueueMessage, pendingMessages, markMessageSent, markMessageFailed,
     ACTIVE, TERMINAL, maxConcurrent

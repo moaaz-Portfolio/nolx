@@ -2322,7 +2322,7 @@ module.exports = {
     const store = openStore(path.join(tmpdir('job-limit-'), 'j.db'));
     const { createJobs } = require('../src/memory/jobs');
     const jobTool = require('../src/tools/jobs').startJob;
-    const config = { jobs: { enabled: true, maxConcurrent: 2, maxSteps: 12, maxMinutes: 180 } };
+    const config = { jobs: { enabled: true, maxConcurrent: 3, maxSteps: 12, maxMinutes: 180 } };
     const jobs = createJobs({ db: store.db, config });
     const ctx = { config, jobs, chatId: '111', task: { id: 1 } };
 
@@ -2331,8 +2331,16 @@ module.exports = {
     const second = await jobTool.handler({ goal: 'شغل تاني', steps: ['أ', 'ب'] }, ctx);
     assert.ok(String(second).includes('#2'), 'تاني شغل لازم يتسجل: ' + second);
     const third = await jobTool.handler({ goal: 'شغل تالت', steps: ['أ', 'ب'] }, ctx);
-    assert.ok(String(third).includes('الحد'), 'تالت شغل لازم يترفض: ' + third);
-    assert.strictEqual(jobs.activeCount(), 2, 'مفيش شغل تالت اتسجل');
+    assert.ok(String(third).includes('#3'), 'تالت شغل لازم يتسجل: ' + third);
+    assert.ok(!String(third).includes('مستني دوره'), 'التالت ليه مكان، مفيش انتظار: ' + third);
+    const fourth = await jobTool.handler({ goal: 'شغل رابع', steps: ['أ', 'ب'] }, ctx);
+    assert.ok(String(fourth).includes('#4'), 'الرابع لازم يتسجل كمان: ' + fourth);
+    assert.ok(String(fourth).includes('مستني دوره'), 'الرابع لازم يستنى دوره: ' + fourth);
+    assert.strictEqual(jobs.activeCount(), 4, 'الأربعة متسجلين');
+    assert.strictEqual(jobs.queuedCount(), 4, 'كلهم في الطابور لحد ما يبدأوا');
+    // اللي في الطابور بيبدأ بالترتيب
+    const order = jobs.queued(4).map((j) => j.id);
+    assert.deepStrictEqual(order, [1, 2, 3, 4], 'الطابور لازم يمشي بالترتيب: ' + order.join(','));
 
     const one = await jobTool.handler({ goal: 'حاجة صغيرة', steps: ['أ'] }, ctx);
     assert.ok(String(one).includes('خطتين'), one);
@@ -2345,10 +2353,17 @@ module.exports = {
     } finally {
       delete process.env.JOB_CHILD;
     }
+    // أول ما مكانة تفضى، اللي مستني بيبدأ لوحده
+    jobs.claim(1); jobs.claim(2); jobs.claim(3);
     jobs.finish(1, 'خلص');
-    assert.strictEqual(jobs.activeCount(), 1);
-    const again = await jobTool.handler({ goal: 'شغل رابع', steps: ['أ', 'ب'] }, ctx);
-    assert.ok(String(again).includes('#3'), 'بعد ما واحد خلص، مساحة جديدة: ' + again);
+    assert.strictEqual(jobs.runningCount(), 2, 'مكان فضى');
+    const next = jobs.queued(1)[0];
+    assert.strictEqual(next.id, 4, 'اللي مستني هو اللي يبدأ: ' + next.id);
+    jobs.claim(next.id);
+    assert.strictEqual(jobs.runningCount(), 3, 'التلاتة شغالين');
+    const again = await jobTool.handler({ goal: 'شغل خامس', steps: ['أ', 'ب'] }, ctx);
+    assert.ok(String(again).includes('#5'), 'شغل جديد بيتسجل عادي: ' + again);
+    assert.ok(String(again).includes('مستني دوره'), 'ومع الأماكن مليانة بيستنى: ' + again);
     store.db.close();
   });
 

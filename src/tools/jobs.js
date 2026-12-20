@@ -36,21 +36,28 @@ const startJob = {
 
     const jobs = ctx.jobs;
     if (!jobs) return 'مفيش مدير شغل في التشغيل ده.';
-    const limit = Math.max(1, Number(cfg.maxConcurrent) || 2);
-    if (jobs.activeCount() >= limit) {
-      return `فيه ${jobs.activeCount()} شغل شغالين بالفعل (الحد ${limit}). متسجلش شغل جديد دلوقتي — قول لصاحبك إن فيه شغل شغال وهنبدأ ده بعده.`;
-    }
+    const limit = Math.max(1, Number(cfg.maxConcurrent) || 3);
+    // مفيش رفض: اللي بيزيد عن الأماكن بيستنى دوره. بنحسب اللي شغال واللي
+    // مستني قبله عشان نعرف ده هيبدأ على طول ولا هيستنى.
+    const ahead = jobs.runningCount() + jobs.queuedCount();
+    const willStart = ahead < limit;
 
     // القناة اللي الشغل جاي منها بتتسجل مع الشغل، والنتيجة بترجع عليها.
     const channel = isWhatsAppKey(ctx.chatId) ? 'whatsapp' : 'telegram';
     const job = jobs.create({ chatId: ctx.chatId, channel, goal, steps, taskId: ctx.task ? ctx.task.id : null });
     if (ctx.jobsRunner) { try { ctx.jobsRunner.tick(); } catch (_) {} }
-    return [
+    const lines = [
       `اتسجل شغل #${job.id} في الخلفية: ${goal}`,
-      `الخطوات: ${steps.length}.`,
-      'هيمشي لوحده، وهتوصل رسالة واحدة بس لما يخلص أو لو وقف محتاج حاجة.',
-      'قول لصاحبك سطر واحد إنك بدأت ومش هتشتغل عليه هنا، ومتكررش الخطة في ردك.'
-    ].join('\n');
+      `الخطوات: ${steps.length}.`
+    ];
+    if (willStart) {
+      lines.push('هيبدأ على طول، وهتوصل رسالة واحدة بس لما يخلص أو لو وقف محتاج حاجة.');
+      lines.push('قول لصاحبك سطر واحد إنك بدأت ومش هتشتغل عليه هنا. متكررش الخطة في ردك.');
+    } else {
+      lines.push(`فيه ${ahead} شغل قبله (الأماكن ${limit})، فهو مستني دوره. هيبدأ لوحده أول ما تفضى مكانة، ومش محتاج أي حاجة منك.`);
+      lines.push('قول لصاحبك سطر واحد إنه مستني دوره وهيبدأ لوحده. متكررش الخطة في ردك.');
+    }
+    return lines.join('\n');
   }
 };
 

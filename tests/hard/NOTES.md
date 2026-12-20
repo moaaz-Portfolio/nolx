@@ -57,3 +57,8 @@ Repo suite: 116 → 119 tests, all pass.
 ## Fixes on branch fix/hard-task-findings
 1. src/utils/pdf.js + src/tools/fetch.js: PDF text extraction (FlateDecode streams, Tj/TJ, Td/TD/T* line handling), plus `find` on read_url returning excerpts around a term so a long PDF can be queried instead of only its head. Tests 117, 118.
 2. src/ai/agent.js: a tool result that says "مفيش مصادر/مفيش نتائج" can no longer be followed by an invented answer — nudge once, then the honest no-source line. Test 119.
+
+## Round 3
+- PR opened: https://github.com/moaaz-Portfolio/nolx/pull/3 (branch fix/hard-task-findings).
+- Fix 3 (0545c48): one cap for tool output and model context (config.limits.toolResultChars, default 4000); read_url clamps to it; the truncation note names the full size and how to get the rest (find=). Test ١٢٠. Suite 120/120.
+- Concurrency run (tests/hard/conc.js) first pass: 6 jobs across 2 chats with JOBS_MAX_CONCURRENT=3 and JOBS_TICK_SEC=5, plus a status question, a new request, and a kill/restart mid-flight. All 6 jobs reached done. Open questions to chase next: (a) several "خلصت الخطوة." messages reached the chat — need to confirm whether that is one message per job or extra sends per step; (b) the fake model's job policy only ran one tool per step, so write_file steps never ran and no .txt outputs exist — the harness policy needs to drive all three steps; (c) jobs finished before the cap could be observed, so a slow job is needed to test queueing beyond 3, worker ownership, and restart recovery.

@@ -3691,6 +3691,19 @@ module.exports = {
     }
   });
 
+  await test('١٢١. فلتر ملاءمة البحث: كلمة واحدة مشتركة مش مصدر', async () => {
+    const search = require('../src/tools/search');
+    const it = (title, snippet, url = 'https://example.com/x') => ({ title, snippet, url });
+    // الطلب الإنجليزي: "prime" لوحدها مش دليل (Prime Video)
+    assert.strictEqual(search.relevant([it('Prime Video: Watch movies', 'Stream popular movies and TV shows')], 'prime minister of Italy 2026'), false);
+    assert.strictEqual(search.relevant([it('Prime Minister of Italy - Wikipedia', 'The prime minister of Italy is the head of government')], 'prime minister of Italy 2026'), true);
+    // الطلب العربي: صفحة رسم عين مش مصدر لسؤال عن رئيس الوزراء
+    assert.strictEqual(search.relevant([it('كيفية رسم عين واقعية', 'خطوات رسم العين بالقلم')], 'رئيس وزراء إيطاليا الحالي 2026'), false);
+    assert.strictEqual(search.relevant([it('رئيس وزراء إيطاليا', 'رئيس وزراء إيطاليا هو رئيس الحكومة الإيطالية')], 'رئيس وزراء إيطاليا الحالي 2026'), true);
+    // التطبيع العربي: الهمزات والتاء المربوطة
+    assert.ok(search.matchCount(it('إيطاليا', 'وزراء'), 'رئيس وزراء ايطاليا') >= 1);
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

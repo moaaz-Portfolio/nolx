@@ -67,8 +67,13 @@ async function searchDuckDuckGo({ query, count, ctx }) {
 
 // بحث حقيقي من المتصفح. ده اللي بيشتغل فعليًا، لأن DuckDuckGo Instant Answer
 // مش محرك بحث، ده تعريفات. بنجرب أكتر من محرك لأن بعضهم بيحجب الـ IP.
+// منطقة البحث: استعلام عربي من غير kl بيرجع نتايج عامة مش عربية.
+function regionFor(query) {
+  return /[\u0600-\u06FF]/.test(String(query || '')) ? '&kl=eg-ar' : '';
+}
+
 const BROWSER_ENGINES = [
-  { name: 'duckduckgo', url: (q) => `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}` },
+  { name: 'duckduckgo', url: (q) => `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}${regionFor(q)}` },
   { name: 'bing', url: (q) => `https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=ar` },
   { name: 'mojeek', url: (q) => `https://www.mojeek.com/search?q=${encodeURIComponent(q)}` }
 ];
@@ -167,7 +172,24 @@ function normalizeArabic(s) {
 }
 
 // المطابقة بكلمة كاملة، مش بجزء من كلمة.
+// كام كلمة مميزة من الطلب موجودة في النتيجة (بعد التطبيع العربي).
+function matchCount(result, query) {
+  const words = distinctiveWords(query).map(normalizeArabic).filter(Boolean);
+  if (!words.length) return 0;
+  const text = normalizeArabic(`${result.title || ''} ${result.snippet || ''} ${result.url || ''}`);
+  const tokens = new Set(text.split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+  return words.filter((w) => tokens.has(w)).length;
+}
+
+// نتيجة "متعلقة" بجد: لازم تطابق أكتر من كلمة مميزة لما الطلب فيه كلمتين
+// أو أكتر. كلمة واحدة مشتركة (زي "prime" في Prime Video) مش دليل.
 function relevant(results, query) {
+  const words = distinctiveWords(query).map(normalizeArabic).filter(Boolean);
+  const need = Math.min(2, words.length) || 1;
+  return (results || []).some((r) => matchCount(r, query) >= need);
+}
+
+function relevantOld(results, query) {
   const words = distinctiveWords(query).map(normalizeArabic).filter(Boolean);
   if (!words.length) return results.length > 0;
   const tokens = new Set();
@@ -196,6 +218,11 @@ function queryVariants(q) {
 }
 
 module.exports = {
+  // بتتصدّر عشان تتختبر لوحدها
+  relevant,
+  matchCount,
+  normalizeArabic,
+  distinctiveWords,
   name: 'web_search',
   description: 'بحث في الويب وإرجاع نتائج بعناوين وروابط ومقتطفات. استخدمه لأي معلومة خارجية حديثة. يقبل أكتر من استعلام.',
   risk: 0,
@@ -263,7 +290,13 @@ module.exports = {
     if (!all.length) {
       return `مفيش مصادر: البحث رجع فاضي من كل الطرق. ${failures.length ? 'التفاصيل: ' + failures.join(' | ') + '\n' : ''}يعني مفيش مصدر تتحقق منه دلوقتي — متكتبش بحث ولا أرقام من دماغك. جرّب read_url على رابط انت عارفه أو browser_open على الموقع مباشرة، ولو لسه مفيش، قولّي إنك مش لاقي مصادر.`;
     }
+    // الفلتر الأخير: نتيجة مش فيها ولا كلمة مميزة من الطلب مش مصدر، حتى لو
+    // محرك البحث رجعها. "صدق في مصدر غلط" أوحش من "مفيش مصادر".
+    const onTopic = all.filter((r) => relevant([r], args.query) || usedQueries.some((q) => relevant([r], q)));
+    if (!onTopic.length) {
+      return `مفيش مصادر: كل اللي رجع من البحث مش متعلق بالطلب (${all.length} نتيجة، ولا واحدة فيها كلمة من "${args.query}"). مش هقدّمها كمصادر ومش هكتب من دماغي. جرّب صياغة تانية أو read_url على مصدر انت عارفه.`;
+    }
     const header = failures.length ? `(فشلت بعض الطرق: ${failures.length})\n\n` : '';
-    return header + format(all.slice(0, count * Math.max(1, usedQueries.length)), usedQueries.join(' + '));
+    return header + format(onTopic.slice(0, count * Math.max(1, usedQueries.length)), usedQueries.join(' + '));
   }
 };

@@ -65,9 +65,13 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           OWNER_TELEGRAM_ID: ${{ secrets.OWNER_TELEGRAM_ID }}
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
-          MODEL_NAME: gemini-3.5-flash-lite
-          MODEL_FALLBACKS: gemini-3.1-flash-lite,gemini-3.8-flash
-          REASONING_EFFORT: low
+          MODEL_NAME: gemini-helium
+          MODEL_FALLBACKS: gemini-3.5-flash-lite,gemini-3.8-flash
+          # مستوى التفكير: minimal/low/medium/high/xhigh. high هو الافتراضي في Helium
+          # وأرضية أي مهمة بتستخدم أدوات. REASONING_EFFORT اسم قديم، لسه بيتقري.
+          THINKING_LEVEL: high
+          THINKING_FLOOR: high
+          MODEL_TIER: free
           MODEL_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai
           LOGIN_USERNAME: ${{ secrets.LOGIN_USERNAME }}
           LOGIN_PASSWORD: ${{ secrets.LOGIN_PASSWORD }}

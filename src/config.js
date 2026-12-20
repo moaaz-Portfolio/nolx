@@ -2,6 +2,7 @@
 // كل الإعدادات من .env (أو متغيرات البيئة). مفيش أي مفتاح مكتوب في الكود.
 const fs = require('fs');
 const path = require('path');
+const gemini = require('./ai/gemini');
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -54,6 +55,10 @@ const PRICING = {
   source: 'https://api-docs.deepseek.com/quick_start/pricing',
   checkedAt: '2026-12-19',
   currency: 'USD',
+  // أسعار Gemini 4 (Helium) من توثيق جوجل: مش بالذروة وغير الذروة زي DeepSeek،
+  // بس بمستوي خدمة (standard/batch/flex/priority) وبتير (مجاني/مدفوع).
+  // التفاصيل في src/ai/gemini.js.
+  gemini: gemini.PRICING,
   models: {
     'deepseek-flash': {
       peak: { cacheHit: 0.006, input: 0.30, output: 1.20 },
@@ -142,13 +147,35 @@ function load() {
       connectTimeoutMs: num(env.WA_CONNECT_TIMEOUT_MS, 60000)
     },
     model: {
-      baseUrl: env.MODEL_BASE_URL || 'https://api.deepseek.com',
+      // Gemini Helium على الواجهة المتوافقة مع OpenAI. أي مزود تاني بنفس الشكل:
+      // بدّل العنوان واسم الموديل في .env وبس.
+      baseUrl: env.MODEL_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai',
       apiKey: env.MODEL_API_KEY || '',
-      name: env.MODEL_NAME || 'deepseek-flash',
+      name: env.MODEL_NAME || 'gemini-helium',
       // سلم موديلات: لو الأول خلصت حصته بنحول على اللي بعده بدل ما المهمة تفشل.
-      fallbacks: String(env.MODEL_FALLBACKS || '').split(',').map((x) => x.trim()).filter(Boolean),
-      // تقليل التفكير على موديلات Gemini 3.x بيقلل الوقت. فاضي = سيب المزود يقرر.
-      reasoningEffort: env.REASONING_EFFORT || '',
+      // لو مش محدد وانت على Gemini، الافتراضي هو Flash-Lite: أرخص ومتاح على المجاني.
+      fallbacks: (() => {
+        const raw = String(env.MODEL_FALLBACKS || '').split(',').map((x) => x.trim()).filter(Boolean);
+        if (raw.length) return raw;
+        const name = env.MODEL_NAME || 'gemini-helium';
+        return gemini.isGemini(name) && name !== 'gemini-3.5-flash-lite' ? ['gemini-3.5-flash-lite'] : [];
+      })(),
+      // مستوى التفكير. الحقل اللي بيتبعت للمزود هو reasoning_effort (اسم OpenAI)،
+      // وقيمه على Helium: minimal/low/medium/high/xhigh. REASONING_EFFORT اسم قديم
+      // بنقراه للتوافق مع .env اللي قبله.
+      thinking: {
+        level: String(env.THINKING_LEVEL || env.REASONING_EFFORT || 'high').trim().toLowerCase(),
+        floor: String(env.THINKING_FLOOR || gemini.FLOOR).trim().toLowerCase(),
+        // المستوى بيتحدد لكل مهمة، ومبيتغيرش في نصها: تغييره بيكسر الكاش
+        // الضمني كله (100% من البريّفكس) وبيقطع thought_signature.
+        perTask: true
+      },
+      // مجاني ولا مدفوع. بيأثر على حساب الفلوس بس (المجاني صفر، والمدفوع
+      // بالأسعار الرسمية)، والاتنين بيتحسب لهم "سعر ظل" بالأسعار المدفوعة
+      // عشان حد الصرف يبقى له معنى.
+      tier: String(env.MODEL_TIER || 'free').trim().toLowerCase() === 'paid' ? 'paid' : 'free',
+      // مستوى الخدمة: standard | batch | flex | priority. بيغيّر السعر.
+      serviceTier: String(env.MODEL_SERVICE_TIER || 'standard').trim().toLowerCase(),
       temperature: num(env.MODEL_TEMPERATURE, 0.3),
       maxTokens: env.MODEL_MAX_TOKENS ? num(env.MODEL_MAX_TOKENS, null) : null,
       timeoutMs: num(env.MODEL_TIMEOUT_MS, 120000),
@@ -215,7 +242,16 @@ function load() {
     budget: {
       dailyUsd: num(env.DAILY_BUDGET_USD, 1),
       monthlyUsd: num(env.MONTHLY_BUDGET_USD, 10),
-      alertAt: num(env.BUDGET_ALERT_AT, 0.8)
+      alertAt: num(env.BUDGET_ALERT_AT, 0.8),
+      // حد الصرف على المجاني: بنحسب نفس التوكنز بالأسعار المدفوعة (سعر ظل)
+      // عشان الحساب يبقى رقم حقيقي، مش صفر. افتراضياً نفس حدود الفلوس.
+      shadowDailyUsd: num(env.SHADOW_DAILY_BUDGET_USD, num(env.DAILY_BUDGET_USD, 1)),
+      shadowMonthlyUsd: num(env.SHADOW_MONTHLY_BUDGET_USD, num(env.MONTHLY_BUDGET_USD, 10)),
+      // سقوف غير الفلوس، عشان حد الصرف يعد على المجاني كمان. صفر = مقفول.
+      // أرقام الخطة المجانية لموديل Helium مش منشورة في التوثيق: بتشوفها في
+      // صفحة rate limits في AI Studio وتحطها هنا.
+      dailyTokens: num(env.DAILY_TOKEN_LIMIT, 0),
+      dailyRequests: num(env.DAILY_REQUEST_LIMIT, 0)
     },
     pricing: PRICING,
     storage: {

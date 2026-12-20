@@ -2,6 +2,7 @@
 // عميل متوافق مع OpenAI. مفيش أي مزود مكتوب جوه الكود: العنوان والمفتاح واسم الموديل
 // كلهم من .env. DeepSeek أو Gemini أو Groq أو OpenRouter كلهم نفس الشكل.
 const { withRetry, classifyError } = require('../utils/retry');
+const gemini = require('./gemini');
 
 // محتوى الرسالة ممكن يكون نص، أو أجزاء (نص + صورة). الأجزاء بتعدي زي ما هي
 // عشان الموديل يشوف صورة الصفحة. زمان كانت بتتحول لنص وبتضيع الصورة.
@@ -65,6 +66,31 @@ function normalizeMessage(msg) {
   return out;
 }
 
+// توكنز الاستهلاك بأسماء OpenAI المألوفة، من غير ما نضيّع أي تفصيلة بترجع من
+// المزود. Gemini بترجّع الكاش في prompt_tokens_details.cached_tokens (أو
+// total_cached_tokens)، وتوكنز التفكير في completion_tokens_details.reasoning_tokens
+// وهي متسعّرة بسعر الخرج.
+function normalizeUsage(usage) {
+  if (!usage || typeof usage !== 'object') return null;
+  const details = usage.prompt_tokens_details || {};
+  const outDetails = usage.completion_tokens_details || {};
+  const cached = Number(
+    usage.cached_tokens ||
+    usage.total_cached_tokens ||
+    details.cached_tokens ||
+    usage.prompt_cache_hit_tokens ||
+    0
+  );
+  const reasoning = Number(outDetails.reasoning_tokens || usage.reasoning_tokens || 0);
+  return {
+    ...usage,
+    prompt_tokens: Number(usage.prompt_tokens || 0),
+    completion_tokens: Number(usage.completion_tokens || 0),
+    cached_tokens: Number.isFinite(cached) ? cached : 0,
+    reasoning_tokens: Number.isFinite(reasoning) ? reasoning : 0
+  };
+}
+
 function createProvider(config, logger) {
   const base = String(config.model.baseUrl || '').replace(/\/+$/, '');
   // لو المزود رفض صورة مرة، مش بنحاول نبعت صور تاني في نفس التشغيل.
@@ -93,6 +119,18 @@ function createProvider(config, logger) {
         const err = new Error(`HTTP ${res.status}: ${detail}`);
         err.status = res.status;
         err.body = json || text;
+        // جوجل بتبعت Retry-After على 429. الاستنى اللي هي بتقوله أظبط من أي
+        // رقم من عندنا، وبيوفر محاولات فاشلة على الحصة المجانية.
+        const retryAfter = Number(res.headers.get('retry-after'));
+        if (Number.isFinite(retryAfter) && retryAfter > 0) err.retryAfterMs = retryAfter * 1000;
+        else {
+          const retryDelay = json && json.error && json.error.details &&
+            json.error.details.find && json.error.details.find((d) => d && d.retryDelay);
+          if (retryDelay) {
+            const secs = parseFloat(String(retryDelay.retryDelay));
+            if (Number.isFinite(secs) && secs > 0) err.retryAfterMs = secs * 1000;
+          }
+        }
         throw err;
       }
       return json;
@@ -113,19 +151,36 @@ function createProvider(config, logger) {
     return ladder[Math.min(modelIndex, ladder.length - 1)];
   }
 
-  async function chat({ messages, tools = [], temperature, maxTokens, toolChoice = 'auto' }) {
+  async function chat({ messages, tools = [], temperature, maxTokens, toolChoice = 'auto', thinkingLevel }) {
     const body = {
       model: currentModel(),
       messages: imagesUnsupported ? stripImages(messages) : messages,
-      temperature: temperature === undefined ? config.model.temperature : temperature,
       stream: false
     };
-    if (maxTokens || config.model.maxTokens) body.max_tokens = maxTokens || config.model.maxTokens;
+    // Gemini 4 بتبص على temperature/top_p/top_k وبتتجاهلهم (ثابتين 1.0 و0.95 و64).
+    // بعتهم بيوهم إن فيه تحكم مش موجود، ورقم برّا المدى بيرجع 400. فمش بنبعتهم.
+    if (!gemini.isGemini4(body.model)) {
+      body.temperature = temperature === undefined ? config.model.temperature : temperature;
+    }
+    const wanted = maxTokens || config.model.maxTokens;
+    if (wanted) {
+      const spec = gemini.specFor(body.model);
+      // سقف الطلب الواحد على Helium هو 65,536. فوق كده محتاج long decode
+      // (max_output_tokens أكبر + background) وإحنا مش بنعمله هنا.
+      body.max_tokens = spec ? Math.min(Number(wanted) || spec.maxOutput, spec.maxOutput) : wanted;
+    }
     if (tools && tools.length) {
       body.tools = tools;
       body.tool_choice = toolChoice;
     }
-    if (config.model.reasoningEffort) body.reasoning_effort = config.model.reasoningEffort;
+    // مستوى التفكير: الحقل الصح على واجهة OpenAI المتوافقة هو reasoning_effort،
+    // وقيمه على Helium هي minimal/low/medium/high/xhigh (openai.md). مبنبعتش
+    // المستوى لو الموديل مش بيقبله، ومبنبعتش reasoning_effort وthinking_config
+    // مع بعض أبداً — جوجل بتقول إنهم بيتعارضوا.
+    const wantedLevel = thinkingLevel || config.model.thinking.level;
+    const think = gemini.resolveLevel(body.model, wantedLevel);
+    if (think.send) body.reasoning_effort = think.level;
+    if (think.clamped) logger.warn(`provider: ${think.reason}`);
     Object.assign(body, config.model.extraBody || {});
 
     const attemptCall = async (payload) => request('/chat/completions', payload);
@@ -142,7 +197,7 @@ function createProvider(config, logger) {
         // الصور. بنشيل اللي اترفض ونجرب تاني بدل ما نفشل المهمة.
         const msg = String(err.message || '');
         if (err.status === 400) {
-          const paramIssue = /tool_choice|max_tokens|temperature/i.test(msg);
+          const paramIssue = /tool_choice|max_tokens|temperature|reasoning_effort/i.test(msg);
           const imageIssue = !imagesUnsupported && hasImageParts(body.messages) && /image|vision|multimodal|media|attachment/i.test(msg);
           if (paramIssue || imageIssue) {
             const retryBody = { ...body };
@@ -151,6 +206,7 @@ function createProvider(config, logger) {
               delete retryBody.tool_choice;
               delete retryBody.max_tokens;
               delete retryBody.temperature;
+              delete retryBody.reasoning_effort;
             }
             if (imageIssue) {
               logger.warn('provider: الموديل رفض الصور — هكمّل نص بس —', msg.slice(0, 200));
@@ -167,7 +223,7 @@ function createProvider(config, logger) {
       delayMs: 800,
       // 429 على الخطة المجانية معناه تعدّيت الحد في الدقيقة، مش خلصت الحصة.
       // الاستنى القصير مش بينفع، فبنستنى أطول ونحاول تاني.
-      delayFor: (err, i) => (classifyError(err) === 'rate_limit' ? 20000 * i : 800 * Math.pow(2, i - 1)),
+      delayFor: (err, i) => (err.retryAfterMs ? err.retryAfterMs : (classifyError(err) === 'rate_limit' ? 20000 * i : 800 * Math.pow(2, i - 1))),
       shouldRetry: (err) => {
         const c = classifyError(err);
         return c === 'rate_limit' || c === 'network' || c === 'timeout' || (err.status >= 500);
@@ -199,7 +255,11 @@ function createProvider(config, logger) {
     const message = normalizeMessage(choice.message);
     return {
       message,
-      usage: json.usage || null,
+      usage: normalizeUsage(json.usage),
+      // الموديل اللي ردّ فعلاً. السلم ممكن يكون حوّل على الاحتياطي، والتكلفة
+      // بتتحسب بسعر الموديل اللي اشتغل مش بسعر اللي في الإعداد.
+      model: body.model,
+      thinkingLevel: body.reasoning_effort || null,
       raw: json,
       finishReason: choice.finish_reason || null,
       imagesSupported: !imagesUnsupported
@@ -214,4 +274,4 @@ function createProvider(config, logger) {
   return { chat, listModels, baseUrl: base, modelName: config.model.name, imagesSupported: () => !imagesUnsupported };
 }
 
-module.exports = { createProvider, normalizeMessage, normalizeContent, hasImageParts, stripImages };
+module.exports = { createProvider, normalizeMessage, normalizeContent, hasImageParts, stripImages, normalizeUsage };

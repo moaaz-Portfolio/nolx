@@ -5790,7 +5790,7 @@ module.exports = {
   const WA_GROUP = '120363000000000001@g.us';
   const WA_OTHER_GROUP = '120363000000000002@g.us';
 
-  function groupFixture({ members = null } = {}) {
+  function groupFixture({ members = null, commanders = [] } = {}) {
     const { createChatScope } = require('../src/security/chat-scope');
     const { createGroupAuthority } = require('../src/security/group-authority');
     const { createGroupApi } = require('../src/bot/whatsapp-groups');
@@ -5809,7 +5809,7 @@ module.exports = {
         groups: {
           enabled: true,
           allowlist: [WA_GROUP],
-          commanders: [],
+          commanders: [...commanders],
           byGroup: {},
           auto: false,
           confirm: true,
@@ -6297,6 +6297,24 @@ module.exports = {
     await sleep(400);
     assert.strictEqual(h.fake.state.groupOps.filter((o) => o.action === 'remove').length, 1,
       'التأكيد ضاع: «أيوه» عادية ما اتعملتش كإجابة على سؤال البوت');
+    h.store.db.close();
+    h.wa.stop();
+  });
+
+  await test('١٩٢. الحد التلقائي لصاحب البوت بس: قائد تاني بيتسأل قبل الطرد', async () => {
+    const OTHER_COMMANDER = '201000000003';
+    const h = groupFixture({ commanders: [OTHER_COMMANDER] });
+    await h.wa.start();
+    const toBot = [`${WA_BOT}@s.whatsapp.net`];
+    // قائد تاني (مش صاحب البوت) بيحذر نفس الشخص للمرة اللي بتوصل الحد.
+    h.warnings.warn({ groupJid: WA_GROUP, memberJid: '201000000002@s.whatsapp.net', memberNumber: '201000000002', memberName: 'محمد', by: OTHER_COMMANDER, reason: 'قبل كده' });
+    h.warnings.warn({ groupJid: WA_GROUP, memberJid: '201000000002@s.whatsapp.net', memberNumber: '201000000002', memberName: 'محمد', by: OTHER_COMMANDER, reason: 'قبل كده' });
+    h.reply = () => JSON.stringify({ actions: [{ action: 'warn', target: 'محمد' }] });
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'حذره', id: 'W1', participant: `${OTHER_COMMANDER}@s.whatsapp.net`, mentions: toBot })] });
+    await sleep(350);
+    assert.strictEqual(h.fake.state.groupOps.filter((o) => o.action === 'remove').length, 0,
+      'قائد تاني طرد من غير سؤال: الأتمتة دي لصاحب البوت بس');
+    assert.ok(h.sent.some((s) => s.text.includes('أيوه')), 'لازم يسأل قبل الطرد: ' + JSON.stringify(h.sent.slice(-3)));
     h.store.db.close();
     h.wa.stop();
   });

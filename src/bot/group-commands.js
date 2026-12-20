@@ -181,7 +181,10 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
     if (count < warnLimit) return { action: 'warn', target: t, count, limit: warnLimit, outcome: 'counted' };
     // وصل الحد: لو الإعدادات بتقول ينفذ لوحده، بينفذ؛ وإلا بيرجع 'ask' واللي
     // بينادي بيسأل صاحب الأمر الأول.
-    if (warnAuto) {
+    // التنفيذ التلقائي عند الحد لصاحب البوت نفسه بس. هو اللي طلب الأتمتة دي
+    // لحاله، ومطلبش إنها تبقى على أي قائد تاني يتضاف بعد كده: القائد التاني
+    // بيتسأل، لأن الطرد من غير سؤال حد تاني مش حاجة هو وافق عليها.
+    if (warnAuto && authority.isOwner(senderNumber)) {
       // المسار الوحيد اللي البوت بيعمل فيه فعل على شخص من غير سؤال: الحد
       // اللي صاحب البوت حدده بنفسه. وبيتبلغ باللي حصل وبالعدّ، فمش ساكت.
       const removed = await groups.kick(groupJid, t.jid);

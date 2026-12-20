@@ -189,16 +189,20 @@ const SYSTEM = [
   'قواعد صارمة: خبر وحش أو شكوى أو غلط أو خسارة = text دايمًا، ومفيش رياكت على وجع.',
   'لو فيه أي شك، اختار text. ولو الشات مستني قرار منه، اختار text.',
   'وكمان صنّف الرسالة نفسها: intent واحد من chat | request | status | continue | correct | withdraw | confused | data.',
+  'لو فيه سؤال مستني رد منه: حدّد pending = answer لو الرسالة دي رد على السؤال، أو pending = new لو دي حاجة تانية خالص. لو مش متأكد، answer.',
   'intent = confused: الرسالة معناها إنه مش فاهم. الرد يعيد الشرح بكلام أبسط وأقصر، ومينفعش تسأله «تقصد إيه».',
   'intent = withdraw: بيسحب طلب قاله أو بيلغي حاجة، مش طلب جديد.',
   `لو react: emoji من دول بس: ${SHORTLIST.join(' ')}`,
-  'رد بـJSON في سطر واحد بس، من غير أي كلام تاني: {"intent":"request","answer":"text","emoji":"","why":"سبب قصير"}'
+  'رد بـJSON في سطر واحد بس، من غير أي كلام تاني: {"intent":"request","answer":"text","emoji":"","pending":"","why":"سبب قصير"}'
 ].join('\n');
 
 function buildMessages(text, state = {}) {
   const lines = [`الرسالة: «${normalize(text).slice(0, 500)}»`];
   if (state.offer) lines.push('فيه عرض مفتوح: شغل اتلغى وقولت له تحب أرجّعه. لو ردّه معناه أيوه، intent = continue.');
   if (state.waiting) lines.push(`الشات: فيه ${state.waiting === 'approval' ? 'موافقة' : 'سؤال'} مستني رد منه — دي مش تأكيد.`);
+  if (state.pendingQuestion) {
+    lines.push(`السؤال المستني: «${String(state.pendingQuestion.text || '').slice(0, 200)}». لو الرسالة دي مش رد عليه، pending = new.`);
+  }
   if (state.running) lines.push('الشات: فيه شغل شغال دلوقتي.');
   if (state.lastReaction && state.lastReaction.kind) lines.push(`آخر رياكت: ${state.lastReaction.kind} (${Math.round((Date.now() - Number(state.lastReaction.at || 0)) / 60000)} دقيقة).`);
   return [{ role: 'system', content: SYSTEM }, { role: 'user', content: lines.join('\n') }];
@@ -227,10 +231,14 @@ function parseDecision(content) {
   const rawIntent = String(obj.intent || '').trim().toLowerCase();
   const intent = INTENTS.includes(rawIntent) ? rawIntent : null;
   const why = String(obj.why || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-  if (answer !== 'react') return { intent, mode: answer, emoji: null, why };
+  // قرار السؤال المفتوح: رد ولا طلب جديد. أي قيمة تانية = مفيش قرار (الأرضية
+  // بتقرر، وساعتها الافتراضي إنها رد — نفس السلوك القديم، ومعلّم كاحتياطي).
+  const pendingRaw = String(obj.pending || '').trim().toLowerCase();
+  const pendingReply = { answer: 'answer', new: 'new', 'new_request': 'new' }[pendingRaw] || null;
+  if (answer !== 'react') return { intent, mode: answer, emoji: null, why, pendingReply };
   const emoji = String(obj.emoji || '').trim();
   if (!ALLOWED_REACTIONS.includes(emoji)) return null;
-  return { intent, mode: answer, emoji, why };
+  return { intent, mode: answer, emoji, why, pendingReply };
 }
 
 function withTimeout(promise, ms) {
@@ -300,9 +308,10 @@ async function decideReply({ text, state = {}, provider = null, cost = null, log
     return finish(speakOnFailure(base, text), why);
   };
 
-  // حقائق بنيوية بتفرض الرد: فيه سؤال/موافقة مستنية. مفيش نداء موديل أصلاً،
-  // لأن مفيش قرار يتاخد.
-  if (state.waiting) {
+  // موافقة مستنية: مفيش قرار يتاخد، الرد هو نفسه القرار.
+  // سؤال مستني مختلف: الرسالة ممكن تكون رد، وممكن تكون حاجة تانية خالص —
+  // ده قرار معناه، فالموديل بيقرره (والأرضية بترجع لـ«رد» لو الموديل وقع).
+  if (state.waiting === 'approval') {
     return finish({ mode: 'text', kind: 'answer', why: `structural:${state.waiting}`, intent: 'request', emoji: null, fallbackText: null }, 'structural');
   }
   if (!provider || typeof provider.chat !== 'function') return failed('no_model', null);

@@ -17,6 +17,7 @@ const CANCEL_PHRASE = /(لأ\s*خلاص|لا\s*خلاص|مش\s*عايز(ه)?(\s*
 // "كمّل" بعد توقف = استكمال، مش كلام عادي.
 const CONTINUE_WORD = /^(كمّل|كمل|كمّل\s*كده|كمل\s*كده|continue|resume)$/i;
 const { isCasual, isMistake } = require('../ai/guards');
+const { createPendingQuestions } = require('./pending-questions');
 const { decideReply, RESUMABLE_STATUSES } = require('./reply-mode');
 
 // كلمات الموافقة ضيقة بالقصد: "تمام" و"ok" كلام حشو، ومينفعش يبقوا موافقة
@@ -49,8 +50,11 @@ function pickPendingAsk(human, chatId, text) {
 function createHandler({
   config, logger, db, tasks, conversations, facts, cost, registry, recovery,
   approvals, agent, channels, commands, progress, human, loops = null, resume = null, deploy = null,
-  jobs = null, jobsRunner = null, provider = null
+  jobs = null, jobsRunner = null, provider = null, pendingQuestions = null
 }) {
+  // الأسئلة المفتوحة: عمر محدود لكل سؤال، والحقيقة البنيوية اللي قرار الرد
+  // بيشوفها (فيه سؤال مستني، ونصه إيه).
+  const questions = pendingQuestions || createPendingQuestions({});
   // المهمة اللي شغالة دلوقتي في كل شات. بتستخدم عشان ردك على سؤال يظهر في
   // رسالة الحالة بدل ما يتبعت رد جديد.
   // أكتر من مهمة ممكن تشتغل في نفس الشات دلوقتي، فالمفتاح هو رقم المهمة مش
@@ -145,6 +149,18 @@ function createHandler({
       // كان معناه إنه بيسرب تاني من غير ما يعرف.
       try { await channels.sendMessage(chatId, copy.chat.secretRemoved(scan.kinds)); } catch (_) {}
     }
+
+    // سؤال عدّى وقته بيتقفل وصاحبه بيتبلغ — سؤال بيموت في السكوت أسوأ من
+    // سؤال مردش عليه.
+    try {
+      for (const dead of questions.expire()) {
+        if (String(dead.chatId) !== String(chatId)) continue;
+        // مش بنحل السؤال بقيمة فاضية: ده كان هيبقى «صاحبك رد بلا حاجة».
+        // المهمة اللي سألت عندها مهلة السؤال بتاعتها، وهي اللي هتقفل المسار.
+        await channels.sendMessage(chatId,
+          `سؤالي اللي كان مفتوح انتهى وقته: «${String(dead.text).slice(0, 120)}». لو لسه محتاجه، قولي وأنا هسأل تاني.`);
+      }
+    } catch (err) { logger.debug('questions expire failed: ' + err.message); }
 
     // صاحبك كتب = أي سؤال كان مستني رد منه بقى اتجاوب.
     if (loops) { try { loops.closeQuestions(chatId, 'answered'); } catch (_) {} }
@@ -294,25 +310,10 @@ function createHandler({
 
     // رد على سؤال مستني. مفيش رسالة تأكيد منفصلة: ردك بيظهر في رسالة الحالة،
     // والرد النهائي للمهمة هو الرسالة الوحيدة اللي بتوصلك.
-    // سؤال مستني: المفتاح فيه رقم المهمة، فسؤالين من مهمتين شغالين في نفس
-    // الوقت مالهمش نفس المفتاح. الرد بيروح لأقدم سؤال مستني، ولو فيه أسئلة
-    // تانية مفتوحة بيتقاله عليها بالاسم — السكوت عليها معناه سؤال ضاع.
-    const picked = pickPendingAsk(human, chatId, text);
-    if (picked) {
-      const asking = (picked.taskId && tasks.get(picked.taskId)) || tasks.current(chatId);
-      const active = asking ? activeReporters.get(asking.id) : null;
-      if (active && active.reporter) await active.reporter.status(copy.chat.answerAck);
-      else await channels.sendChatAction(chatId, 'typing');
-      if (picked.rest.length) {
-        const rest = picked.rest.map((k) => {
-          const id = Number(String(k).slice(`ask:${chatId}:`.length));
-          const t = tasks.get(id);
-          return `#${id}${t ? ' — ' + String(t.objective).slice(0, 50) : ''}`;
-        });
-        await channels.sendMessage(chatId, `لسه فيه ${picked.rest.length} سؤال مفتوح تاني: ${rest.join('، ')} — ابعته في رسالة لوحده.`);
-      }
-      return { handled: 'answer', taskId: asking ? asking.id : null };
-    }
+    // فيه سؤال مستني في الشات؟ القرار (الموديل) هو اللي بيقول الرسالة دي رد
+    // عليه ولا طلب جديد — الحقيقة البنية هنا بس.
+    const openHere = questions.forChat(chatId);
+    const pendingQ = openHere.length ? openHere[0] : null;
 
     // موافقة بالنص (لو الأزرار مش متاحة — زي واتساب). الكلمة ممكن تيجي مع رقم
     // الطلب: "موافق 12". خطر 3 مش بيتنفذ بالكلمة لوحدها.
@@ -389,7 +390,8 @@ function createHandler({
       logger,
       timeoutMs: (config.replyMode && config.replyMode.timeoutMs) || 8000,
       state: {
-        waiting: busy === 'approval' ? 'approval' : null,
+        waiting: busy === 'approval' ? 'approval' : (pendingQ ? 'question' : null),
+        pendingQuestion: pendingQ ? { text: pendingQ.text, taskId: pendingQ.taskId } : null,
         running: busy === 'running' || (chatTasks.get(chatId) ? chatTasks.get(chatId).size > 0 : false),
         parked,
         cancelled: cancelledTask,
@@ -399,6 +401,29 @@ function createHandler({
       }
     });
     approvals.audit(null, `reply.${decision.mode}`, `${decision.source} | ${decision.intent} | ${decision.why || ''} | ${decision.ms}ms | ${text.slice(0, 60)}`, 'system');
+
+    // سؤال مفتوح: الموديل قرر الرسالة دي رد ولا طلب جديد.
+    if (pendingQ) {
+      const wantsNew = decision.pendingReply === 'new';
+      if (!wantsNew) {
+        // رد على السؤال: بيتقفل، والمهمة اللي سألت بتكمّل من نفس الخطوة.
+        const asking = (pendingQ.taskId && tasks.get(pendingQ.taskId)) || tasks.current(chatId);
+        const active = asking ? activeReporters.get(asking.id) : null;
+        if (human.has(pendingQ.key)) { try { human.resolve(pendingQ.key, text); } catch (_) {} }
+        questions.clear(pendingQ.key);
+        if (active && active.reporter) await active.reporter.status(copy.chat.answerAck);
+        else await channels.sendChatAction(chatId, 'typing');
+        if (openHere.length > 1) {
+          const rest = openHere.slice(1).map((q) => `#${q.taskId || '?'} — ${String(q.text).slice(0, 60)}`);
+          await channels.sendMessage(chatId,
+            `لسه فيه ${openHere.length - 1} سؤال مفتوح تاني: ${rest.join('، ')} — ابعته في رسالة لوحده.`);
+        }
+        return { handled: 'answer', taskId: asking ? asking.id : null, source: decision.source };
+      }
+      // طلب جديد: السؤال بيفضل مفتوح، وبيتقوله سطر واحد عشان مايضيعش.
+      await channels.sendMessage(chatId,
+        `سؤالي لسه مفتوح: «${String(pendingQ.text).slice(0, 140)}» — رد عليه في رسالة لوحده وأنا هكمّل.`);
+    }
 
     if (decision.mode === 'silence') {
       logger.debug(`سكوت (${decision.source}/${decision.why}): ${text.slice(0, 60)}`);

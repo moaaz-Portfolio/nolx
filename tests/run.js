@@ -78,6 +78,10 @@ async function test(name, fn, opts = {}) {
     if (!String(name).includes(process.env.FROM)) return;
     global.__fromReached = true;
   }
+  if (process.env.TO) {
+    if (global.__toReached) return;
+    if (String(name).includes(process.env.TO)) { global.__toReached = true; return; }
+  }
   if (opts.skip) {
     results.push({ name, status: 'SKIP', note: opts.reason });
     console.log(`SKIP  ${name} — ${opts.reason}`);
@@ -5101,6 +5105,95 @@ module.exports = {
     for (const t of ['اعمل تقرير', 'فين الملف؟', 'شغال على ايه', 'كمّل', 'بص كنسل', 'شكرا', '👍', 'تمام', 'ازيك', '']) {
       const intent = floor({ text: t }).intent;
       assert.ok(typeof intent === 'string' && intent.length > 0, `«${t}» رجع من غير نوع`);
+    }
+  });
+
+  await test('١٣٨. سؤال مفتوح ورسالة جديدة: الموديل بيقرر رد ولا طلب جديد، والسؤال مايضيعش', async () => {
+    // المشكلة: أي رسالة وهو مستني رد كانت بتتحسب رد على السؤال، فسؤال كان
+    // يضيع ورد يروح لحاجة تانية. القرار بقى للموديل، والسؤال بيفضل مفتوح.
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([async ({ messages }) => {
+      const users = messages.filter((m) => m.role === 'user').map((m) => String(m.content || ''));
+      const last = users[users.length - 1] || '';
+      const toolRes = (messages.filter((m) => m.role === 'tool').pop() || {}).content || '';
+      const used = messages.some((m) => m.role === 'tool');
+      if (/اعمل بحث/.test(last)) {
+        if (!used) return fakes.toolCall('q1', 'ask_user', { question: 'اسم الفندق؟', timeout_sec: 120 });
+        return { role: 'assistant', content: 'الفندق اللي هتحجز فيه: ' + String(toolRes).slice(0, 60) };
+      }
+      if (/افتح جوجل/.test(last)) return { role: 'assistant', content: 'فتحت جوجل.' };
+      return { role: 'assistant', content: 'تمام.' };
+    }]);
+    // قرار الرد: رسالة «افتح جوجل» طلب جديد، و«نيل بلازا» رد على السؤال.
+    model.state.decisionReply = async (messages) => {
+      const line = String(((messages || []).find((m) => m.role === 'user') || {}).content || '');
+      if (line.includes('افتح جوجل')) return { role: 'assistant', content: '{"mode":"text","intent":"request","pending":"new"}' };
+      if (line.includes('نيل بلازا')) return { role: 'assistant', content: '{"mode":"text","intent":"request","pending":"answer"}' };
+      return { role: 'assistant', content: '{"mode":"text","intent":"request","pending":""}' };
+    };
+    const dbFile = path.join(tmpdir('pending-q-'), 'b.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('اعمل بحث عن فندق');
+      await tg.waitForSend((m) => String(m.text || '').includes('اسم الفندق؟'), 25000);
+
+      // رسالة تانية خالص: السؤال بيفضل مفتوح، وبيتقوله بالاسم، والرسالة بتتنفذ
+      tg.pushMessage('افتح جوجل');
+      const note = await tg.waitForSend((m) => String(m.text || '').includes('سؤالي لسه مفتوح'), 25000);
+      assert.ok(String(note.text).includes('اسم الفندق'), 'لازم يسمّي السؤال المفتوح: ' + String(note.text).slice(0, 160));
+      await tg.waitForSend((m) => String(m.text || '').includes('فتحت جوجل'), 25000);
+
+      // وبعدها بيرد على السؤال، والمهمة بتكمّل من نفس الخطوة
+      tg.pushMessage('نيل بلازا');
+      const done = await tg.waitForSend((m) => String(m.text || '').includes('نيل بلازا'), 25000);
+      assert.ok(String(done.text).includes('الفندق اللي هتحجز فيه'), 'المهمة لازم تكمّل بردّه: ' + String(done.text).slice(0, 160));
+      // سؤال واحد بس اتسأل (سطر «سؤالي لسه مفتوح» بيذكر نص السؤال، مش سؤال تاني)
+      const asks = tg.state.sent.filter((m) => String(m.text || '').startsWith('❓'));
+      assert.strictEqual(asks.length, 1, 'السؤال اتسأل ' + asks.length + ' مرة');
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 90))).slice(0, 1200));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('١٣٩. سؤال مفتوح ليه عمر محدود: لما ينتهي وقته بيقول كده بدل ما يفضل معلق', async () => {
+    // سؤال بيفضل مفتوح للأبد = رد بيجي بعد يوم على حاجة نسيها. العمر هنا
+    // ٣ ثواني (الافتراضي في المنتج ١٠ دقايق)، والرسالة بتقول إنه انتهى.
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([async ({ messages }) => {
+      const last = messages.filter((m) => m.role === 'user').map((m) => String(m.content || '')).pop() || '';
+      const used = messages.some((m) => m.role === 'tool');
+      if (/اعمل بحث/.test(last)) {
+        if (!used) return fakes.toolCall('q1', 'ask_user', { question: 'اسم الفندق؟', timeout_sec: 300 });
+        return { role: 'assistant', content: 'تم.' };
+      }
+      return { role: 'assistant', content: 'تمام، أنا هنا.' };
+    }]);
+    const dbFile = path.join(tmpdir('q-ttl-'), 'b.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile,
+      NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0', QUESTION_TTL_MIN: '0.05'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('اعمل بحث عن فندق');
+      await tg.waitForSend((m) => String(m.text || '').startsWith('❓'), 25000);
+      await sleep(4000);                       // العمر ٣ ثواني
+      tg.pushMessage('ازيك');
+      const lapsed = await tg.waitForSend((m) => String(m.text || '').includes('انتهى وقته'), 20000);
+      assert.ok(String(lapsed.text).includes('اسم الفندق'), 'لازم يقول أي سؤال انتهى: ' + String(lapsed.text).slice(0, 160));
+      // ورسالته الجديدة برضه بتتجاوب عادي
+      await tg.waitForSend((m) => String(m.text || '').includes('أنا هنا'), 20000);
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 90))).slice(0, 1000));
+      await bot.stop();
+      await tg.close();
+      await model.close();
     }
   });
 

@@ -34,6 +34,7 @@ const { createJobs } = require('./src/memory/jobs');
 const { createRunner } = require('./src/jobs/runner');
 const registryLib = require('./src/tools');
 const human = require('./src/bot/human');
+const { createPendingQuestions } = require('./src/bot/pending-questions');
 const { qrToPng } = require('./src/bot/whatsapp-auth');
 const { deleteQuietly } = require('./src/utils/files');
 const fs = require('fs');
@@ -177,9 +178,18 @@ async function main() {
   // مفتاح السؤال فيه رقم المهمة: سؤالين من مهمتين شغالين في نفس الشات
   // ميدوسوش على بعض، ورد صاحبك بيروح للمهمة اللي سألت.
   const askKey = (chatId, taskId) => `ask:${chatId}:${taskId == null ? 'any' : taskId}`;
+  // الأسئلة المفتوحة: بتتسجل هنا عشان قرار الرد يشوفها، وكل سؤال ليه عمر
+  // محدود بدل ما يفضل مفتوح للأبد.
+  const pendingQuestions = createPendingQuestions({});
   const ask = async (chatId, question, timeoutMs, taskId) => {
     await channels.sendMessage(chatId, copy.chat.askPrefix(question));
-    return human.waitFor(askKey(chatId, taskId), timeoutMs);
+    const key = askKey(chatId, taskId);
+    pendingQuestions.register({ key, chatId, taskId, text: question });
+    try {
+      return await human.waitFor(key, timeoutMs);
+    } finally {
+      pendingQuestions.clear(key);
+    }
   };
 
   // الحلقات المفتوحة: حاجات وعد بيها أو شغل لسه مخلصش. البوت بيرجع يفتحها بنفسه.
@@ -208,7 +218,7 @@ async function main() {
   nudger.start();
 
   const handler = createHandler({
-    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human, loops, resume, deploy, jobs, jobsRunner,
+    config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals, agent, channels, commands, progress, human, loops, resume, deploy, jobs, jobsRunner, pendingQuestions,
     // قرار الرد بياخد لفة موديل صغيرة، فالمزوّد لازم يوصل للمعالج.
     provider
   });

@@ -1561,9 +1561,15 @@ module.exports = {
     const task = store.tasks.create({ chatId, userId: user.id, conversationId: conv.id, objective: 'كام رام على السيرفر', grantLevel: 1, maxMinutes: 5 });
     const gatePromise = approvals.gate({ task, tool: shellTool, args: { command: 'node --version' }, chatId });
     await sleep(200);
-    const res = await handler.handleInbound({ chatKey: chatId, fromId: '999@lid', text: 'موافق', isOwner: true, channel: 'whatsapp' });
+    const pendingRow = store.db.get("SELECT id FROM approvals WHERE status = 'pending' ORDER BY id DESC LIMIT 1");
+    assert.ok(pendingRow && pendingRow.id, 'لازم يكون فيه طلب موافقة مستني');
+    // خطر 3 بالكلمة لوحدها مبيتنفذش: لازم رقم الطلب
+    const bare = await handler.handleInbound({ chatKey: chatId, fromId: '999@lid', text: 'موافق', isOwner: true, channel: 'whatsapp' });
+    assert.strictEqual(bare.handled, 'approval_needs_id', 'خطر 3 بالكلمة لوحدها مش موافقة');
+    assert.ok(String(sent[sent.length - 1].text).includes(`موافق ${pendingRow.id}`), 'الرد لازم يقول له يكتب الرقم');
+    const res = await handler.handleInbound({ chatKey: chatId, fromId: '999@lid', text: `موافق ${pendingRow.id}`, isOwner: true, channel: 'whatsapp' });
     const gate = await gatePromise;
-    assert.strictEqual(res.handled, 'approval', 'الرد النصي لازم يتحسب موافقة');
+    assert.strictEqual(res.handled, 'approval', 'الرد النصي مع رقم الطلب لازم يتحسب موافقة');
     assert.strictEqual(gate.allowed, true, 'موافقة المالك لازم تفتح التنفيذ');
     assert.strictEqual(gate.reason, 'approved');
     const out = await shellTool.handler({ command: 'node --version' }, { config, approval: gate });
@@ -3346,6 +3352,34 @@ module.exports = {
 
     try { await botF.stop(); } finally { await tgF.close(); await modelF.close(); }
   }
+
+  await test('١٠٩. خطر 3 على قناة من غير أزرار: لازم رقم الطلب مع الكلمة', async () => {
+    const dir = tmpdir();
+    const store = openStore(path.join(dir, 'agent.db'));
+    const human = require('../src/bot/human');
+    const { createApprovals } = require('../src/bot/approvals');
+    const sent = [];
+    const tg = {
+      supportsButtons: () => false,
+      sendMessage: async (chatId, text) => { sent.push({ chatId, text }); return { message_id: sent.length }; }
+    };
+    const config = { permissions: { approvalTimeoutSec: 2 }, telegram: { ownerId: OWNER } };
+    const approvals = createApprovals({ db: store.db, config, tg, human, logger: { error() {}, warn() {}, info() {}, debug() {} } });
+    const task = store.tasks.create({ chatId: '111', objective: 'ادفع الفاتورة', grantLevel: 1 });
+
+    const p = approvals.gate({ task, tool: { name: 'pay_invoice', risk: 3 }, args: { amount: 500 }, chatId: '111' });
+    await fakes.waitUntil(() => sent.length === 1);
+    const tail = sent[0].text.split('اكتب:')[1] || '';
+    const id = Number((/(\d+)/.exec(tail) || [])[1]);
+    assert.ok(id > 0, 'الطلب لازم يقول له يكتب رقم الطلب: ' + sent[0].text);
+    assert.ok(sent[0].text.includes('موافق ' + id), 'صيغة الموافقة لازم تبقى موافق + الرقم');
+    assert.ok(sent[0].text.includes('pay_invoice'), 'اسم الأداة لازم يبان');
+    assert.ok(sent[0].text.includes('500'), 'المبلغ لازم يبان');
+    human.resolve(`approval:${id}`, 'no');
+    const out = await p;
+    assert.strictEqual(out.allowed, false);
+    store.db.close();
+  });
 
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;

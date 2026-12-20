@@ -46,9 +46,16 @@ function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
       `عندك ${seconds} ثانية. لو مردتش، الطلب بيقفل ومفيش تنفيذ.`
     ];
     lines.push('');
-    lines.push(canButtons
-      ? 'دوس على زرار موافق أو رفض.'
-      : 'اكتب: موافق — أو — رفض. أي كلمة تانية بتتحسب إنك مردتش.');
+    // خطر 3 (فلوس، إرسال، حذف): الكلمة لوحدها مش كفاية — لازم رقم الطلب
+    // معاها، عشان "موافق" متتحسبش على طلب تاني مفتوح في نفس الوقت.
+    if (canButtons) {
+      lines.push('دوس على زرار موافق أو رفض.');
+    } else if (risk >= 3) {
+      lines.push(`اكتب: موافق ${approvalId} — أو — رفض ${approvalId}.`);
+      lines.push('الرقم ده بيخص الطلب ده بالظبط، ومينفعش يتنفذ من غير ما تكتبه.');
+    } else {
+      lines.push('اكتب: موافق — أو — رفض. أي كلمة تانية بتتحسب إنك مردتش.');
+    }
     const text = lines.join('\n');
 
     let sent = null;

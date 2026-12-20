@@ -103,11 +103,24 @@ function createHandler({
       return { handled: 'answer' };
     }
 
-    // موافقة بالنص (لو الأزرار مش متاحة — زي واتساب)
-    if (YES_WORDS.test(text) || NO_WORDS.test(text)) {
+    // موافقة بالنص (لو الأزرار مش متاحة — زي واتساب). الكلمة ممكن تيجي مع رقم
+    // الطلب: "موافق 12". خطر 3 مش بيتنفذ بالكلمة لوحدها.
+    const approvalWord = /^(موافق|موافقه|موافقة|أيوة|ايوه|yes|ok|تمام|انفذ|نفذ|رفض|لأ|لا|no|cancel|الغاء|إلغاء)\s*#?(\d{1,9})?$/i.exec(text);
+    if (approvalWord) {
       const pending = db.get(`SELECT * FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [chatId]);
       if (pending) {
-        const decision = NO_WORDS.test(text) ? 'no' : 'yes';
+        const decision = NO_WORDS.test(approvalWord[1]) ? 'no' : 'yes';
+        const givenId = approvalWord[2] ? Number(approvalWord[2]) : null;
+        const word = decision === 'no' ? 'رفض' : 'موافق';
+        if (Number(pending.risk) >= 3 && givenId !== pending.id) {
+          await channels.sendMessage(chatId,
+            `الطلب ده خطر ${pending.risk} (${pending.tool_name}). عشان أتأكد إنك بتوافق عليه هو بالظبط، اكتب:\n${word} ${pending.id}`);
+          return { handled: 'approval_needs_id', approvalId: pending.id };
+        }
+        if (givenId !== null && givenId !== pending.id) {
+          await channels.sendMessage(chatId, `مفيش طلب موافقة مستني بالرقم ${givenId}. آخر طلب مستني ردك: ${pending.id} (${pending.tool_name}).`);
+          return { handled: 'approval_unknown_id', approvalId: pending.id };
+        }
         // القرار في الجدول كمان، عشان أي عامل شغال في عملية تانية يشوفه
         try { approvals.decide(pending.id, decision, 'owner'); } catch (_) {}
         human.resolve(`approval:${pending.id}`, decision);

@@ -2353,6 +2353,11 @@ module.exports = {
       if (isStep2) return { role: 'assistant', content: 'التقرير جاهز: ٣ نقاط.' };
       if (isStep1 && firstTurn) {
         seen.step1++;
+        if (opts.countStep && seen.step1 === 1) {
+          // رقم في رد الخطوة لازم يكون وراه استدعاء حقيقي. الخطة بتطبع
+          // خطوات مرقّمة، فالرقم بييجي من نتيجة الأداة مش من دماغ الموديل.
+          return fakes.toolCall('p' + seen.step1, 'plan', { action: 'set', steps: ['اجمع المصادر', 'راجع المصادر', 'اكتب التقرير'] });
+        }
         if (opts.sideEffect && seen.step1 === 1) {
           return fakes.toolCall('w' + seen.step1, 'write_file', { filename: 'side.txt', content: 'اتكتب مرة واحدة' });
         }
@@ -2386,7 +2391,7 @@ module.exports = {
 
   await test('٧٢. شغل خلص: رسالة نتيجة واحدة بس، والخطوتين اتسجلوا', async () => {
     const tg = await fakes.startFakeTelegram();
-    const { router, seen } = jobRouter({ sideEffect: true });
+    const { router, seen } = jobRouter({ sideEffect: true , countStep: true});
     const model = await fakes.startFakeModel([router]);
     const dbFile = path.join(tmpdir('job-ok-'), 'j.db');
     const bot = spawnBot(jobEnv(tg, model, dbFile), tg);
@@ -7276,6 +7281,39 @@ module.exports = {
       assert.ok(!/اتبعتت للفندق/.test(String(res.text)), 'جملة مش مصنّفة عدّت كأنها مؤكدة: ' + res.text);
       assert.ok(h.state.drafts >= 2, 'لازم يطلب تأكيد الأول: ' + h.state.drafts);
     } finally { h.close(); }
+  });
+
+  await test('١٣٥. ذاكرة اتلغت بعد ما اتقرت، وارتكاز على الذاكرة من غير استشهاد', async () => {
+    // id اتقرا وبعدها اتلغى: الحكم 'superseded' مش 'مثبت'.
+    const recallTool = testTool('recall', async () => ({
+      text: 'الذاكرة: شغال في القاهرة (#42)',
+      memory_ids: '42,57',
+      memory_superseded_ids: '42'
+    }), 0);
+    const draft = 'انت ساكن في القاهرة.';
+    const h = agentHarness({
+      tools: [recallTool],
+      script: [callMsg('t1', 'recall', { query: 'سكن' }), sayMsg(draft), sayMsg(draft)],
+      verifier: { claims: [{ text: draft, kind: 'saved', call: 1, field: 'memory_ids' }], numbers: [] }
+    });
+    try {
+      const res = await h.run('فين ساكن؟');
+      assert.ok(!/ساكن في القاهرة/.test(String(res.text)), 'حقيقة اتلغت عدّت كأنها قايمة: ' + res.text);
+      const audit = h.internal().join(' | ');
+      assert.ok(h.state.drafts >= 2, 'لازم يطلب تأكيد الأول: ' + h.state.drafts);
+      assert.ok(/مراجعة الرد/.test(audit), 'المراجعة مش متسجلة: ' + audit.slice(0, 160));
+    } finally { h.close(); }
+
+    // ارتكز على الذاكرة ومااستشهدش بأي استدعاء قراها: مش سكوت
+    const h2 = agentHarness({
+      script: [sayMsg('الاجتماعات بتاعتك يوم الحد.')],
+      verifier: { claims: [], numbers: [], relies_on_memory: true, memory_ids: ['42'] }
+    });
+    try {
+      const res = await h2.run('امتى اجتماعاتي؟');
+      assert.ok(h2.state.drafts >= 2, 'الارتكاز على الذاكرة من غير استشهاد عدّى بسكوت: ' + h2.state.drafts);
+      assert.ok(String(res.text).length > 0);
+    } finally { h2.close(); }
   });
 
   // ------------------------------------------------------------ التقرير

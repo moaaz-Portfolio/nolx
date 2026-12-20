@@ -611,13 +611,13 @@ function createAgent(deps) {
         // بتشتغل بس لما الرد فيه رقم أو صيغة ادعاء، فالرد القصير العادي مجاني.
         let claimCheck = { verified: [], unverified: [] };
         let moneyCheck = { unsourced: [] };
-        if (worthChecking(draft)) {
+        if (worthChecking(draft, evidence)) {
           const review = await reviewDraft({ provider, draft, userText, ledger: evidence, logger });
           if (review) {
             if (review.usage) cost.record({ taskId: task.id, usage: review.usage, model: config.model.name });
             claimCheck = {
               verified: review.report.claims.filter((c) => c.proven),
-              unverified: review.report.claims.filter((c) => !c.proven).map((c) => ({ kind: c.kind, reason: 'verifier', text: c.text }))
+              unverified: review.report.claims.filter((c) => !c.proven).map((c) => ({ kind: c.kind, reason: c.reason || 'verifier', text: c.text, ids: c.ids || [] }))
             };
             // الأرقام كلها بترجع من المراجعة (مش بس اللي المراجع ذكرها)، واللي
             // مش مسنود بيتشال — رقم مش مسنود مش بيتعدي بسكوت.

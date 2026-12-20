@@ -103,7 +103,10 @@ function addFields(fields, obj) {
     } else if (typeof v === 'number' || typeof v === 'boolean') {
       if (fields[k] == null) fields[k] = v;
     } else if (Array.isArray(v)) {
-      if (fields[k] == null) fields[k] = v.length;
+      // أعضاء المصفوفة كقيم قابلة للتحقق (أول ٢٠ عنصر بسيط)، والعدد جنبها.
+      // مصفوفة كائنات متبقاش نص مضغوط: القيمة بتفضل فاضية والعدد بس هو اللي يبان.
+      const scalars = v.filter((x) => x == null || typeof x !== 'object').slice(0, 20).map((x) => String(x));
+      if (fields[k] == null) fields[k] = scalars.length ? scalars.join(',') : '';
       if (fields[`${k}_count`] == null) fields[`${k}_count`] = v.length;
     }
   }
@@ -246,7 +249,9 @@ const CLAIM_SPECS = [
       { tool: /^plan$/i, require: (e) => String((e.args && e.args.action) || '') === 'set' && /حفظت الخطة/.test(e.text) },
       { tool: /^(write_file|save_file)$/i, fields: ['file', 'filename', 'documents', 'documents_count'] },
       { tool: /^(note_loop|close_loop)$/i, fields: ['id', 'ref_id'], require: (e) => /(سجلت متابعة|قفلت المتابعة)/.test(e.text) },
-      { tool: /^(note_resume|remember)$/i, fields: ['id', 'ref_id', 'key'], require: (e) => /(سجلت|حفظت)/.test(e.text) }
+      { tool: /^(note_resume|remember)$/i, fields: ['id', 'ref_id', 'key'], require: (e) => /(سجلت|حفظت)/.test(e.text) },
+      // ذاكرة: الاستدعاء بيرجّع الـids اللي قراها، والادعاء بيتحقق منها.
+      { tool: /^(recall|recall_memory)$/i, fields: ['memory_ids', 'memory_ids_count'] }
     ]
   }
 ];

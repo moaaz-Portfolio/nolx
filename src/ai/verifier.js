@@ -14,11 +14,18 @@ const { CLAIM_SPECS, fieldOk, amountKey, numberTokens, toLatinDigits, moneyEvide
 
 // بوابة رخيصة: الرد اللي مفيهوش رقم ولا صيغة ادعاء معروفة مش محتاج مراجع.
 // (الصيغ هنا بتستعمل كبوابة بس — الحكم على الادعاء نفسه للمراجع.)
-function worthChecking(draft) {
+// ولو فيه استدعاء ذاكرة في السجل، الرد ممكن يرتكز عليها من غير ما يبان في
+// شكله: البوابة بتفتح، والسجل بيرجّع الـids اللي اتقرت.
+function worthChecking(draft, ledger) {
   const t = String(draft == null ? '' : draft);
   if (!t.trim()) return false;
+  if (ledger && ledger.ok().some((e) => /^(recall|recall_memory)$/i.test(String(e.tool || '')))) return true;
   if (/\d/.test(toLatinDigits(t))) return true;
   return CLAIM_SPECS.some((s) => s.claim.test(t));
+}
+
+function idsOf(value) {
+  return String(value == null ? '' : value).split(/[,\s]+/).map((x) => x.trim()).filter(Boolean);
 }
 
 function textHasNumber(text, key) {
@@ -68,8 +75,9 @@ function buildMessages({ draft, userText, ledger }) {
         'أي رقم في الرد: حدد الاستدعاء والحقل اللي بيثبته لو فيه، ومتسبش رقم من غير ما تذكره. الرقم اللي مش مسنود لأي استدعاء بيتشال من الرد، حتى لو شفته مش مهم.',
         'وأي جملة في الرد بتقول إن حاجة حصلت أو بتدّي رقم ومش قادر تحدد الاستدعاء اللي بيثبتها، حطها في unclassified زي ما هي.',
         'رد بـJSON بس، من غير أي كلام تاني:',
-        '{"claims":[{"text":"الجملة من الرد زي ما هي","kind":"sent|code|signup|delete|saved","call":1,"field":"message_id"}],"numbers":[{"value":"350","call":2,"field":"price"}],"unclassified":["جملة مش قادر أحدد استدعاءها"]}',
-        'لو الرد مفيهوش ادعاءات ولا أرقام: {"claims":[],"numbers":[],"unclassified":[]}. متجاملش: الحقل لازم يكون موجود في الاستدعاء اللي ذكرته.'
+        'لو الرد بيرتكز على حاجة من الذاكرة، قول relies_on_memory=true وحدد الـids اللي الرد اتعمل عليها من الاستدعاء اللي قراها.',
+        '{"claims":[{"text":"الجملة من الرد زي ما هي","kind":"sent|code|signup|delete|saved","call":1,"field":"message_id"}],"numbers":[{"value":"350","call":2,"field":"price"}],"unclassified":["جملة مش قادر أحدد استدعاءها"],"relies_on_memory":false,"memory_ids":[]}',
+        'لو الرد مفيهوش ادعاءات ولا أرقام: {"claims":[],"numbers":[],"unclassified":[],"relies_on_memory":false,"memory_ids":[]}. متجاملش: الحقل لازم يكون موجود في الاستدعاء اللي ذكرته.'
       ].join('\n')
     },
     {
@@ -95,7 +103,9 @@ function parseReport(text) {
   const claims = Array.isArray(parsed.claims) ? parsed.claims : [];
   const numbers = Array.isArray(parsed.numbers) ? parsed.numbers : [];
   const unclassified = Array.isArray(parsed.unclassified) ? parsed.unclassified.map((u) => String(u || '').slice(0, 300)).filter(Boolean) : [];
-  return { claims, numbers, unclassified };
+  const reliesOnMemory = parsed.relies_on_memory === true;
+  const memoryIds = Array.isArray(parsed.memory_ids) ? parsed.memory_ids.map((x) => String(x)).filter(Boolean) : [];
+  return { claims, numbers, unclassified, reliesOnMemory, memoryIds };
 }
 
 // التحقق الهيكلي: السجل هو اللي بيحكم، مش الموديل. وكمان الأداة اللي الموديل
@@ -119,12 +129,34 @@ function verifyReport({ report, ledger, draft, userText }) {
     if (entry && entry.ok && capable) {
       proven = field ? fieldOk(entry.fields[field]) : Object.values(entry.fields).some((v) => fieldOk(v));
     }
+    // اللي كان صحيح واتلغى بعد ما اتقرا مش دليل: الرد مايقولش حقيقة قديمة
+    // كأنها قايمة. الحكم 'superseded'، مش فشل عادي.
+    let reason = null;
+    let ids = [];
+    if (proven && entry) {
+      const citedIds = idsOf(field ? entry.fields[field] : '');
+      const superseded = new Set(idsOf(entry.fields.memory_superseded_ids));
+      const stale = citedIds.filter((id) => superseded.has(id));
+      if (stale.length) {
+        proven = false;
+        reason = 'superseded';
+        ids = stale;
+      }
+    }
     claims.push({
       text, kind, field,
       call: entry ? entry.ordinal : (Number.isFinite(callNum) ? callNum : null),
       tool: entry ? entry.tool : null,
-      proven
+      proven, reason, ids
     });
+  }
+
+  // ارتكز على الذاكرة ومااستشهدش باستدعاء قراها: علامة، مش سكوت.
+  if (report.reliesOnMemory && (report.memoryIds || []).length) {
+    const citedMemory = claims.some((c) => c.proven && /^(recall|recall_memory)$/i.test(String(c.tool || '')));
+    if (!citedMemory) {
+      claims.push({ text: '', kind: 'memory', field: 'memory_ids', call: null, tool: null, proven: false, reason: 'uncited_memory', ids: report.memoryIds });
+    }
   }
 
   // جمل المراجع ما قدرش يصنّفها: دي علامة، مش سكوت.

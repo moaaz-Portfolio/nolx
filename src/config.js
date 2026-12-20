@@ -245,7 +245,7 @@ function load() {
     jobs: {
       enabled: env.JOBS_ENABLED !== '0',
       // أقصى عدد شغل شغالين في نفس الوقت
-      maxConcurrent: num(env.JOBS_MAX_CONCURRENT, 3),
+      maxConcurrent: num(env.JOBS_MAX_CONCURRENT, 5),
       // سقف الخطوات وسقف الوقت لكل شغل
       maxSteps: num(env.JOBS_MAX_STEPS, 12),
       maxMinutes: num(env.JOBS_MAX_MINUTES, 180),

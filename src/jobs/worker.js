@@ -23,6 +23,7 @@ const { createApprovals } = require('../bot/approvals');
 const { createCostTracker } = require('../services/cost_tracker');
 const { isWhatsAppKey } = require('../bot/whatsapp');
 const registryLib = require('../tools');
+const stats = require('./stats');
 
 const JOB_ID = Number(process.env.JOB_ID || 0);
 
@@ -105,12 +106,14 @@ async function main() {
   const approvals = createApprovals({ db, config, tg: channels, human: null, logger, pollDb: true });
 
   const loaded = registryLib.load(config.tools.dir, logger);
-  const registry = {
+  // بنقيس وقت المتصفح لوحده: هو اللي بياكل الوقت والرام في الشغل ده.
+  const measured = stats.wrapRegistry({
     tools: loaded.tools,
     get: (name) => loaded.tools.get(name),
     schemas: () => registryLib.schemas(loaded.tools),
     list: () => registryLib.list(loaded.tools)
-  };
+  });
+  const registry = measured.registry;
   const agent = createAgent({
     config, logger, db, tasks, facts, recovery, provider, registry, approvals,
     tg: channels, cost, loops, resume, asks, jobs,
@@ -167,6 +170,8 @@ async function main() {
     });
     logLine(`الخطوة ${i + 1}/${steps.length}: ${String(steps[i]).slice(0, 80)}`);
 
+    const stepStarted = Date.now();
+    const browserBefore = measured.stats.browserMs;
     let res;
     try {
       res = await agent.run({ task, chatId, userText: prompt });
@@ -183,6 +188,11 @@ async function main() {
       db.close();
       process.exit(0);
     }
+
+    logger.info(stats.stepLine({
+      jobId: job.id, index: i, total: steps.length, step: steps[i],
+      wallMs: Date.now() - stepStarted, browserMs: measured.stats.browserMs - browserBefore
+    }));
 
     if (res && res.status === 'done') {
       // السطر اللي كل حاجة بتعتمد عليه: نكتب إن الخطوة خلصت قبل اللي بعدها.
@@ -209,6 +219,11 @@ async function main() {
   }
 
   jobs.finish(job.id, lastText);
+  logger.info(stats.totalLine({
+    jobId: job.id, steps: steps.length,
+    wallMs: Date.now() - startedAt, browserMs: measured.stats.browserMs
+  }));
+  logger.info(stats.peakRssLine(job.id));
   await notify(resultMessage(job, lastText));
   logLine('خلص');
   db.close();

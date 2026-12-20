@@ -2866,6 +2866,38 @@ module.exports = {
     }
   });
 
+  await test('٩١. قياس الشغل: وقت الخطوة، وقت المتصفح، وأقصى رام', async () => {
+    const stats = require('../src/jobs/stats');
+    const line = stats.stepLine({ jobId: 7, index: 1, total: 3, step: 'افتح الموقع', wallMs: 12345, browserMs: 8000 });
+    debugBag.push('line=' + line);
+    assert.ok(line.includes('خطوة 2/3'), line);
+    assert.ok(line.includes('12.3ث'), 'وقت الخطوة لازم يبان: ' + line);
+    assert.ok(line.includes('8.0ث في المتصفح'), 'وقت المتصفح لازم يبان: ' + line);
+    const total = stats.totalLine({ jobId: 7, steps: 3, wallMs: 60000, browserMs: 15000 });
+    assert.ok(total.includes('60.0ث') && total.includes('15.0ث في المتصفح'), total);
+    const rss = stats.peakRssLine(7);
+    assert.ok(/أقصى رام للعملية: (\d+ ميجا|مش مقروء)/.test(rss), rss);
+    const mb = stats.peakRssMb();
+    assert.ok(mb === null || mb > 0, 'الرام لازم تكون رقم موجب: ' + mb);
+
+    const calls = [];
+    const measured = stats.wrapRegistry({
+      tools: new Map([
+        ['browser_open', { name: 'browser_open', handler: async () => { calls.push('b'); return 'x'; } }],
+        ['web_search', { name: 'web_search', handler: async () => { calls.push('s'); return 'y'; } }]
+      ]),
+      get() {}, schemas: () => [], list: () => []
+    });
+    await measured.registry.get('browser_open').handler({}, {});
+    await measured.registry.get('web_search').handler({}, {});
+    assert.strictEqual(calls.length, 2, 'الأدوات لازم تشتغل زي ما هي');
+    assert.strictEqual(measured.stats.browserCalls, 1, 'متصفح واحد بس اتحسب');
+    assert.ok(measured.stats.browserMs >= 0);
+
+    const cfg = require('../src/config').load();
+    assert.strictEqual(cfg.jobs.maxConcurrent, 5, 'الحد الافتراضي لازم يكون 5: ' + cfg.jobs.maxConcurrent);
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

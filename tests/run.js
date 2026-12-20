@@ -6260,6 +6260,28 @@ module.exports = {
       'الرد اتبعت كإجابة على سؤال الشغل: ' + JSON.stringify(delivered));
   });
 
+  await test('١٩٠. واتساب رفض الطرد: الجروب بيقرا إن حاجة ما اتعملتش، مش «اتنفذ: طرد»', async () => {
+    const h = groupFixture();
+    await h.wa.start();
+    const toBot = [`${WA_BOT}@s.whatsapp.net`];
+    const replyToBot = { quotedId: 'BOT-MSG-R', quotedParticipant: `${WA_BOT}@s.whatsapp.net` };
+    h.reply = () => JSON.stringify({ actions: [{ action: 'kick', target: 'محمد' }] });
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'اطرد محمد', id: 'R1', participant: `${WA_OWNER}@s.whatsapp.net`, mentions: toBot })] });
+    await sleep(300);
+    // واتساب بيرفض الطرد بكود 403 لكل عضو. الفيك كان بيرجّع 200 دايمًا، فالمسار
+    // ده مكانش بيتاختبر خالص.
+    h.fake.state.participantStatus = '403';
+    const before = h.sent.length;
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'أيوه', id: 'R2', participant: `${WA_OWNER}@s.whatsapp.net`, ...replyToBot })] });
+    await sleep(400);
+    const after = h.sent.slice(before).map((x) => x.text);
+    assert.ok(h.fake.state.groupOps.some((o) => o.action === 'remove'), 'الطلب ما وصلش لواتساب أصلاً');
+    assert.ok(!after.some((t) => t.includes('اتنفذ: طرد')), 'الجروب اتقال له إن الطرد اتنفذ وهو اترفض: ' + JSON.stringify(after));
+    assert.ok(after.some((t) => t.includes('رفض') && t.includes('لسه زي ما هو')), 'الجروب ما اتقالهوش إن الطلب اترفض: ' + JSON.stringify(after));
+    h.store.db.close();
+    h.wa.stop();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

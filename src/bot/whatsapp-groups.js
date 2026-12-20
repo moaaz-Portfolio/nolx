@@ -36,7 +36,8 @@ const CODES = {
   NOT_FOUND: 'target_not_found',
   AMBIGUOUS: 'target_ambiguous',
   UNSUPPORTED: 'unsupported',
-  BAD_TARGET: 'bad_target'
+  BAD_TARGET: 'bad_target',
+  REFUSED: 'whatsapp_refused'
 };
 
 const PIN_FOR_ALL = 1; // proto.PinInChat.Type.PIN_FOR_ALL
@@ -207,6 +208,13 @@ function createGroupApi({ getSock, logger, ownerNumbers = [], normalize = defaul
     await assertMayAct(meta, t);
     const res = await sock().groupParticipantsUpdate(jid, [t.jid], 'remove');
     const status = Array.isArray(res) && res[0] ? String(res[0].status || '') : '';
+    // واتساب بيرجّع كود لكل عضو (200 = اتنفذ، 403 = اترفض). قبل كده الكود ده
+    // كان بيتقرا ويتكتب في اللوج وبس، والجروب كان بياخد «اتنفذ: طرد» والصف
+    // بيتخزن done وفيه 403 جواه — إعلان عن طرد شخص ما حصلش.
+    if (status && status !== '200') {
+      logger.warn(`واتساب: طرد ${t.number || t.jid} من ${jid} اترفض — ${status}`);
+      throw fail(CODES.REFUSED, `whatsapp refused remove: ${status}`, { status });
+    }
     logger.info(`واتساب: طرد ${t.number || t.jid} من ${jid} — ${status || 'sent'}`);
     return { action: 'kick', target: { jid: t.jid, number: t.number, name: t.name }, status: status || 'sent' };
   }
@@ -217,6 +225,10 @@ function createGroupApi({ getSock, logger, ownerNumbers = [], normalize = defaul
     await assertMayAct(meta, t);
     const res = await sock().groupParticipantsUpdate(jid, [t.jid], 'remove');
     const status = Array.isArray(res) && res[0] ? String(res[0].status || '') : '';
+    if (status && status !== '200') {
+      logger.warn(`واتساب: حظر ${t.number || t.jid} — الطرد اترفض (${status})، فمفيش حظر`);
+      throw fail(CODES.REFUSED, `whatsapp refused remove: ${status}`, { status });
+    }
     let blocked = false;
     try {
       await sock().updateBlockStatus(t.jid, 'block');

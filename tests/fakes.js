@@ -448,7 +448,8 @@ function createFakeWhatsAppSocket({ lidFor = {}, groups = {}, me = '994400000000
     },
     async groupParticipantsUpdate(jid, ids, action) {
       state.groupOps.push({ jid, ids: [...ids], action });
-      return ids.map((id) => ({ status: '200', jid: id }));
+      const status = String(state.participantStatus || '200');
+      return ids.map((id) => ({ status, jid: id }));
     },
     async groupSettingUpdate(jid, setting) {
       state.groupOps.push({ jid, setting });

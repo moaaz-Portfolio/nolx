@@ -44,16 +44,25 @@ const quiet = { error() {}, warn() {}, info() {}, debug() {}, close() {} };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const results = [];
-async function test(name, fn) {
-  const started = Date.now();
-  try {
-    await fn();
-    results.push({ name, ok: true });
-    console.log(`PASS  ${name} (${Date.now() - started}ms)`);
-  } catch (err) {
-    results.push({ name, ok: false, note: err.message });
-    console.log(`FAIL  ${name} — ${err.message}`);
-  }
+// كل تيست بيرجّع الوعد بتاعه، والخلاصة بتتطبع لما كلهم يخلصوا. قبل كده كانت
+// الخلاصة على مؤقت ٥٠ مللي، فكانت بتطبع وتقفل العملية والتيست لسه شغال: R4
+// (اللي بيشغّل أمر حقيقي) كان بيختفي من العدّ في نص التشغيلات، والسويت تفضل
+// خضرا وهو ما اشتغلش. اتشافت ٣ مرات في ٦ تشغيلات قبل التصليح.
+const pending = [];
+function test(name, fn) {
+  const p = (async () => {
+    const started = Date.now();
+    try {
+      await fn();
+      results.push({ name, ok: true });
+      console.log(`PASS  ${name} (${Date.now() - started}ms)`);
+    } catch (err) {
+      results.push({ name, ok: false, note: err.message });
+      console.log(`FAIL  ${name} — ${err.message}`);
+    }
+  })();
+  pending.push(p);
+  return p;
 }
 
 function tmpStore(prefix) {
@@ -338,7 +347,7 @@ test('R10. الموافقة مبتتحسمش مرتين ومبتنفذش بعد 
 });
 
 // ---------------------------------------------------------------- الخلاصة
-setTimeout(() => {
+Promise.all(pending).then(() => {
   const failed = results.filter((r) => !r.ok);
   console.log(`\n${results.length - failed.length} نجحوا، ${failed.length} فشلوا`);
   if (failed.length) {
@@ -346,4 +355,4 @@ setTimeout(() => {
     process.exit(1);
   }
   process.exit(0);
-}, 50);
+});

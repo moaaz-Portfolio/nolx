@@ -5478,6 +5478,16 @@ module.exports = {
       assert.ok(/2/.test(String(after.last_error)), 'السبب لازم يقول كام مرة: ' + after.last_error);
       const msgs = jobs.pendingMessages(10).filter((m) => Number(m.job_id) === Number(job.id));
       assert.ok(msgs.length >= 1, 'صاحبه لازم يوصله إن الشغل وقف، مش يسكت');
+      const said = String(msgs[0].text || '');
+      // الرسالة بتسمّي الشغل وسبب الوقف، ومبتوعدش بحاجة مش هتحصل: الشغل مش هيكمل.
+      assert.ok(said.includes(job.goal), 'الرسالة لازم تسمّي الشغل: ' + said.slice(0, 160));
+      assert.ok(said.includes('اتعاد تشغيله'), 'الرسالة لازم تقول السبب: ' + said.slice(0, 200));
+      assert.ok(!said.includes('أكمل من نفس النقطة'), 'الشغل مش هيكمل — مينفعش الرسالة تقول كده: ' + said.slice(0, 200));
+
+      // ومفيش حجز تاني: الصف failed، والحجز على 'queued' بس، والاسترجاع بيلقط 'running' بس
+      assert.strictEqual(jobs.claim(job.id, 'tok-4', process.pid), false, 'شغل وقف بالسقف مبيتحجزش تاني');
+      jobs.recover({ staleMinutes: 0 });
+      assert.strictEqual(jobs.get(job.id).status, 'failed', 'الاسترجاع مبيرجّعش شغل وقف بالسقف للطابور');
     } finally {
       db.close();
     }

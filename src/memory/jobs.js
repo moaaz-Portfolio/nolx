@@ -109,7 +109,7 @@ function createJobs({ db, config, logger }) {
       try {
         enqueueMessage({
           jobId: Number(id), chatId: cur.chat_id, channel: cur.channel || 'telegram',
-          text: copy.jobs.stopped({ goal: cur.goal, reason: why })
+          text: copy.jobs.gaveUp({ goal: cur.goal, reason: why })
         });
       } catch (err) {
         if (logger) logger.error('jobs: مقدرتش أسجل رسالة وقف الشغل — ' + err.message);

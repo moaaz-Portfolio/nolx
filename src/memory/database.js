@@ -349,8 +349,53 @@ function migrate(db) {
   addColumn('jobs', "channel TEXT NOT NULL DEFAULT 'telegram'");
 }
 
-function open(file) {
-  return initSchema(openDatabase(file));
+// فحص سريع للقاعدة قبل ما نشتغل عليها. quick_check بيرجع 'ok' لو كل حاجة
+// سليمة، وبيرمي استثناء لو الملف مش قاعدة بيانات أصلاً (كاش ناقص أو بايتات
+// بايظة). الفحص ده رخيص ومبيكتبش حاجة.
+function quickCheck(db) {
+  try {
+    const row = db.get('PRAGMA quick_check');
+    const value = row && Object.values(row)[0];
+    return String(value || '').toLowerCase() === 'ok';
+  } catch (_) {
+    return false;
+  }
 }
 
-module.exports = { open, openDatabase, initSchema, migrate, SCHEMA };
+// قاعدة تالفة: بننقلها باسم فيه وقت الحادثة (عشان تتفحص بعدين)، وبنبدأ
+// قاعدة جديدة نضيفة. ملفات -wal/-shm بتروح معاها، وإلا SQLite هيفضل يشوف
+// بقايا القاعدة القديمة.
+function quarantine(file, reason) {
+  const ts = new Date().toISOString().replace(/[:.]/g, '-');
+  const target = `${file}.corrupt-${ts}`;
+  for (const suffix of ['', '-wal', '-shm']) {
+    const from = file + suffix;
+    if (!fs.existsSync(from)) continue;
+    try {
+      fs.renameSync(from, target + suffix);
+    } catch (err) {
+      try { fs.unlinkSync(from); } catch (_) {}
+      console.error(`[db] مش قادر أنقل ${from} (${err.message}) — اتمسح بدل ما يتساب`);
+    }
+  }
+  console.error(`[db] قاعدة البيانات تالفة (${reason}) — اتنقلت لـ ${target}، وبنبدأ قاعدة جديدة`);
+  return target;
+}
+
+function open(file) {
+  let db = null;
+  if (fs.existsSync(file)) {
+    try {
+      db = openDatabase(file);
+      if (!quickCheck(db)) throw new Error('quick_check مش راجع ok');
+    } catch (err) {
+      try { if (db) db.close(); } catch (_) {}
+      db = null;
+      quarantine(file, (err && err.message) || String(err));
+    }
+  }
+  if (!db) db = openDatabase(file);
+  return initSchema(db);
+}
+
+module.exports = { open, openDatabase, initSchema, migrate, quickCheck, quarantine, SCHEMA };

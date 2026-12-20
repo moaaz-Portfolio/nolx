@@ -93,13 +93,17 @@ jobs:
           STATE_CACHE_KEY: ${{ secrets.STATE_CACHE_KEY }}
         run: bash scripts/state-cache.sh pack
       - name: save state
-        if: always()
+        if: always() && hashFiles('state.enc') != ''
         uses: actions/cache/save@v4
         with:
           path: state.enc
           key: nolx-state-${{ github.run_id }}
+      - name: state not saved this run
+        if: always() && hashFiles('state.enc') == ''
+        run: echo "::warning::مفيش state.enc في التشغيل ده — الحالة مش هتتحفظ، والكاش القديم بيفضل زي ما هو"
+
       - name: verify state saved
-        if: always()
+        if: always() && hashFiles('state.enc') != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

@@ -2951,10 +2951,13 @@ module.exports = {
     }
   });
 
-  await test('٩٥. طلب جديد أثناء مهمة: بيتم استلامه، وبيتنفذ بعد اللي في الإيد', async () => {
+  await test('٩٥. طلب جديد أثناء مهمة: بيتجاوب على طول جنب المهمة، ومفيش «وصلتني»', async () => {
+    // القاعدة القديمة كانت: رسالة أثناء مهمة = تأكيد استلام، والتنفيذ بعد ما
+    // المهمة تخلص. القاعدة الجديدة: الشات مش رهينة للشغل — رد حقيقي على طول،
+    // والمهمة تكمل لوحدها، ولما ترد بعد كده بتقول إنها رد على إيه.
     const tg = await fakes.startFakeTelegram();
     const model = await fakes.startFakeModel([
-      () => new Promise((r) => setTimeout(() => r({ role: 'assistant', content: 'خلصت الأولى.' }), 1500)),
+      () => new Promise((r) => setTimeout(() => r({ role: 'assistant', content: 'خلصت الأولى.' }), 3000)),
       { role: 'assistant', content: 'نفذت التانية.' }
     ]);
     const dbFile = path.join(tmpdir('busy-queue-'), 'b.db');
@@ -2966,14 +2969,16 @@ module.exports = {
       tg.pushMessage('اعمل بحث عن الأسعار');
       await fakes.waitUntil(() => model.state.served >= 1, 20000);
       tg.pushMessage('وبعدين هاتلي ملخص');
-      const ack = await tg.waitForSend((m) => String(m.text || '').includes('وصلتني'), 6000);
-      assert.ok(String(ack.text).includes('هبدأ فيها'), ack.text);
-      const second = await tg.waitForSend((m) => String(m.text || '').includes('نفذت التانية'), 30000);
+      const second = await tg.waitForSend((m) => String(m.text || '').includes('نفذت التانية'), 6000);
       assert.ok(String(second.text).includes('نفذت التانية'), second.text);
       const texts = tg.state.sent.map((m) => String(m.text || ''));
       const firstIdx = texts.findIndex((t) => t.includes('خلصت الأولى'));
       const secondIdx = texts.findIndex((t) => t.includes('نفذت التانية'));
-      assert.ok(firstIdx >= 0 && secondIdx > firstIdx, 'الترتيب لازم يكون الأولى وبعدين التانية: ' + JSON.stringify(texts.map((t) => t.slice(0, 30))));
+      assert.ok(secondIdx >= 0 && firstIdx < 0, 'التانية لازم تتجاوب والمهمة الأولى لسه شغالة: ' + JSON.stringify(texts.map((t) => t.slice(0, 40))));
+      assert.ok(!texts.some((t) => t.includes('وصلتني') || t.includes('هبدأ فيها أول ما أخلص')), 'مفيش تأكيد استلام بدل الرد: ' + JSON.stringify(texts));
+      // الأولى خلصت بعد كده: ردها بيقول هو رد على إيه
+      const first = await tg.waitForSend((m) => String(m.text || '').includes('خلصت الأولى'), 30000);
+      assert.ok(/^\(رد على:/.test(String(first.text)), 'رد المهمة المتأخر لازم يتقال هو رد على إيه: ' + String(first.text).slice(0, 120));
     } finally {
       debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 100))).slice(0, 900));
       await bot.stop();
@@ -2983,8 +2988,10 @@ module.exports = {
   });
 
   await test('٩٦. أي رسالة أثناء مهمة ليها رد واحد على الأقل — مفيش سكوت', async () => {
+    // المهمة الأولى معلقة (الموديل مش بيرد). الرسالة التانية لازم تتجاوب
+    // رد حقيقي، مش سطر استلام — قبل كده كان الرد الوحيد هو «هبدأ فيها».
     const tg = await fakes.startFakeTelegram();
-    const model = await fakes.startFakeModel([{ __hang: true }]);
+    const model = await fakes.startFakeModel([{ __hang: true }, { role: 'assistant', content: 'رد على سؤالك.' }]);
     const dbFile = path.join(tmpdir('busy-silence-'), 'b.db');
     const bot = spawnBot(baseEnv({
       TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
@@ -2995,10 +3002,10 @@ module.exports = {
       await fakes.waitUntil(() => model.state.served >= 1, 20000);
       const before = tg.state.sent.length;
       tg.pushMessage('كمل ولا لأ؟');
-      const any = await fakes.waitUntil(() => tg.state.sent.length > before, 8000);
-      assert.ok(any, 'مفيش أي رد على رسالة وسط المهمة');
-      const reply = tg.state.sent[tg.state.sent.length - 1];
-      assert.ok(String(reply.text).trim().length > 0, 'الرد فاضي');
+      const hit = await tg.waitForSend((m) => String(m.text || '').includes('رد على سؤالك'), 12000);
+      assert.ok(String(hit.text).includes('رد على سؤالك'), String(hit.text));
+      const replies = tg.state.sent.slice(before).map((m) => String(m.text || ''));
+      assert.ok(!replies.some((t) => t.includes('هبدأ فيها')), 'رد استلام بدل إجابة: ' + JSON.stringify(replies));
     } finally {
       debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 90))).slice(0, 900));
       await bot.stop();
@@ -3373,9 +3380,13 @@ module.exports = {
     store.db.close();
   });
 
-  await test('١١٠. تلات رسايل أثناء مهمة شغالة: تأكيد واحد بس، والباقي حالة حقيقية، والأوامر مش بتتحط في الطابور', async () => {
+  await test('١١٠. تلات رسايل أثناء مهمة شغالة: كل واحدة ليها ردها، وسؤال الحالة بحالة حقيقية، والأوامر مش بتتحط في الطابور', async () => {
     const tg = await fakes.startFakeTelegram();
-    const model = await fakes.startFakeModel([{ __hang: true }]);
+    const model = await fakes.startFakeModel([
+      { __hang: true },
+      { role: 'assistant', content: 'رد واحد.' },
+      { role: 'assistant', content: 'رد اتنين.' }
+    ]);
     const dbFile = path.join(tmpdir('busy-ack-'), 'b.db');
     const bot = spawnBot(baseEnv({
       TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
@@ -3387,15 +3398,15 @@ module.exports = {
       const before = tg.state.sent.length;
 
       tg.pushMessage('كمل ولا لأ؟');
-      await fakes.waitUntil(() => tg.state.sent.length >= before + 1, 8000);
+      await tg.waitForSend((m) => String(m.text || '').includes('رد واحد'), 12000);
       tg.pushMessage('وصلت لفين؟');
-      await fakes.waitUntil(() => tg.state.sent.length >= before + 2, 8000);
+      await tg.waitForSend((m) => String(m.text || '').includes('شغال دلوقتي على'), 12000);
       tg.pushMessage('أي هيا؟');
-      await fakes.waitUntil(() => tg.state.sent.length >= before + 3, 8000);
+      await tg.waitForSend((m) => String(m.text || '').includes('رد اتنين'), 12000);
 
       const replies = tg.state.sent.slice(before).map((m) => String(m.text || ''));
-      const acks = replies.filter((t) => t.includes('هبدأ فيها أول ما أخلص'));
-      assert.ok(acks.length <= 1, 'التأكيد اتبعت ' + acks.length + ' مرات: ' + JSON.stringify(replies));
+      assert.ok(!replies.some((t) => t.includes('هبدأ فيها أول ما أخلص')), 'رد استلام بدل إجابة: ' + JSON.stringify(replies));
+      assert.ok(replies.some((t) => t.includes('رد واحد')) && replies.some((t) => t.includes('رد اتنين')), 'كل رسالة ليها ردها: ' + JSON.stringify(replies));
       const statuses = replies.filter((t) => t.includes('شغال دلوقتي على'));
       assert.ok(statuses.length >= 1, 'سؤال الحالة لازم يتجاوب بحالة حقيقية: ' + JSON.stringify(replies));
       assert.strictEqual(new Set(replies).size, replies.length, 'مفيش جملة متطابقة مرتين: ' + JSON.stringify(replies));
@@ -3986,6 +3997,61 @@ module.exports = {
       assert.strictEqual(waiting.orphans.length, 0, 'المستني رد مش يتيم');
     } finally {
       db.close();
+    }
+  });
+
+  await test('١٣٠. الشات مش رهينة لمهمة شغالة: تلات رسايل بتتجاوب وهي شغالة، ورد المهمة بيوصل لوحده ومتعلّم', async () => {
+    // ده اللي حصل في الجلسة الحقيقية: مهمة شغالة، وكل رسالة كان ردها تأكيد
+    // استلام أو سطر حالة، ومفيش إجابة غير بعد ما المهمة تخلص.
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([async ({ messages }) => {
+      const t = fakes.trace ? fakes.trace(messages) : [];
+      const last = [...messages].reverse().find((m) => m.role === 'user');
+      const text = String((last && last.content) || '');
+      const used = messages.filter((m) => m.role === 'tool').length;
+      if (/اعمل بحث طويل/.test(text)) {
+        await sleep(2000);
+        if (used < 3) return fakes.toolCall('r' + used, 'read_url', { url: 'https://example.com' });
+        return { role: 'assistant', content: 'خلصت البحث.' };
+      }
+      return { role: 'assistant', content: 'رد على: ' + text.slice(0, 30) };
+    }]);
+    const dbFile = path.join(tmpdir('chat-free-'), 'b.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    const store = openStore(dbFile);
+    try {
+      tg.pushMessage('اعمل بحث طويل');
+      await fakes.waitUntil(() => store.db.get("SELECT id FROM tasks WHERE status = 'running'"), 20000);
+      const before = tg.state.sent.length;
+      const probes = ['انت فين؟', 'طب افتحلي جوجل', 'طيب كمل'];
+      const t0 = Date.now();
+      for (const p of probes) {
+        tg.pushMessage(p);
+        await sleep(300);
+      }
+      // كل التلاتة لازم يتجاوبوا والمهمة لسه شغالة
+      const answered = await fakes.waitUntil(() => {
+        const texts = tg.state.sent.slice(before).map((m) => String(m.text || ''));
+        return probes.every((p) => texts.some((x) => x.includes('رد على: ' + p.slice(0, 30))));
+      }, 15000);
+      const stillRunning = store.db.get("SELECT status FROM tasks WHERE id = 1");
+      assert.ok(answered, 'مش كل الرسايل اتجاوبت والمهمة شغالة: ' + JSON.stringify(tg.state.sent.slice(before).map((m) => String(m.text).slice(0, 60))));
+      assert.strictEqual(stillRunning.status, 'running', 'المهمة كانت خلصت قبل ما الرسايل تتجاوب — مش دليل على إن الشات مش رهينة');
+      const mid = tg.state.sent.slice(before).map((m) => String(m.text || ''));
+      assert.ok(!mid.some((t) => t.includes('هبدأ فيها أول ما أخلص')), 'رد استلام بدل إجابة: ' + JSON.stringify(mid));
+      // ورد المهمة نفسه بيوصل لوحده، ومتعلّم إنه رد على إيه
+      const done = await tg.waitForSend((m) => String(m.text || '').includes('خلصت البحث'), 30000);
+      assert.ok(/^\(رد على: «اعمل بحث طويل»\)/.test(String(done.text)), 'رد المهمة لازم يتقال هو رد على إيه: ' + String(done.text).slice(0, 120));
+      assert.ok(Date.now() - t0 > 0);
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 90))).slice(0, 1000));
+      store.db.close();
+      await bot.stop();
+      await tg.close();
+      await model.close();
     }
   });
 

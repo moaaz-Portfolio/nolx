@@ -42,7 +42,9 @@ function createRunner({ db, config, logger, jobs, channels }) {
   let timer = null;
   // tick واحد بس في نفس الوقت: نداءين متزامنين (من المجدول ومن start_job)
   // كانوا بيحسبوا الأماكن الفاضية قبل ما حد يفتح عملية، فالسقف بيتعدى.
-  let inflight = null;
+  // التكة مش بتتقاطع مع نفسها: جوه نفس اللحظة، نداءين بيحسبوا الأماكن
+  // الفاضية قبل ما أي واحد يفتح عملية، فالسقف بيتعدى.
+  let ticking = false;
 
   function logFile() {
     const dir = config.storage.logs;
@@ -121,6 +123,16 @@ function createRunner({ db, config, logger, jobs, channels }) {
   // بيتنادى أول التشغيل وكل فترة: بيلقط اللي اتقطع، وبيبدأ اللي في الطابور.
   function tick() {
     if (cfg.enabled === false) return { started: 0, resumed: 0 };
+    if (ticking) return { started: 0, resumed: 0, answered: 0, skipped: true };
+    ticking = true;
+    try {
+      return tickOnce();
+    } finally {
+      ticking = false;
+    }
+  }
+
+  function tickOnce() {
     let resumed = { resumed: 0, answered: 0, orphans: [] };
     try {
       resumed = jobs.recover();

@@ -155,9 +155,24 @@ function createHandler({
 
     // موافقة بالنص (لو الأزرار مش متاحة — زي واتساب). الكلمة ممكن تيجي مع رقم
     // الطلب: "موافق 12". خطر 3 مش بيتنفذ بالكلمة لوحدها.
-    const approvalWord = /^(موافق|موافقه|موافقة|رفض)\s*#?(\d{1,9})?$/i.exec(text);
+    // الموافقة ممكن تيجي جوّه جملة: "تمام يا نولكس، موافق 12". بنقبلها بس لو
+    // فيه طلب مفتوح بالرقم ده فعلاً — والرقم هو اللي بيختار الصف.
+    const inSentence = /(?:^|\s)(موافق|موافقه|موافقة|رفض)\s*#?(\d{1,9})(?=\s|$|[.!،,؟?])/i.exec(text);
+    const approvalWord = inSentence
+      || /^(موافق|موافقه|موافقة|رفض)\s*#?(\d{1,9})?$/i.exec(text);
     if (approvalWord) {
-      const pending = db.get(`SELECT * FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [chatId]);
+      // لو الكلمة جت مع رقم: الصف هو الرقم ده بالظبط. غير كده: آخر طلب مفتوح.
+      const wantedId = approvalWord[2] ? Number(approvalWord[2]) : null;
+      const pending = wantedId
+        ? db.get(`SELECT * FROM approvals WHERE chat_id = ? AND id = ? AND status = 'pending'`, [chatId, wantedId])
+        : db.get(`SELECT * FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [chatId]);
+      if (wantedId && !pending) {
+        const live = db.get(`SELECT id FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [chatId]);
+        await channels.sendMessage(chatId, live
+          ? `مفيش طلب موافقة مفتوح بالرقم ${wantedId}. آخر طلب مستني ردك: ${live.id}.`
+          : `مفيش طلب موافقة مفتوح بالرقم ${wantedId}، ومفيش أي طلب مستني ردك دلوقتي.`);
+        return { handled: 'approval_unknown_id', approvalId: null };
+      }
       if (pending) {
         const decision = NO_WORDS.test(approvalWord[1]) ? 'no' : 'yes';
         const givenId = approvalWord[2] ? Number(approvalWord[2]) : null;

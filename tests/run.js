@@ -3663,6 +3663,48 @@ module.exports = {
     store.db.close();
   });
 
+  await test('١٢٢. كلمة الموافقة جوّه جملة بتشتغل بالرقم الصح، والرقم الغلط مبيوافقش', async () => {
+    const { createApprovals } = require('../src/bot/approvals');
+    const { createHandler } = require('../src/bot/handler');
+    const human = require('../src/bot/human');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const store = openStore(path.join(tmpdir('ap-sentence-'), 's.db'));
+    const chatId = '111';
+    const sent = [];
+    const channels = {
+      supportsButtons: () => false,
+      sendMessage: async (chat, text) => { sent.push({ chat, text }); return { message_id: sent.length }; },
+      sendChatAction: async () => {}
+    };
+    const config = { permissions: { defaultGrant: 1, approvalTimeoutSec: 30, askTimeoutSec: 30 }, limits: { maxMinutes: 5 }, telegram: { ownerId: '111' } };
+    const approvals = createApprovals({ db: store.db, config, tg: channels, human, logger: quiet });
+    const handler = createHandler({
+      config, logger: quiet, db: store.db, tasks: store.tasks, conversations: store.conversations,
+      facts: store.facts, cost: null, registry: null, recovery: store.recovery, approvals,
+      agent: { run: async () => ({ text: '' }) }, channels, commands: { handle: async () => null },
+      progress: { begin: () => ({ status: async () => {}, finish: async () => {} }) }, human
+    });
+    const user = store.conversations.ensureUser({ externalId: '111', username: 'owner', firstName: 'Owner', channel: 'telegram' });
+    const conv = store.conversations.openConversation({ chatId, userId: user.id, title: 'شغل' });
+    const task = store.tasks.create({ chatId, userId: user.id, conversationId: conv.id, objective: 'خطوة خطرها 2', grantLevel: 1, maxMinutes: 5 });
+    const gate = approvals.gate({ task, tool: { name: 'send_email', risk: 2 }, args: { to: 'x@y.z' }, chatId });
+    await sleep(200);
+    const pendingRow = store.db.get("SELECT id FROM approvals WHERE status = 'pending' ORDER BY id DESC LIMIT 1");
+    assert.ok(pendingRow && pendingRow.id, 'لازم يكون فيه طلب موافق عليه');
+
+    const before = Number(store.db.get('SELECT count(*) AS n FROM tasks').n);
+    const wrong = await handler.handleInbound({ chatKey: chatId, fromId: '111', text: 'تمام يا نولكس، موافق 999', isOwner: true, channel: 'telegram' });
+    assert.strictEqual(wrong.handled, 'approval_unknown_id', 'رقم غلط مش موافقة');
+    assert.ok(/999/.test(String(sent[sent.length - 1].text)), String(sent[sent.length - 1].text));
+    assert.strictEqual(Number(store.db.get('SELECT count(*) AS n FROM tasks').n), before, 'جملة الموافقة عملت مهمة جديدة');
+
+    const right = await handler.handleInbound({ chatKey: chatId, fromId: '111', text: `تمام يا نولكس، موافق ${pendingRow.id}`, isOwner: true, channel: 'telegram' });
+    assert.strictEqual(right.handled, 'approval', 'الموافقة جوّه جملة لازم تتحسب: ' + JSON.stringify(right));
+    const g = await gate;
+    assert.strictEqual(g.allowed, true);
+    store.db.close();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

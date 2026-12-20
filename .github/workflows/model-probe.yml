@@ -25,7 +25,7 @@ on:
       decision_timeout_ms:
         description: 'مهلة قرار الرد بالمللي ثانية'
         type: string
-        default: '3500'
+        default: '8000'
 
 jobs:
   probe:

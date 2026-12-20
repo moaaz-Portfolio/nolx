@@ -4433,7 +4433,7 @@ module.exports = {
       assert.deepStrictEqual(m.resumeCalls, ['/resume'], JSON.stringify(m.resumeCalls));
     } finally { m.store.db.close(); }
   });
-  await test('١٣٥. إعادة تعيين الذاكرة: data بيتمسح، وwa-auth وprofiles بيفضلوا في الحزمة', async () => {
+  await test('١٣٩. إعادة تعيين الذاكرة: data بيتمسح، وwa-auth وprofiles بيفضلوا في الحزمة', async () => {
     // الوركفلو ده بيمسح النسخة الوحيدة من ذاكرته. لو مسح معاها الجلسة، صاحبه
     // لازم يربط واتساب من الأول؛ ولو مسح البروفايلات، كل تسجيل دخول بيروح.
     // الاختبار بيمشي نفس خطوات الوركفلو على شجرة تجريبية وبيتأكد إن اللي
@@ -4564,16 +4564,18 @@ module.exports = {
     }
   });
 
-  await test('١٣٦. الضغط الخطر بيتحدد بالفعل مش بالكلمة اللي في القايمة: بعت/انشر/احجز/تابع كلهم خطر 3', async () => {
+  await test('١٤٠. الضغط الخطر بيتحدد بالفعل مش بالكلمة اللي في القايمة: بعت/انشر/احجز/تابع كلهم خطر 3', async () => {
     const tools = require('../src/tools/browser');
     const click = tools.find((t) => t.name === 'browser_click');
     assert.ok(click && typeof click.riskFor === 'function', 'browser_click لازم يكون له riskFor');
-    const verbs = ['Send', 'ارسل', 'ابعت', 'نشر', 'انشر', 'احجز', 'حجز', 'تابع', 'متابعة',
+    // «متابعة/تابع» مش في القايمة بالقصد: في الفورم العربي «متابعة» هي زرار
+    // «التالي». الحكم على الضغطة اللي بتحجز أو بتبعت جاي من العنصر وقت التنفيذ.
+    const verbs = ['Send', 'ارسل', 'ابعت', 'نشر', 'انشر', 'احجز', 'حجز',
       'Share', 'Publish', 'Book', 'Reserve', 'Follow', 'Submit', 'Delete', 'حذف', 'ادفع', 'اشتري'];
     for (const label of verbs) {
       assert.strictEqual(click.riskFor({ text: label }), 3, `«${label}» عدّى من غير موافقة`);
     }
-    for (const label of ['التالي', 'المزيد', 'إغلاق', 'Next', 'More']) {
+    for (const label of ['التالي', 'متابعة', 'المزيد', 'إغلاق', 'Next', 'More']) {
       assert.ok(click.riskFor({ text: label }) < 3, `«${label}» بقى خطر 3 بالغلط`);
     }
     assert.strictEqual(typeof click.riskFor({}), 'number');

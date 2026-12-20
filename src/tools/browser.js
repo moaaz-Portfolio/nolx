@@ -82,7 +82,7 @@ async function openUrl(args, ctx) {
 // البروكسي لازم يغطي الأفعال نفسها، مش كلمة «دفع» بس. قبل كده Send واحجز
 // ونشر ومتابعة كانوا بيعدّوا من غير موافقة: البوت بيبعت باسمه ويحجز من غير
 // ما حد يوافق، والبوابة كانت شغالة ومغطية نص الأفعال.
-const PAY_INTENT = /(pay|order|buy|checkout|purchase|confirm|delete|remove|transfer|subscribe|payment|send|submit|post|publish|share|follow|reserve|book|request|invite|apply|accept|ادفع|دفع|اشتري|اشترى|شراء|أكد|تأكيد|احذف|حذف|امسح|مسح|إلغاء|الغاء|تحويل|اشترك|اشتراك|حظر|ابعت|إرسال|ارسال|أرسل|ارسل|انشر|نشر|شارك|مشاركة|متابعة|تابع|اتابع|أتابع|احجز|حجز|اطلب|طلب|سجل|تسجيل|قبول|اقبل|وافق)/i;
+const PAY_INTENT = /(pay|order|buy|checkout|purchase|confirm|delete|remove|transfer|subscribe|payment|send|submit|post|publish|share|follow|reserve|book|request|invite|apply|accept|ادفع|دفع|اشتري|اشترى|شراء|أكد|تأكيد|احذف|حذف|امسح|مسح|إلغاء|الغاء|تحويل|اشترك|اشتراك|حظر|ابعت|إرسال|ارسال|أرسل|ارسل|انشر|نشر|شارك|مشاركة|احجز|حجز|اطلب|طلب|سجل|تسجيل|قبول|اقبل|وافق)/i;
 const RISKY_INTENTS = ['pay', 'order', 'buy', 'checkout', 'purchase', 'confirm', 'delete', 'remove', 'transfer', 'subscribe', 'send', 'submit', 'publish', 'post', 'share', 'follow', 'book', 'reserve'];
 
 function clickRisk(args = {}) {

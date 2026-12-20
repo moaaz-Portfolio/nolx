@@ -32,7 +32,7 @@ jobs:
       - name: record reply-mode decisions
         env:
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
-          MODEL_NAME: ${{ vars.BENCH_MODEL_NAME || 'gemini-3.5-flash-lite' }}
+          MODEL_NAME: ${{ vars.BENCH_MODEL_NAME || 'gemini-3.8-flash' }}
           MODEL_BASE_URL: ${{ vars.BENCH_MODEL_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
           BENCH_RECORD: '1'
         run: node tests/bench/record-decisions.js

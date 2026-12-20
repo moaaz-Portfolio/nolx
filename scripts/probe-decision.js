@@ -20,7 +20,7 @@ async function main() {
   const config = load();
   const logger = { info() {}, warn() {}, error() {}, debug() {} };
   const provider = createProvider(config, logger);
-  const timeoutMs = Number(process.env.DECISION_TIMEOUT_MS || 3500);
+  const timeoutMs = Number(process.env.DECISION_TIMEOUT_MS || 8000);
   console.log(`مهلة القرار: ${timeoutMs}ms`);
   let fromModel = 0;
   const sources = [];

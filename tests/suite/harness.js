@@ -265,16 +265,21 @@ function buildBot(opts = {}) {
 
   const jobsRunner = opts.jobsRunner || { tick() { return { started: 0, resumed: 0 }; }, start() {}, stop() {} };
 
-  const handler = createHandler({
-    config, logger, db, tasks, conversations, facts, cost, registry, recovery,
-    approvals, agent: wrappedAgent, channels, commands, progress, human,
-    loops, resume, deploy: opts.deploy || null, jobs, jobsRunner
-  });
+  function makeHandler(agentImpl) {
+    return createHandler({
+      config, logger, db, tasks, conversations, facts, cost, registry, recovery,
+      approvals, agent: agentImpl, channels, commands, progress, human,
+      loops, resume, deploy: opts.deploy || null, jobs, jobsRunner
+    });
+  }
+  const handler = makeHandler(wrappedAgent);
 
   return {
     config, db, logger, tasks, conversations, facts, recovery, loops, resume, asks, jobs, cost,
     channels, approvals, registry, agent: wrappedAgent, commands, handler, jobsRunner,
     agentRuns, progressBegins, askAnswers, human,
+    // اختبارات الشغل الحقيقي بتحتاج الهاندلر يمشي على الوكيل الحقيقي مش الوهمي
+    setAgent(agentImpl) { this.handler = makeHandler(agentImpl); },
     close() { try { db.close(); } catch (_) {} }
   };
 }
@@ -321,8 +326,33 @@ function assertIncludes(value, needle, label) {
   assert.ok(String(value).includes(needle), `${label || 'النص'}: مش فيه "${needle}" — القيمة: ${String(value).slice(0, 300)}`);
 }
 
+
+// ---------------------------------------------------------------- وكيل حقيقي
+// وكيل كامل بحلقة الأدوات الحقيقية، وموديل وهمي بيرد بسكريبت محدّد.
+// ده اللي بيخلي الاختبار يشوف اللي بيوصل لصاحب البوت فعلاً.
+async function realAgent(bot, script) {
+  const fakes = require('../fakes');
+  const { createProvider } = require('../../src/ai/provider');
+  const { createAgent } = require('../../src/ai/agent');
+  const model = await fakes.startFakeModel(script);
+  const config = { ...bot.config };
+  config.model = { ...config.model, baseUrl: model.baseUrl, name: 'fake-model', apiKey: 'test-key', timeoutMs: 8000, fallbacks: [] };
+  const provider = createProvider(config, bot.logger);
+  const agent = createAgent({
+    config, logger: bot.logger, db: bot.db, tasks: bot.tasks, facts: bot.facts,
+    recovery: bot.recovery, provider, registry: bot.registry, approvals: bot.approvals,
+    tg: bot.channels, cost: bot.cost, loops: bot.loops, resume: bot.resume, asks: bot.asks,
+    jobs: bot.jobs, jobsRunner: bot.jobsRunner,
+    ask: async (chatId, q) => { bot.askAnswers.push({ chatId, question: q }); return { ok: false, reason: 'timeout' }; }
+  });
+  bot.model = model;
+  bot.provider = provider;
+  bot.realAgent = agent;
+  return agent;
+}
+
 module.exports = {
   ROOT, test, summary, runQueue, queue, results, tmpdir, sleep, note,
-  makeConfig, deepMerge, quietLogger, fakeChannels, buildBot, toolCtx,
+  makeConfig, deepMerge, quietLogger, fakeChannels, buildBot, toolCtx, realAgent,
   assertMatches, assertNotMatches, assertIncludes, assert
 };

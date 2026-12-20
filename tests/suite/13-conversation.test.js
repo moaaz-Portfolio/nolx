@@ -183,8 +183,11 @@ test('الحقائق: القايمة مرتبة بالأحدث ومحدودة', 
   const bot = buildBot();
   try {
     for (let i = 0; i < 60; i++) bot.facts.remember({ key: `k${i}`, value: `v${i}` });
-    assert.strictEqual(bot.facts.list(10).length, 10);
-    assert.strictEqual(bot.facts.list(10)[0].key, 'k59');
+    assert.strictEqual(bot.facts.list(10).length, 10, 'الحد الأقصى بيتحترم');
+    // الترتيب بالأحدث: بنحدد وقتين مختلفين عشان الترتيب يبقى حتمي
+    bot.db.run("UPDATE memory_records SET updated_at = ? WHERE key = 'k0'", ['2026-01-01T00:00:00.000Z']);
+    bot.db.run("UPDATE memory_records SET updated_at = ? WHERE key = 'k1'", ['2030-12-01T00:00:00.000Z']);
+    assert.strictEqual(bot.facts.list(2)[0].key, 'k1');
   } finally { bot.close(); }
 }, { area: AREA });
 

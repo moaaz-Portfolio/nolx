@@ -7,7 +7,11 @@ on:
     - cron: '7,37 */6 * * *'
   # كل commit بيشغّل البوت — بس لما المتغير BOT_ENABLED يبقى 1. الافتراضي
   # (المتغير مش موجود) = مطفّي، عشان commit عادي ميشغّلش البوت من غير طلب.
+  # push على main بس: قبل كده أي push على فرع كان بيفتح رن بوت، والرنات دي
+  # بتزاحم نفس الـconcurrency group وتقفل بعضها، فطلب يدوي كان يقعد مستني
+  # ساعة. الطلب اليدوي شغال من أي فرع زي ما هو.
   push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -17,7 +21,7 @@ concurrency:
 jobs:
   run:
     # push بيشتغل بس لو BOT_ENABLED=1؛ الجدولة والطلب اليدوي زي ما هما
-    if: github.event_name != 'push' || vars.BOT_ENABLED == '1'
+    if: github.event_name != 'push' || (github.ref == 'refs/heads/main' && vars.BOT_ENABLED == '1')
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:

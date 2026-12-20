@@ -42,33 +42,20 @@ function baseEnv(extra = {}) {
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
-// هل فيه درايفر متصفح فعلاً على الجهاز ده؟ التيستات اللي بتلمس المتصفح بتتخطى
-// من غير درايفر وبس بتبان SKIP بسبب واضح — مش PASS كدبة. ولما BROWSER_TESTS=1
-// (الجوب اللي بينزّل المتصفح في الـCI) الغياب بيبقى فشل، عشان تيستات المتصفح
-// مايفضلوش «أخضر» وهم ما اشتغلوش.
-function browserDriver() {
-  if (process.env.BROWSER_DRIVER === 'none') return { ok: false, reason: 'BROWSER_DRIVER=none' };
-  const order = process.env.BROWSER_ENGINE === 'playwright' ? ['playwright'] : ['patchright', 'playwright'];
-  let last = 'مفيش patchright ولا playwright';
-  for (const name of order) {
-    try {
-      const mod = require(name);
-      const exe = mod.chromium && typeof mod.chromium.executablePath === 'function' ? mod.chromium.executablePath() : null;
-      if (exe && fs.existsSync(exe)) return { ok: true, engine: name, exe };
-      last = `${name} متثبت بس المتصفح نفسه مش موجود (${exe || 'مسار مش معروف'})`;
-    } catch (err) {
-      last = `${name} مش متثبت`;
-    }
+// التيست اللي مش قادر يقوم لأن مفيش متصفح على الجهاز ده بيبان SKIP بسبب واضح —
+// مش PASS كدبة، ومش FAIL يوهم إن الكود بايظ. الحكم على الخطأ نفسه (كود أو نص
+// المتصفح الناقص) مش على اسم التيست، فمفيش تيست بيتخطى إلا لو السبب متصفح.
+// مع BROWSER_TESTS=1 التخطي بيتقفل: غياب المتصفح فشل حقيقي.
+function isBrowserMissing(err) {
+  const seen = new Set();
+  let e = err;
+  while (e && !seen.has(e)) {
+    seen.add(e);
+    if (e.code === 'BROWSER_MISSING' || e.code === 'NO_BROWSER') return true;
+    if (/المتصفح مش مثبت|مفيش patchright ولا playwright|Executable doesn't exist/.test(String(e.message || ''))) return true;
+    e = e.cause;
   }
-  return { ok: false, reason: last };
-}
-const BROWSER = browserDriver();
-
-function browserTest() {
-  if (BROWSER.ok) return {};
-  // مطلوب صراحةً: بينفذ ويفشل بسبب حقيقي بدل ما يتخطى
-  if (process.env.BROWSER_TESTS === '1') return {};
-  return { skip: true, reason: `مفيش متصفح: ${BROWSER.reason}` };
+  return false;
 }
 
 async function test(name, fn, opts = {}) {
@@ -85,6 +72,11 @@ async function test(name, fn, opts = {}) {
     console.log(`PASS  ${name} (${Date.now() - started}ms)`);
   } catch (err) {
     const note = err.message + (debugBag.length ? ' || ' + debugBag.join(' || ') : '');
+    if (process.env.BROWSER_TESTS !== '1' && isBrowserMissing(err)) {
+      results.push({ name, status: 'SKIP', note: 'مفيش متصفح: ' + err.message });
+      console.log(`SKIP  ${name} — مفيش متصفح: ${err.message}`);
+      return;
+    }
     results.push({ name, status: 'FAIL', note });
     console.log(`FAIL  ${name} — ${note}`);
   }
@@ -591,7 +583,7 @@ module.exports = {
     const out = await tool.handler({ url: 'http://nolx-no-such-host.invalid/' }, { config, task: { id: 1 }, cost: { record() {} }, logger: console });
     assert.ok(/مقدرتش أقرا|فشل|محجوبة/.test(String(out)), String(out).slice(0, 200));
     assert.ok(String(out).includes('browser_open'), 'لازم يقترح المتصفح كبديل');
-  }, browserTest());
+  });
 
   // ------------------------------------------------------- 18) المتصفح الحقيقي
   await test('١٩. متصفح: فتح، كتابة، ضغط، قراءة، صورة (patchright)', async () => {
@@ -1054,7 +1046,7 @@ module.exports = {
       await tg.close();
       await model.close();
     }
-  }, browserTest());
+  });
 
   // ------------------------------------ 31) صورة واحدة بس في الجولة الواحدة
   await test('٣١. صورة واحدة للموديل في الجولة، والباقي نص', async () => {
@@ -1121,7 +1113,7 @@ module.exports = {
       delete process.env.VISION_MAX_WIDTH;
       delete process.env.VISION_ENABLED;
     }
-  }, browserTest());
+  });
 
 
   // ------------------- 33) الأدوات الجديدة على متصفح حقيقي (استنى/تحقق/استخرج/اختار/ارفع/سكرول/تابات)
@@ -2558,7 +2550,7 @@ module.exports = {
       await tg.close();
       await model.close();
     }
-  }, browserTest());
+  });
 
   // ------------------------------------------- الكتابة في المواقع الحقيقية
   await test('٨١. خانة بترفض القيمة المباشرة: الكتابة بأحداث كيبورد بتنجح وبتتحقق', async () => {

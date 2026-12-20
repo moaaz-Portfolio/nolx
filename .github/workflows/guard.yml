@@ -71,14 +71,16 @@ jobs:
           set -euo pipefail
           ver=$(node -p "require('./package.json').optionalDependencies.playwright")
           echo "نسخة playwright في package.json: $ver"
-          if npm install --no-audit --no-fund "patchright@${ver}"; then
+          # من غير --with-deps: ده بينادي apt على مستودع مايكروسوفت، والرَنَر
+          # بيرجع 403 عليه (حصل فعلاً على ubuntu-26.04). مكتبات النظام موجودة
+          # على الرَنَر أصلاً، وبننزل المتصفح نفسه بس.
+          if npm install --no-audit --no-fund "patchright@${ver}" && npx patchright install chromium; then
             echo "استخدمت patchright@${ver}"
-            npx patchright install --with-deps chrome
             echo "BROWSER_ENGINE=patchright" >> "$GITHUB_ENV"
           else
-            echo "::warning::patchright@${ver} مش متاح — بننزل playwright بنفس النسخة"
+            echo "::warning::patchright@${ver} مشتغلش — بننزل playwright بنفس النسخة"
             npm install --no-audit --no-fund "playwright@${ver}"
-            npx playwright install --with-deps chromium
+            npx playwright install chromium
             echo "BROWSER_ENGINE=playwright" >> "$GITHUB_ENV"
           fi
       - name: prove the driver is really there

@@ -14,7 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const { CASES } = require('./cases');
-const { DECISIONS_PATH, replyModePromptSha } = require('./harness');
+const { DECISIONS_PATH, replyModePromptSha, botModel } = require('./harness');
 
 function runCase(c) {
   return new Promise((resolve, reject) => {
@@ -46,8 +46,14 @@ async function main() {
     if (rows.length) cases[c.id] = rows;
     process.stderr.write(`${c.id}: ${rows.length} قرار\n`);
   }
+  const branchModel = botModel();
+  if (branchModel && process.env.MODEL_NAME !== branchModel) {
+    console.error(`التسجيل بيستخدم ${process.env.MODEL_NAME} والبوت على الفرع شغال بـ${branchModel}. سجّل بموديل البوت.`);
+    process.exit(2);
+  }
   const payload = {
     model: process.env.MODEL_NAME,
+    bot_model: branchModel,
     base_url: process.env.MODEL_BASE_URL,
     prompt_sha: replyModePromptSha(),
     recorded_at: new Date().toISOString(),

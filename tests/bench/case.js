@@ -74,6 +74,7 @@ async function main() {
     category: c.category,
     title: c.title,
     unscored,
+    stale: Boolean(h && h.model && h.model.state && h.model.state.benchStale),
     pass: Boolean(out && out.pass),
     why: (out && out.why) || '',
     detail: (out && out.detail) || {},

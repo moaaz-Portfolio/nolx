@@ -154,14 +154,32 @@ async function main() {
 
   if (args.out) fs.writeFileSync(args.out, JSON.stringify(payload, null, 1));
 
+  // رقم مش موجود مينفعش يبان رقم كويس. الحالات اللي مش مقاسة بتتحسب هنا،
+  // والخروج بيبقى فشل لو مفيش أي حاجة اتقاست أو لو التسجيل بقى قديم.
+  const unscoredCount = runs[0].filter((r) => r.unscored).length;
+  const scoredCount = runs[0].length - unscoredCount;
+  const stale = runs[0].some((r) => r.stale);
+  payload.unscored = unscoredCount;
+  payload.scored = scoredCount;
+  payload.stale = stale;
+
   if (args.json) {
     console.log(JSON.stringify(payload, null, 1));
   } else {
     console.log(`\nمقياس nolx — الـcommit ${payload.commit}`);
     console.log(table(runs[0], scoredRuns[0]));
     if (repeat > 1) console.log(`\nتكرار ${repeat} مرات: ${payload.overalls.join(' / ')} — ${stable ? 'الرقم ثابت' : 'الرقم اتغير بين التشغيلين'}`);
+    if (unscoredCount) console.log(`مش مقاسة: ${unscoredCount} من ${runs[0].length} — الرقم فوق محسوب على ${scoredCount} حالة بس.`);
     console.log('');
   }
+
+  if (scoredCount === 0) {
+    console.error(stale
+      ? `فشل: تسجيل قرار الرد قديم (الموديل أو نص التعليمات اتغير) — صفر حالة اتقاست.`
+      : `فشل: مفيش أي حالة اتقاست (${unscoredCount} مش مقاسة). مفيش رقم يعني مفيش نجاح.`);
+    process.exit(3);
+  }
+  if (stale && scoredCount === 0) process.exit(4);
   process.exit(0);
 }
 

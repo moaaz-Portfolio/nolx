@@ -74,12 +74,17 @@ async function boot({ modelScript, env: extraEnv = {}, files = {}, chat = '111',
     model.state.decisionReply = async () => {
       const index = turn++;
       const live = replyModePromptSha();
-      const stale = decisions && decisions.prompt_sha && live && decisions.prompt_sha !== live;
+      const liveModel = botModel() || String((config.model && config.model.name) || '');
+      const promptStale = !!(decisions && decisions.prompt_sha && live && decisions.prompt_sha !== live);
+      // التسجيل بيخص موديل واحد. لو الموديل اتغير، القرارات دي مش بتاعته،
+      // ومينفعش تتقاس عليه — حتى لو نص التعليمات زي ما هو.
+      const modelStale = !!(decisions && decisions.model && liveModel && decisions.model !== liveModel);
       const recorded = decisions && decisions.cases && decisions.cases[caseId] && decisions.cases[caseId][index];
-      if (recorded && recorded.content && !stale) return { role: 'assistant', content: recorded.content };
-      model.state.benchUnscored = stale
-        ? `تسجيل قرار الرد قديم: بصمة التعليمات اتغيرت (${decisions.prompt_sha} → ${live})`
-        : `مفيش قرار رد مسجل للحالة (${caseId}#${index})`;
+      if (recorded && recorded.content && !promptStale && !modelStale) return { role: 'assistant', content: recorded.content };
+      if (promptStale) model.state.benchUnscored = `تسجيل قرار الرد قديم: بصمة التعليمات اتغيرت (${decisions.prompt_sha} → ${live})`;
+      else if (modelStale) model.state.benchUnscored = `تسجيل قرار الرد اتعمل على موديل تاني (${decisions.model}) والموديل الحالي ${liveModel}`;
+      else model.state.benchUnscored = `مفيش قرار رد مسجل للحالة (${caseId}#${index})`;
+      model.state.benchStale = promptStale || modelStale;
       return { role: 'assistant', content: '{"mode":"text","why":"unscored"}' };
     };
   }
@@ -337,6 +342,18 @@ function replyModePromptSha() {
   } catch (_) { return null; }
 }
 
+// الموديل اللي الفرع ده بيشغّل عليه البوت فعلاً: من bot.yml، مش من متغير
+// القياس. السبب إن الاتنين مش مربوطين بأي حاجة: الـworkflow بياخد الموديل من
+// BENCH_MODEL_NAME، والبوت بياخده من bot.yml. لو البوت اتحرك لموديل تاني
+// والتسجيل فضل على القديم، الرقم هيبقى واثق وهو بيوصف بوت مش اللي شغال.
+function botModel() {
+  try {
+    const yml = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'bot.yml'), 'utf8');
+    const m = /^\s*MODEL_NAME:\s*(.+)$/m.exec(yml);
+    return m ? m[1].trim().replace(/^['"]|['"]$/g, '') : null;
+  } catch (_) { return null; }
+}
+
 function loadDecisions() {
   try { return JSON.parse(fs.readFileSync(DECISIONS_PATH, 'utf8')); } catch (_) { return null; }
 }
@@ -374,4 +391,4 @@ function wrapModel(model, { caseId = null, record = null } = {}) {
   };
 }
 
-module.exports = { boot, makeChannel, sleep, tmpdir, ROOT, fakes, wrapModel, isVerifierAsk, verifierReply, isReplyModeAsk, loadDecisions, replyModePromptSha, DECISIONS_PATH };
+module.exports = { boot, makeChannel, sleep, tmpdir, ROOT, fakes, wrapModel, isVerifierAsk, verifierReply, isReplyModeAsk, loadDecisions, replyModePromptSha, botModel, DECISIONS_PATH };

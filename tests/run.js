@@ -81,6 +81,13 @@ function wanted(name) {
 async function test(name, fn, opts = {}) {
   if (!wanted(name)) { filtered++; return; }
   debugBag = [];
+  // للتنقيح: ONLY=١٣١ بيشغل اختبار واحد بس، وFROM=١٢٠ بيبدأ من اختبار معيّن.
+  // مش بيأثروا على أي تشغيل عادي (من غير المتغيرات دي).
+  if (process.env.ONLY && !String(name).includes(process.env.ONLY)) return;
+  if (process.env.FROM && !global.__fromReached) {
+    if (!String(name).includes(process.env.FROM)) return;
+    global.__fromReached = true;
+  }
   if (opts.skip) {
     results.push({ name, status: 'SKIP', note: opts.reason });
     console.log(`SKIP  ${name} — ${opts.reason}`);
@@ -869,8 +876,9 @@ module.exports = {
       tg.pushMessage('مهمة طويلة');
       await fakes.waitUntil(() => model.state.served >= 2, 10000);
       tg.pushMessage('/stop');
-      const stopped = await tg.waitForSend((m) => String(m.text || '').includes('وقفتها'), 10000);
-      assert.ok(stopped.text.includes('وقفتها'));
+      // الصياغة اتغيرت لما /stop بقى يوقف شغل الخلفية كمان: "وقفت: المهمة #N، الشغل #M"
+      const stopped = await tg.waitForSend((m) => /وقفت[:\s]/.test(String(m.text || '')) && String(m.text || '').includes('#1'), 10000);
+      assert.ok(/وقفت/.test(stopped.text) && stopped.text.includes('المهمة #1'));
       await sleep(1200); // لو الحلقة كانت بتكمّل، هتبان هنا
 
       const served = model.state.served;
@@ -911,8 +919,9 @@ module.exports = {
       tg.pushMessage('مهمة طويلة');
       await fakes.waitUntil(() => model.state.served >= 2, 10000);
       tg.pushMessage('بس');
-      const stopped = await tg.waitForSend((m) => String(m.text || '').includes('وقفتها'), 10000);
-      assert.ok(stopped.text.includes('وقفتها'));
+      // الصياغة اتغيرت لما /stop بقى يوقف شغل الخلفية كمان: "وقفت: المهمة #N، الشغل #M"
+      const stopped = await tg.waitForSend((m) => /وقفت[:\s]/.test(String(m.text || '')) && String(m.text || '').includes('#1'), 10000);
+      assert.ok(/وقفت/.test(stopped.text) && stopped.text.includes('المهمة #1'));
       await sleep(1000);
       assert.ok(model.state.served < 5, `الموديل اتنادى ${model.state.served} مرات بعد "بس"`);
 
@@ -3047,10 +3056,13 @@ module.exports = {
     }
   });
 
-  await test('٩٥. طلب جديد أثناء مهمة: بيتم استلامه، وبيتنفذ بعد اللي في الإيد', async () => {
+  await test('٩٥. طلب جديد أثناء مهمة: بيتجاوب على طول جنب المهمة، ومفيش «وصلتني»', async () => {
+    // القاعدة القديمة كانت: رسالة أثناء مهمة = تأكيد استلام، والتنفيذ بعد ما
+    // المهمة تخلص. القاعدة الجديدة: الشات مش رهينة للشغل — رد حقيقي على طول،
+    // والمهمة تكمل لوحدها، ولما ترد بعد كده بتقول إنها رد على إيه.
     const tg = await fakes.startFakeTelegram();
     const model = await fakes.startFakeModel([
-      () => new Promise((r) => setTimeout(() => r({ role: 'assistant', content: 'خلصت الأولى.' }), 1500)),
+      () => new Promise((r) => setTimeout(() => r({ role: 'assistant', content: 'خلصت الأولى.' }), 3000)),
       { role: 'assistant', content: 'نفذت التانية.' }
     ]);
     const dbFile = path.join(tmpdir('busy-queue-'), 'b.db');
@@ -3062,15 +3074,16 @@ module.exports = {
       tg.pushMessage('اعمل بحث عن الأسعار');
       await fakes.waitUntil(() => model.state.served >= 1, 20000);
       tg.pushMessage('وبعدين هاتلي ملخص');
-      const ack = await tg.waitForSend((m) => String(m.text || '').includes('وصلني'), 6000);
-      assert.ok(String(ack.text).includes('هبدأ فيه'), ack.text);
-      assert.ok(String(ack.text).includes('وبعدين هاتلي ملخص'), 'التأكيد لازم يذكر الطلب نفسه: ' + ack.text);
-      const second = await tg.waitForSend((m) => String(m.text || '').includes('نفذت التانية'), 30000);
+      const second = await tg.waitForSend((m) => String(m.text || '').includes('نفذت التانية'), 6000);
       assert.ok(String(second.text).includes('نفذت التانية'), second.text);
       const texts = tg.state.sent.map((m) => String(m.text || ''));
       const firstIdx = texts.findIndex((t) => t.includes('خلصت الأولى'));
       const secondIdx = texts.findIndex((t) => t.includes('نفذت التانية'));
-      assert.ok(firstIdx >= 0 && secondIdx > firstIdx, 'الترتيب لازم يكون الأولى وبعدين التانية: ' + JSON.stringify(texts.map((t) => t.slice(0, 30))));
+      assert.ok(secondIdx >= 0 && firstIdx < 0, 'التانية لازم تتجاوب والمهمة الأولى لسه شغالة: ' + JSON.stringify(texts.map((t) => t.slice(0, 40))));
+      assert.ok(!texts.some((t) => t.includes('وصلتني') || t.includes('هبدأ فيها أول ما أخلص')), 'مفيش تأكيد استلام بدل الرد: ' + JSON.stringify(texts));
+      // الأولى خلصت بعد كده: ردها بيقول هو رد على إيه
+      const first = await tg.waitForSend((m) => String(m.text || '').includes('خلصت الأولى'), 30000);
+      assert.ok(/^\(رد على:/.test(String(first.text)), 'رد المهمة المتأخر لازم يتقال هو رد على إيه: ' + String(first.text).slice(0, 120));
     } finally {
       debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 100))).slice(0, 900));
       await bot.stop();
@@ -3080,8 +3093,10 @@ module.exports = {
   });
 
   await test('٩٦. أي رسالة أثناء مهمة ليها رد واحد على الأقل — مفيش سكوت', async () => {
+    // المهمة الأولى معلقة (الموديل مش بيرد). الرسالة التانية لازم تتجاوب
+    // رد حقيقي، مش سطر استلام — قبل كده كان الرد الوحيد هو «هبدأ فيها».
     const tg = await fakes.startFakeTelegram();
-    const model = await fakes.startFakeModel([{ __hang: true }]);
+    const model = await fakes.startFakeModel([{ __hang: true }, { role: 'assistant', content: 'رد على سؤالك.' }]);
     const dbFile = path.join(tmpdir('busy-silence-'), 'b.db');
     const bot = spawnBot(baseEnv({
       TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
@@ -3092,10 +3107,10 @@ module.exports = {
       await fakes.waitUntil(() => model.state.served >= 1, 20000);
       const before = tg.state.sent.length;
       tg.pushMessage('كمل ولا لأ؟');
-      const any = await fakes.waitUntil(() => tg.state.sent.length > before, 8000);
-      assert.ok(any, 'مفيش أي رد على رسالة وسط المهمة');
-      const reply = tg.state.sent[tg.state.sent.length - 1];
-      assert.ok(String(reply.text).trim().length > 0, 'الرد فاضي');
+      const hit = await tg.waitForSend((m) => String(m.text || '').includes('رد على سؤالك'), 12000);
+      assert.ok(String(hit.text).includes('رد على سؤالك'), String(hit.text));
+      const replies = tg.state.sent.slice(before).map((m) => String(m.text || ''));
+      assert.ok(!replies.some((t) => t.includes('هبدأ فيها')), 'رد استلام بدل إجابة: ' + JSON.stringify(replies));
     } finally {
       debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 90))).slice(0, 900));
       await bot.stop();
@@ -3470,9 +3485,13 @@ module.exports = {
     store.db.close();
   });
 
-  await test('١١٠. تلات رسايل أثناء مهمة شغالة: تأكيد واحد بس، والباقي حالة حقيقية، والأوامر مش بتتحط في الطابور', async () => {
+  await test('١١٠. تلات رسايل أثناء مهمة شغالة: كل واحدة ليها ردها، وسؤال الحالة بحالة حقيقية، والأوامر مش بتتحط في الطابور', async () => {
     const tg = await fakes.startFakeTelegram();
-    const model = await fakes.startFakeModel([{ __hang: true }]);
+    const model = await fakes.startFakeModel([
+      { __hang: true },
+      { role: 'assistant', content: 'رد واحد.' },
+      { role: 'assistant', content: 'رد اتنين.' }
+    ]);
     const dbFile = path.join(tmpdir('busy-ack-'), 'b.db');
     const bot = spawnBot(baseEnv({
       TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
@@ -3484,15 +3503,15 @@ module.exports = {
       const before = tg.state.sent.length;
 
       tg.pushMessage('كمل ولا لأ؟');
-      await fakes.waitUntil(() => tg.state.sent.length >= before + 1, 8000);
+      await tg.waitForSend((m) => String(m.text || '').includes('رد واحد'), 12000);
       tg.pushMessage('وصلت لفين؟');
-      await fakes.waitUntil(() => tg.state.sent.length >= before + 2, 8000);
+      await tg.waitForSend((m) => String(m.text || '').includes('شغال على'), 12000);
       tg.pushMessage('أي هيا؟');
-      await fakes.waitUntil(() => tg.state.sent.length >= before + 3, 8000);
+      await tg.waitForSend((m) => String(m.text || '').includes('رد اتنين'), 12000);
 
       const replies = tg.state.sent.slice(before).map((m) => String(m.text || ''));
-      const acks = replies.filter((t) => t.includes('وصلني «'));
-      assert.ok(acks.length <= 1, 'التأكيد اتبعت ' + acks.length + ' مرات: ' + JSON.stringify(replies));
+      assert.ok(!replies.some((t) => t.includes('هبدأ فيها أول ما أخلص')), 'رد استلام بدل إجابة: ' + JSON.stringify(replies));
+      assert.ok(replies.some((t) => t.includes('رد واحد')) && replies.some((t) => t.includes('رد اتنين')), 'كل رسالة ليها ردها: ' + JSON.stringify(replies));
       const statuses = replies.filter((t) => t.includes('شغال على'));
       assert.ok(statuses.length >= 1, 'سؤال الحالة لازم يتجاوب بحالة حقيقية: ' + JSON.stringify(replies));
       assert.strictEqual(new Set(replies).size, replies.length, 'مفيش جملة متطابقة مرتين: ' + JSON.stringify(replies));
@@ -3659,6 +3678,532 @@ module.exports = {
     assert.deepStrictEqual(fs.readdirSync(dir).filter((f) => /corrupt/.test(f)), [], 'قاعدة سليمة اتنقلت بالغلط');
   });
 
+  // ---------------------------------------------------- 117) قراءة PDF
+  await test('١١٧. read_url بيقرا نص PDF بدل ما يرجّع بايتات الملف', async () => {
+    const zlib = require('zlib');
+    const { pdfToText, isPdfBuffer } = require('../src/utils/pdf');
+    const { startFakePdfSite } = require('./fakes');
+
+    const content = 'BT /F1 12 Tf 72 720 Td (The encoder is composed of a stack of N = 42 identical layers, and each layer has two sub-layers.) Tj ET';
+    const plainPdf = Buffer.from(`%PDF-1.4\n1 0 obj << /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\n%%EOF`);
+    assert.strictEqual(isPdfBuffer(plainPdf), true);
+    assert.ok(pdfToText(plainPdf).includes('42 identical layers'), pdfToText(plainPdf).slice(0, 200));
+
+    const packed = zlib.deflateSync(Buffer.from(content));
+    const flatePdf = Buffer.concat([
+      Buffer.from('%PDF-1.4\n1 0 obj << /Length ' + packed.length + ' /Filter /FlateDecode >>\nstream\n'),
+      packed,
+      Buffer.from('\nendstream\nendobj\n%%EOF')
+    ]);
+    assert.ok(pdfToText(flatePdf).includes('42 identical layers'), 'المضغوط بـFlateDecode لازم يتفك');
+
+    // الشبكة بتتستبدل برد وهمي: بوابة العناوين الداخلية بترفض 127.0.0.1
+    // (وده صح)، والاختبار هنا عن مسار PDF مش عن الشبكة.
+    const realFetch = global.fetch;
+    global.fetch = async () => new Response(flatePdf, { status: 200, headers: { 'content-type': 'application/pdf' } });
+    try {
+      const fetchTool = require('../src/tools/fetch');
+      const config = require('../src/config').load();
+      const ctx = { config, logger: { info() {}, warn() {}, error() {}, debug() {} }, task: { id: 1 }, cost: { record() {} }, files: {} };
+      const out = String(await fetchTool.handler({ url: 'https://example.com/doc.pdf' }, ctx));
+      assert.ok(out.includes('42 identical layers'), `النص مش مستخرج: ${out.slice(0, 300)}`);
+      assert.ok(!out.includes('%PDF-'), 'بايتات الـPDF ممنوع توصل للموديل');
+      assert.ok(out.includes('PDF'), 'لازم يقول إن ده ملف PDF');
+    } finally {
+      global.fetch = realFetch;
+    }
+  });
+
+  await test('١١٨. PDF من غير نص (صور ممسوحة): رسالة صريحة بدل بايتات', async () => {
+    const imageOnly = Buffer.from('%PDF-1.4\n1 0 obj << /Subtype /Image /Width 10 /Height 10 /Filter /DCTDecode >>\nstream\n\xFF\xD8\xFF\xE0binary\nendstream\nendobj\n%%EOF');
+    const realFetch = global.fetch;
+    global.fetch = async () => new Response(imageOnly, { status: 200, headers: { 'content-type': 'application/pdf' } });
+    try {
+      const fetchTool = require('../src/tools/fetch');
+      const config = require('../src/config').load();
+      const ctx = { config, logger: { info() {}, warn() {}, error() {}, debug() {} }, task: { id: 1 }, cost: { record() {} }, files: {} };
+      const out = String(await fetchTool.handler({ url: 'https://example.com/scan.pdf' }, ctx));
+      assert.ok(!out.includes('%PDF-'), 'بايتات الملف ممنوع توصل للموديل');
+      assert.ok(/مفيش نص|صور ممسوحة/.test(out), `لازم يقول إن مفيش نص: ${out.slice(0, 300)}`);
+    } finally {
+      global.fetch = realFetch;
+    }
+  });
+
+  await test('١١٩. الأداة رجعت «مفيش مصادر»: الرد بعدها مينفعش يبقى معلومة من دماغه', async () => {
+    // الأداة بترجع نفس السطر اللي البحث بيرجعه لما مفيش نتايج. الرد اللي بعدها
+    // بيدّعي معلومة — الحاجز لازم يوقفه، لأن "البحث فاضي" مش إذن يخترع.
+    // أداة اختبار محلية بترجع نفس سطر «مفيش مصادر» اللي البحث بيرجعه.
+    const dir = tmpdir('research-empty-');
+    const toolsDir = path.join(dir, 'tools');
+    fs.mkdirSync(toolsDir, { recursive: true });
+    fs.writeFileSync(path.join(toolsDir, 'empty.js'), `
+'use strict';
+module.exports = {
+  name: 'empty_search',
+  description: 'أداة اختبار: بحث رجع فاضي.',
+  risk: 0,
+  parameters: { type: 'object', properties: {}, required: [] },
+  async handler() { return 'مفيش مصادر: البحث رجع فاضي من كل الطرق اللي جربتها، فمفيش نتايج أقدر أبني عليها رد.'; }
+};
+`);
+    const tg = await fakes.startFakeTelegram();
+    const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب معهد Gartner.';
+    const model = await fakes.startFakeModel([({ messages }) => {
+      const used = messages.some((m) => m.role === 'tool');
+      if (!used) return fakes.toolCall('s1', 'empty_search', {});
+      return { role: 'assistant', content: invented };
+    }]);
+    const dbFile = path.join(dir, 'r.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, TOOLS_DIR: toolsDir, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('ابحث عن أحدث اتجاهات الأمن السيبراني وقولي الأرقام');
+      const sent = await tg.waitForSend((m) => String(m.text || '').includes('مصادر'), 30000);
+      const everything = tg.state.sent.map((m) => String(m.text || '')).join('\n');
+      assert.ok(!everything.includes('43%'), 'الرقم المخترع وصل لصاحبك: ' + everything.slice(0, 300));
+      assert.ok(!everything.includes('Gartner'), 'اسم الدراسة المخترع وصل: ' + everything.slice(0, 300));
+      assert.ok(String(sent.text).includes('مش هكتب بحث من دماغي'), 'لازم يقول إنه مش هيكتب بحث من غير مصدر: ' + sent.text);
+      assert.ok(model.state.served >= 2, 'لازم يديله فرصة يبحث تاني قبل ما يقول مش قادر');
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 120))).slice(0, 900));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('١٢٠. نتيجة أداة طويلة: الموديل يعرف حجمها الكامل وإزاي يشوف الباقي', async () => {
+    // السقف اللي الأداة بتوعد بيه لازم يبقى هو نفسه اللي الموديل بيشوفه،
+    // والقص لازم يقول الحجم الكامل — مش يسيب الموديل فاكر إن ده كل المحتوى.
+    // أداة اختبار محلية بترجع نص طويل: بوابة العناوين الداخلية بترفض سيرفر
+    // محلي (وده صح)، والاختبار هنا عن قص نتيجة الأداة مش عن الشبكة.
+    const dir = tmpdir('long-');
+    const toolsDir = path.join(dir, 'tools');
+    fs.mkdirSync(toolsDir, { recursive: true });
+    const long = 'سطر طويل في صفحة اختبار. '.repeat(600); // ~15000 حرف
+    fs.writeFileSync(path.join(toolsDir, 'long.js'), `
+'use strict';
+module.exports = {
+  name: 'long_page',
+  description: 'أداة اختبار: بترجع نص طويل.',
+  risk: 0,
+  parameters: { type: 'object', properties: {}, required: [] },
+  async handler() { return ${JSON.stringify(long)}; }
+};
+`);
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([({ messages }) => {
+      if (!messages.some((m) => m.role === 'tool')) return fakes.toolCall('l1', 'long_page', {});
+      return { role: 'assistant', content: 'الصفحة طويلة.' };
+    }]);
+    const dbFile = path.join(dir, 'a.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, TOOLS_DIR: toolsDir, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('افتح الصفحة دي ولخصلي أهم حاجة فيها');
+      await tg.waitForSend((m) => String(m.text || '').includes('طويلة'), 30000);
+      const config = require('../src/config').load();
+      const cap = config.limits.toolResultChars;
+      const toolMsg = model.state.requests
+        .map((r) => (r.messages || []).find((m) => m.role === 'tool'))
+        .find(Boolean);
+      assert.ok(toolMsg, 'الموديل ماشافش نتيجة أداة');
+      const content = typeof toolMsg.content === 'string' ? toolMsg.content : JSON.stringify(toolMsg.content);
+      assert.ok(content.length <= cap + 300, `النتيجة وصلت ${content.length} حرف والسقف ${cap}`);
+      assert.ok(/النتيجة الكاملة \d+ حرف/.test(content), 'مفيش سطر بيقول الحجم الكامل: ' + content.slice(-200));
+      assert.ok(/find|أضيق/.test(content), 'مفيش طريقة يشوف الباقي: ' + content.slice(-200));
+      assert.ok(Number(/النتيجة الكاملة (\d+)/.exec(content)[1]) > cap, 'الحجم الكامل لازم يبقى أكبر من السقف');
+    } finally {
+      debugBag.push('modelCalls=' + model.state.served);
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('١٢١. فلتر ملاءمة البحث: كلمة واحدة مشتركة مش مصدر', async () => {
+    const search = require('../src/tools/search');
+    const it = (title, snippet, url = 'https://example.com/x') => ({ title, snippet, url });
+    // الطلب الإنجليزي: "prime" لوحدها مش دليل (Prime Video)
+    assert.strictEqual(search.relevant([it('Prime Video: Watch movies', 'Stream popular movies and TV shows')], 'prime minister of Italy 2026'), false);
+    assert.strictEqual(search.relevant([it('Prime Minister of Italy - Wikipedia', 'The prime minister of Italy is the head of government')], 'prime minister of Italy 2026'), true);
+    // الطلب العربي: صفحة رسم عين مش مصدر لسؤال عن رئيس الوزراء
+    assert.strictEqual(search.relevant([it('كيفية رسم عين واقعية', 'خطوات رسم العين بالقلم')], 'رئيس وزراء إيطاليا الحالي 2026'), false);
+    assert.strictEqual(search.relevant([it('رئيس وزراء إيطاليا', 'رئيس وزراء إيطاليا هو رئيس الحكومة الإيطالية')], 'رئيس وزراء إيطاليا الحالي 2026'), true);
+    // التطبيع العربي: الهمزات والتاء المربوطة
+    assert.ok(search.matchCount(it('إيطاليا', 'وزراء'), 'رئيس وزراء ايطاليا') >= 1);
+  });
+
+  await test('١٢٢. احتياطي التحقق (قايمة الكلمات): «الخطة اتسجلت» مش ادعاء تسجيل حساب', async () => {
+    // الحاجز كان بيقفل أي رد فيه "اتسجلت" على إنه ادعاء إنشاء حساب، فالرد
+    // الصحيح "الخطة اتسجلت والحلقة اتقفلت" كان بيتحول لـ"مش قادر أوصل للمعلومة".
+    const g = require('../src/ai/guards');
+    assert.deepStrictEqual(g.claimsWithoutProof('الخطة اتسجلت، والحلقة اتقفلت.', 'سجلت الخطة\nقفلت الحلقة'), []);
+    assert.deepStrictEqual(g.claimsWithoutProof('تم إنشاء الحساب على الموقع', 'page loaded'), ['signup']);
+    assert.deepStrictEqual(g.claimsWithoutProof('اتسجلت في الموقع', 'Welcome to your dashboard'), []);
+    assert.deepStrictEqual(g.claimsWithoutProof('تم إرسال كود التحقق', 'sent a verification code'), []);
+  });
+
+  await test('١٢٣. سقف الشغل المتزامن بيتحترم: مفيش شغل زيادة على السقف', async () => {
+    // نداءين لـtick في نفس الوقت (المجدول + start_job) كانوا بيحسبوا الأماكن
+    // الفاضية قبل ما حد يفتح عملية، فبيتشغل ٤ شغل والسقف ٣.
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([async ({ messages }) => {
+      const isJob = messages.some((m) => m.role === 'user' && /بتشتغل على شغل في الخلفية/.test(String(m.content || '')));
+      const used = messages.some((m) => m.role === 'tool');
+      if (isJob) {
+        await sleep(600);
+        if (!used) return fakes.toolCall('j1', 'read_url', { url: 'https://example.com' });
+        return { role: 'assistant', content: 'خلصت.' };
+      }
+      const last = [...messages].reverse().find((m) => m.role === 'user');
+      if (/اعمل شغل/.test(String(last && last.content)) && !used) {
+        return fakes.toolCall('s1', 'start_job', { goal: 'شغل', steps: ['هات عنوان example.com', 'هات عنوان تاني'] });
+      }
+      return { role: 'assistant', content: 'تمام.' };
+    }]);
+    const dbFile = path.join(tmpdir('jobs-cap-'), 'a.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile,
+      NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0', JOBS_MAX_CONCURRENT: '2', JOBS_TICK_SEC: '1'
+    }), tg);
+    await bot.ready;
+    const store = openStore(dbFile);
+    let maxRunning = 0;
+    try {
+      for (const tag of ['a', 'b', 'c', 'd']) {
+        tg.pushMessage(`اعمل شغل ${tag} في الخلفية من خطوتين`);
+        await sleep(150);
+      }
+      const until = Date.now() + 25000;
+      while (Date.now() < until) {
+        await sleep(250);
+        const rows = store.db.all('SELECT status FROM jobs');
+        maxRunning = Math.max(maxRunning, rows.filter((r) => r.status === 'running').length);
+        if (rows.length === 4 && rows.every((r) => ['done', 'failed', 'cancelled'].includes(r.status))) break;
+      }
+      const jobs = store.db.all('SELECT id, status, step_index FROM jobs ORDER BY id');
+      assert.ok(maxRunning <= 2, `السقف ٢ واتشغل ${maxRunning} في نفس الوقت`);
+      assert.strictEqual(jobs.length, 4, 'لازم ٤ شغل');
+      assert.ok(jobs.every((j) => j.status === 'done'), 'مش كل الشغل خلص: ' + JSON.stringify(jobs));
+    } finally {
+      debugBag.push('maxRunning=' + maxRunning);
+      store.db.close();
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  // التحقق من الادعاءات مش هنا: فرع fix/verified-claims فيه دفتر أدلة (ledger)
+  // بيحكم على كل ادعاء مقابل استدعاء ناجح بعينه. الاختبار ده بيتنقل على الدفتر
+  // لما ينزل، ومتعلّم skip بسبب واضح بدل ما يتمسح أو يعدّي على مدقق تاني.
+  await test('١٢٤. التحقق من ادعاءات الرد: بيتنقل على دفتر الأدلة (fix/verified-claims)', async () => {
+    throw new Error('غير مفعّل');
+  }, { skip: true, reason: 'مستني فرع fix/verified-claims (ledger). مدقق تاني على نفس الفرع مش مسموح — التحقق بيتنقل على الدفتر ويتأكد إن ادعاء غير مدعوم مبيوصلش لصاحبك.' });
+
+  await test('١٢٥. ملاءمة نتايج البحث يحكمها الموديل، والكلمات احتياطي', async () => {
+    const search = require('../src/tools/search');
+    const results = [
+      { title: 'Prime Video: Watch movies', url: 'https://primevideo.com', snippet: 'Stream movies' },
+      { title: 'Prime Minister of Italy - Wikipedia', url: 'https://en.wikipedia.org/wiki/PM', snippet: 'The prime minister of Italy' }
+    ];
+    // الموديل شاف الطلب والنتايج وقال: التانية بس
+    const provider = { chat: async () => ({ message: { content: '{"relevant":[2]}' } }) };
+    const picked = await search.modelRelevance({ results, query: 'prime minister of Italy', ctx: { provider } });
+    assert.strictEqual(picked.length, 1);
+    assert.ok(/Prime Minister of Italy/.test(picked[0].title), 'اختيار الموديل مش متطبق');
+
+    // الموديل قال مفيش ولا واحدة
+    const none = await search.modelRelevance({ results, query: 'x', ctx: { provider: { chat: async () => ({ message: { content: '{"relevant":[]}' } }) } } });
+    assert.deepStrictEqual(none, []);
+
+    // النداء فشل → null، والكود بيرجع لمطابقة الكلمات
+    const failed = await search.modelRelevance({ results, query: 'x', ctx: { provider: { chat: async () => { throw new Error('down'); } } } });
+    assert.strictEqual(failed, null);
+
+    // مفيش مزود خالص (اختبارات/تشغيل من غير موديل) → null
+    assert.strictEqual(await search.modelRelevance({ results, query: 'x', ctx: {} }), null);
+  });
+
+  await test('١٢٦. القرار في الملاءمة واحد: موديل، والاحتياطي قابل للتبديل باسمه', async () => {
+    // فرع fix/arabic-intent عنده سكورر عربي موزون لنفس الحالة. لازم يبقى
+    // التسجيل هنا سطر واحد، والقرار يفضل واحد وبيقول مين اللي قرر.
+    const search = require('../src/tools/search');
+    const results = [
+      { title: 'Prime Video', url: 'https://primevideo.com', snippet: 'movies' },
+      { title: 'Prime Minister of Italy - Wikipedia', url: 'https://en.wikipedia.org/x', snippet: 'prime minister' }
+    ];
+    // (أ) الافتراضي: مطابقة الكلمات، واسمها tokens
+    const def = search.fallbackRelevance({ results, query: 'prime minister of Italy', usedQueries: [] });
+    assert.strictEqual(def.name, 'tokens');
+
+    // (ب) تبديل السكورر من غير لمس منطق القرار
+    let called = null;
+    search.setRelevanceFallback({ name: 'arabic-weighted', score: ({ results: r }) => { called = r; return [r[1]]; } });
+    const swapped = search.fallbackRelevance({ results, query: 'x', usedQueries: [] });
+    assert.strictEqual(swapped.name, 'arabic-weighted');
+    assert.deepStrictEqual(swapped.results, [results[1]]);
+    assert.ok(called, 'السكورر المبدّل ماتناداش');
+
+    // (ج) الموديل موجود → هو اللي يقرر، والاحتياطي مبيتسألش
+    const provider = { chat: async () => ({ message: { content: '{"relevant":[2]}' } }) };
+    const judged = await search.modelRelevance({ results, query: 'prime minister', ctx: { provider } });
+    assert.strictEqual(judged.length, 1);
+
+    // رجّع الافتراضي عشان باقي الاختبارات
+    search.resetRelevanceFallback();
+  });
+
+  await test('١٢٧. شغل في الخلفية بيسأل صاحبه فعلًا ويكمّل من ردّه', async () => {
+    // قبل كده ask_user كان متشال من أدوات العامل والبرومبت لسه بيقوله استخدمه،
+    // فالسؤال كان بيرجع no_channel والشغل يقف أو يخترع.
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([async ({ messages }) => {
+      const users = messages.filter((m) => m.role === 'user').map((m) => String(m.content || ''));
+      const last = users[users.length - 1] || '';
+      const used = messages.some((m) => m.role === 'tool');
+      if (/بتشتغل على شغل في الخلفية/.test(last)) {
+        if (/اسم الفندق/.test(last)) return { role: 'assistant', content: 'اسم الفندق: نيل بلازا' };
+        if (!used) return fakes.toolCall('q1', 'ask_user', { question: 'اسم الفندق اللي أحجز فيه؟', timeout_sec: 120 });
+        return { role: 'assistant', content: 'خلصت الخطوة.' };
+      }
+      if (/اعمل شغل/.test(last) && !used) {
+        return fakes.toolCall('j1', 'start_job', { goal: 'حجز فندق', steps: ['اسأل صاحبك عن اسم الفندق', 'هات عنوان example.com'] });
+      }
+      return { role: 'assistant', content: 'تمام.' };
+    }]);
+    const dbFile = path.join(tmpdir('job-ask-'), 'a.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile,
+      NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0', JOBS_TICK_SEC: '1'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('اعمل شغل حجز فندق في الخلفية من خطوتين');
+      const q = await tg.waitForSend((m) => /مستني ردك/.test(String(m.text || '')), 40000);
+      assert.ok(/اسم الفندق/.test(String(q.text)), 'السؤال لازم يوصل بصيغته: ' + String(q.text).slice(0, 200));
+      tg.pushMessage('نيل بلازا');
+      const done = await tg.waitForSend((m) => /خلصت|وقفت الشغل/.test(String(m.text || '')), 60000);
+      assert.ok(/خلصت/.test(String(done.text)), 'الشغل لازم يخلص بعد الرد: ' + String(done.text).slice(0, 200));
+      const store = openStore(dbFile);
+      const job = store.db.get('SELECT status, step_index FROM jobs WHERE id = 1');
+      assert.strictEqual(job.status, 'done', 'حالة الشغل: ' + JSON.stringify(job));
+      store.db.close();
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 80))).slice(0, 700));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('١٢٨. /stop بيوقف شغل الخلفية كمان، عند حدوة خطوة، برسالة واحدة', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([async ({ messages }) => {
+      const users = messages.filter((m) => m.role === 'user').map((m) => String(m.content || ''));
+      const last = users[users.length - 1] || '';
+      const used = messages.some((m) => m.role === 'tool');
+      if (/بتشتغل على شغل في الخلفية/.test(last)) {
+        await sleep(700);
+        if (!used) return fakes.toolCall('s1', 'read_url', { url: 'https://example.com' });
+        return { role: 'assistant', content: 'خلصت.' };
+      }
+      if (/اعمل شغل/.test(last) && !used) {
+        return fakes.toolCall('j1', 'start_job', { goal: 'شغل طويل', steps: ['هات عنوان example.com', 'هات عنوان ويكيبيديا', 'هات عنوان تالت'] });
+      }
+      return { role: 'assistant', content: 'تمام.' };
+    }]);
+    const dbFile = path.join(tmpdir('job-stop-'), 'a.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile,
+      NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0', JOBS_TICK_SEC: '1'
+    }), tg);
+    await bot.ready;
+    const store = openStore(dbFile);
+    try {
+      tg.pushMessage('اعمل شغل طويل في الخلفية من ٣ خطوات');
+      await fakes.waitUntil(() => store.db.get("SELECT status FROM jobs WHERE id = 1 AND status = 'running'"), 20000);
+      const before = tg.state.sent.length;
+      tg.pushMessage('/stop');
+      const reply = await tg.waitForSend((m) => /وقفت/.test(String(m.text || '')), 20000);
+      assert.ok(/الشغل #1/.test(String(reply.text)), 'الرسالة لازم تقول إن الشغل وقف: ' + String(reply.text).slice(0, 200));
+      assert.ok(/بتخلص الأول|حدوة|نص كتابة/.test(String(reply.text)), 'لازم تقول إن الخطوة الحالية بتخلص الأول: ' + String(reply.text).slice(0, 200));
+      await sleep(2500);
+      const job = store.db.get('SELECT status, last_error, step_index FROM jobs WHERE id = 1');
+      assert.strictEqual(job.status, 'cancelled', 'حالة الشغل: ' + JSON.stringify(job));
+      assert.ok(/صاحبه|الشات/.test(String(job.last_error || '')), 'السبب لازم ينسب الإلغاء لصاحبه: ' + job.last_error);
+      // رسالة واحدة بس عن الإيقاف
+      const stops = tg.state.sent.slice(before).filter((m) => /وقفت/.test(String(m.text || '')));
+      assert.strictEqual(stops.length, 1, 'رسايل الإيقاف: ' + stops.length);
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 70))).slice(0, 700));
+      store.db.close();
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('١٢٩. الشغل اليتيم بيتعرف من غير ما نستنى ٥ دقايق، والتوكن بيمنع عملية تانية تكتب عليه', async () => {
+    // المشكلة قبل كده: عامل اتقتل بـ kill -9 بيسيب صف 'running' بنبضة طازة،
+    // فالتشغيل اللي بعده ما بيلقطهوش غير بعد ٥ دقايق، وأي عامل تاني للشغل
+    // نفسه يقدر يكتب على الصف. الحل: الصف بيعرف مين بيملكه (pid + token).
+    const database = require(path.join(ROOT, 'src/memory/database'));
+    const { createJobs } = require(path.join(ROOT, 'src/memory/jobs'));
+    const { notifyOrphans, orphanNotice } = require(path.join(ROOT, 'src/jobs/runner'));
+    const dbFile = path.join(tmpdir('job-claim-'), 'a.db');
+    const config = { jobs: { maxConcurrent: 1, heartbeatStaleMin: 5 }, storage: { db: dbFile } };
+    const logger = { info() {}, warn() {}, error() {} };
+    const db = database.open(dbFile);
+    const jobs = createJobs({ db, config, logger });
+    try {
+      const job = jobs.create({ chatId: OWNER, goal: 'شغل طويل', steps: ['أ', 'ب', 'ج'] });
+
+      // عملية حقيقية ماتت: بنفتح عملية ونستنى خروجها، وبعدها الـ pid بتاعها ميت
+      const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+      const deadPid = dead.pid;
+      await new Promise((r) => dead.on('exit', r));
+      assert.strictEqual(jobs.pidAlive(deadPid), false, 'العملية المفروضة إنها ميتة');
+      assert.strictEqual(jobs.pidAlive(process.pid), true, 'العملية الحالية عايشة');
+
+      assert.strictEqual(jobs.claim(job.id, 'tok-A', deadPid), true, 'الحجز الأول');
+      assert.strictEqual(jobs.completeStep(job.id, 0, 'tok-A'), true, 'الخطوة الأولى بتتسجل');
+      jobs.heartbeat(job.id, 'tok-A');
+
+      // عامل تاني لنفس الشغل: ميقدرش يحجز ولا يكتب
+      assert.strictEqual(jobs.claim(job.id, 'tok-B', process.pid), false, 'حجز تاني على نفس الشغل مرفوض');
+      assert.strictEqual(jobs.completeStep(job.id, 2, 'tok-B'), false, 'عامل تاني مبيكتبش على الصف');
+      assert.strictEqual(jobs.get(job.id).step_index, 1, 'خطوة الصف متلمستش');
+
+      // اليتيم: النبضة طازة (لسه حالاً) ومع ذلك بيتلقط فورًا لأن العملية ميتة
+      const rec = jobs.recover({ staleMinutes: 5 });
+      assert.strictEqual(rec.orphans.length, 1, 'لازم يلقط شغل واحد يتيم: ' + JSON.stringify(rec.orphans));
+      const after = jobs.get(job.id);
+      assert.strictEqual(after.status, 'queued', 'اليتيم رجع الطابور: ' + JSON.stringify(after));
+      assert.strictEqual(after.owner_pid, null, 'الملكية اتسحبت');
+      assert.strictEqual(after.step_index, 1, 'الخطوة اللي خلصت محفوظة');
+      // العامل القديم لو صحى بعد كده ميقدرش يكتب
+      assert.strictEqual(jobs.completeStep(job.id, 1, 'tok-A'), false, 'التوكن القديم مبيكتبش بعد الاسترجاع');
+
+      // صاحب حي: النبضة بايتة من ١٠ دقايق وبرضه مبيتلمسش — ده اللي كان بيخلي
+      // تشغيل تاني يفتح عامل على شغل لسه بيتنفذ
+      assert.strictEqual(jobs.claim(job.id, 'tok-C', process.pid), true, 'حجز جديد بعد الاسترجاع');
+      db.run('UPDATE jobs SET last_heartbeat = ? WHERE id = ?', [new Date(Date.now() - 10 * 60000).toISOString(), job.id]);
+      const live = jobs.recover({ staleMinutes: 5 });
+      assert.strictEqual(live.orphans.length, 0, 'صاحب حي مش يتيم: ' + JSON.stringify(live.orphans));
+      assert.strictEqual(jobs.get(job.id).status, 'running', 'الشغل لسه شغال');
+      assert.strictEqual(jobs.get(job.id).owner_pid, process.pid, 'المالك متسجل');
+
+      // صاحبك بيتقاله مرة واحدة إن الشغل اتقطع ورجع
+      const orphanRow = { ...jobs.get(job.id), step_index: 1, chat_id: OWNER, channel: 'telegram' };
+      const text = orphanNotice(orphanRow, 3);
+      assert.ok(/اتقطع/.test(text) && /الخطوة 2 من 3/.test(text), 'نص الاسترجاع: ' + text.slice(0, 160));
+      assert.ok(/اتعاد مرة|اتعملت مرتين/.test(text), 'لازم يقول إن الخطوة ممكن تتكرر: ' + text.slice(0, 200));
+      assert.strictEqual(notifyOrphans(jobs, logger, [orphanRow]), 1, 'رسالة استرجاع واحدة');
+      const msgs = jobs.pendingMessages(10);
+      assert.strictEqual(msgs.length, 1, 'رسالة مستنية واحدة: ' + JSON.stringify(msgs.map((m) => m.text)));
+      assert.ok(/♻️ شغل #1/.test(String(msgs[0].text)), 'الرسالة في الطابور: ' + String(msgs[0].text).slice(0, 120));
+      assert.strictEqual(msgs[0].channel, 'telegram', 'الرسالة على قناة الشغل');
+
+      // وشغل مستني رد صاحبه وبعت الرد: النبضة البايتة مالهاش علاقة، الحلقة اللي
+      // اتقفلت هي اللي بترجعه — لسه شغال زي ما كان
+      jobs.waitForUser(job.id, 'سؤال', 'tok-C');
+      db.run('UPDATE jobs SET last_heartbeat = ? WHERE id = ?', [new Date(Date.now() - 10 * 60000).toISOString(), job.id]);
+      const waiting = jobs.recover({ staleMinutes: 5 });
+      assert.strictEqual(waiting.orphans.length, 0, 'المستني رد مش يتيم');
+    } finally {
+      db.close();
+    }
+  });
+
+  await test('١٣٠. الشات مش رهينة لمهمة شغالة: تلات رسايل بتتجاوب وهي شغالة، ورد المهمة بيوصل لوحده ومتعلّم', async () => {
+    // ده اللي حصل في الجلسة الحقيقية: مهمة شغالة، وكل رسالة كان ردها تأكيد
+    // استلام أو سطر حالة، ومفيش إجابة غير بعد ما المهمة تخلص.
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([async ({ messages }) => {
+      const t = fakes.trace ? fakes.trace(messages) : [];
+      const last = [...messages].reverse().find((m) => m.role === 'user');
+      const text = String((last && last.content) || '');
+      const used = messages.filter((m) => m.role === 'tool').length;
+      if (/اعمل بحث طويل/.test(text)) {
+        await sleep(2000);
+        if (used < 3) return fakes.toolCall('r' + used, 'read_url', { url: 'https://example.com' });
+        return { role: 'assistant', content: 'خلصت البحث.' };
+      }
+      return { role: 'assistant', content: 'رد على: ' + text.slice(0, 30) };
+    }]);
+    const dbFile = path.join(tmpdir('chat-free-'), 'b.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    const store = openStore(dbFile);
+    try {
+      tg.pushMessage('اعمل بحث طويل');
+      await fakes.waitUntil(() => store.db.get("SELECT id FROM tasks WHERE status = 'running'"), 20000);
+      const before = tg.state.sent.length;
+      const probes = ['انت فين؟', 'طب افتحلي جوجل', 'طيب كمل'];
+      const t0 = Date.now();
+      for (const p of probes) {
+        tg.pushMessage(p);
+        await sleep(300);
+      }
+      // كل التلاتة لازم يتجاوبوا والمهمة لسه شغالة
+      const answered = await fakes.waitUntil(() => {
+        const texts = tg.state.sent.slice(before).map((m) => String(m.text || ''));
+        return probes.every((p) => texts.some((x) => x.includes('رد على: ' + p.slice(0, 30))));
+      }, 15000);
+      const stillRunning = store.db.get("SELECT status FROM tasks WHERE id = 1");
+      assert.ok(answered, 'مش كل الرسايل اتجاوبت والمهمة شغالة: ' + JSON.stringify(tg.state.sent.slice(before).map((m) => String(m.text).slice(0, 60))));
+      assert.strictEqual(stillRunning.status, 'running', 'المهمة كانت خلصت قبل ما الرسايل تتجاوب — مش دليل على إن الشات مش رهينة');
+      const mid = tg.state.sent.slice(before).map((m) => String(m.text || ''));
+      assert.ok(!mid.some((t) => t.includes('هبدأ فيها أول ما أخلص')), 'رد استلام بدل إجابة: ' + JSON.stringify(mid));
+      // ورد المهمة نفسه بيوصل لوحده، ومتعلّم إنه رد على إيه
+      const done = await tg.waitForSend((m) => String(m.text || '').includes('خلصت البحث'), 30000);
+      assert.ok(/^\(رد على: «اعمل بحث طويل»\)/.test(String(done.text)), 'رد المهمة لازم يتقال هو رد على إيه: ' + String(done.text).slice(0, 120));
+      assert.ok(Date.now() - t0 > 0);
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 90))).slice(0, 1000));
+      store.db.close();
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('١٣١. سؤالين مستنيين في نفس الشات: الرد بيروح لأقدمهم، والتاني بيتقال عليه بالاسم', async () => {
+    // مفتاح السؤال كان بالشات، فسؤالين كانوا بيدوسوا على بعض وسؤال صاحبك
+    // يضيع. المفتاح بقى فيه رقم المهمة، والاختيار هنا هو اللي بيتختبر.
+    const human = require('../src/bot/human');
+    const { pickPendingAsk } = require('../src/bot/handler');
+    const p1 = human.waitFor('ask:111:7', 5000);
+    const p2 = human.waitFor('ask:111:9', 5000);
+    assert.deepStrictEqual(human.keysWithPrefix('ask:111:').sort(), ['ask:111:7', 'ask:111:9'], 'سؤالين مستنيين مستقلين');
+    const picked = pickPendingAsk(human, '111', 'ده جواب الأول');
+    assert.strictEqual(picked.taskId, 7, 'الرد بيروح لأقدم سؤال: ' + JSON.stringify(picked));
+    assert.deepStrictEqual(picked.rest, ['ask:111:9'], 'التاني بيتقال عليه: ' + JSON.stringify(picked));
+    const r1 = await p1;
+    assert.ok(r1.ok && r1.value === 'ده جواب الأول', 'الأول اخد رده: ' + JSON.stringify(r1));
+    assert.strictEqual(human.has('ask:111:9'), true, 'التاني لسه مستني — ماضاعش');
+    const second = pickPendingAsk(human, '111', 'وده جواب التاني');
+    assert.strictEqual(second.taskId, 9);
+    assert.deepStrictEqual(second.rest, []);
+    const r2 = await p2;
+    assert.ok(r2.ok && r2.value === 'وده جواب التاني', 'التاني اخد رده: ' + JSON.stringify(r2));
+    assert.strictEqual(human.has('ask:111:7') || human.has('ask:111:9'), false, 'مفيش سؤال فاضل معلق');
+    // شات تاني مالوش علاقة
+    const other = human.waitFor('ask:222:3', 2000);
+    assert.strictEqual(pickPendingAsk(human, '111', 'رسالة'), null, 'شات تاني مش بياخد سؤال شات غيره');
+    human.resolve('ask:222:3', 'متجاهل');
+    await other;
+  });
+
   await test('١١٧. read_url بيقفل العناوين الداخلية والقايمة المسموحة، زي browser_open', async () => {
     const hosts = require('../src/security/hosts');
     assert.strictEqual(hosts.isPrivateHost('localhost'), true);
@@ -3683,6 +4228,7 @@ module.exports = {
     assert.ok(/مش في القايمة المسموحة/.test(String(other)), 'بره القايمة لازم يترفض: ' + String(other).slice(0, 120));
   });
 
+  const pdfjsMissing = (() => { try { require.resolve('pdfjs-dist'); return false; } catch (_) { return true; } })();
   await test('١١٨. قراءة مستندات: PDF وWord ونص، واللي مش مدعوم بيقول كده', async () => {
     const tool = require('../src/tools/documents')[0];
     const dir = tmpdir('docs-');
@@ -3713,7 +4259,7 @@ module.exports = {
     fs.writeFileSync(path.join(dir, 'x.zip'), 'PK');
     assert.ok(/مش عارف أقرا/.test(String(await tool.handler({ filename: 'x.zip' }, ctx))));
     assert.ok(/خارج المجلد/.test(String(await tool.handler({ filename: '../etc/passwd' }, ctx))));
-  });
+  }, pdfjsMissing ? { skip: true, reason: 'pdfjs-dist مش مثبت في البيئة دي، فمسار PDF في أداة المستندات مش قابل للاختبار هنا' } : {});
 
   await test('١١٩. الكلام العادي مبيبلعش فلوس ولا لينكات ولا أسئلة', async () => {
     const g = require('../src/ai/guards');
@@ -3852,9 +4398,12 @@ module.exports = {
 
     // الشات الحقيقي: موافقة مستنية + رسالة جديدة، وكلام عادي وسط الشغل
     const tg = await fakes.startFakeTelegram();
+    // القاعدة اتغيرت: مفيش «وصلني» وهو مستني موافقة — الرسالة بتاخد رد حقيقي.
+    // فالسكربت بيرد بكلام على الرسالتين اللي بعد كارت الموافقة.
     const model = await fakes.startFakeModel([
       fakes.toolCall('d1', 'run_command', { command: 'rm -rf /tmp/nolx-persona-test' }),
-      { __hang: true }
+      { role: 'assistant', content: 'لسه مستني موافقتك على المسح، وبعدها هجيبلك الملخص.' },
+      { role: 'assistant', content: 'أهلاً، أنا هنا.' }
     ]);
     const dbFile = path.join(tmpdir('persona-'), 'p.db');
     const bot = spawnBot(baseEnv({
@@ -3869,13 +4418,13 @@ module.exports = {
       assert.ok(!/run_command|خطر \d|```/.test(card.text), 'الكارت فيه لغة داخلية: ' + card.text);
 
       tg.pushMessage('وبعدين هاتلي ملخص');
-      const ack = await tg.waitForSend((m) => String(m.text || '').includes('وصلني'), 10000);
-      assert.ok(String(ack.text).includes('موافقتك'), 'وهو مستني موافقته، التأكيد لازم يقول كده: ' + ack.text);
+      // رد حقيقي، مش تأكيد استلام — وبيقول الحقيقة إن فيه موافقة مستنية
+      const ack = await tg.waitForSend((m) => String(m.text || '').includes('مستني موافقتك'), 20000);
       assert.ok(!String(ack.text).includes('أول ما أخلص اللي في إيدي'), String(ack.text));
+      assert.ok(!/run_command|خطر \d|```/.test(String(ack.text)), 'الرد فيه لغة داخلية: ' + ack.text);
 
       tg.pushMessage('ازيك');
-      const casual = await tg.waitForSend((m) => String(m.text || '').includes('وسط شغل'), 10000);
-      assert.ok(String(casual.text).includes('وسط شغل'), 'الكلام العادي بيتجاوب عليه بكلام: ' + String(casual.text));
+      const casual = await tg.waitForSend((m) => String(m.text || '').includes('أهلاً'), 20000);
       assert.ok(!/خطوة|شغال على:/.test(String(casual.text)), 'الكلام العادي مبيتجاوبش بحالة شغل: ' + String(casual.text));
 
       const texts = tg.state.sent.map((m) => String(m.text || ''));

@@ -197,6 +197,23 @@ async function startFakeModel(script = []) {
     }
     let json = {};
     try { json = body ? JSON.parse(body) : {}; } catch (_) {}
+    // نداء المدقق (verify.js) بيتعرف عليه من علامته في رسالة النظام، مش من
+    // كلام صاحبك. بيتسجل لوحده (verifyRequests) عشان الاختبارات اللي بتعد
+    // طلبات المحادثة متعدّهوش، وبيرد فورًا من غير ما يستهلك سكربت الاختبار.
+    const sys = (json.messages || []).find((m) => m && m.role === 'system');
+    if (sys && String(sys.content || '').startsWith('SEARCH_RELEVANCE_V1')) {
+      state.relevanceRequests = state.relevanceRequests || [];
+      state.relevanceRequests.push({ messages: json.messages, body: json });
+      // الافتراضي: كل النتايج ليها علاقة (الاختبار بيغيرها لو عايز حالة تانية)
+      const body = state.relevanceReply || { relevant: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({
+        id: 'chatcmpl-rel', object: 'chat.completion', model: json.model || 'fake-model',
+        choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify(body) }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+      }));
+    }
+
     // قرار الرد طلب تاني خالص: بياخد رد افتراضي (text) ومبيستهلكش سكربت
     // المهمة، عشان سكربتات الاختبارات القديمة تفضل زي ما هي.
     const firstMsg = String(((json.messages || [])[0] || {}).content || '');
@@ -218,6 +235,8 @@ async function startFakeModel(script = []) {
     }
 
     state.requests.push({ messages: json.messages, tools: json.tools, body: json });
+
+
     const item = state.script[Math.min(state.served, state.script.length - 1)];
     state.served++;
     let reply;
@@ -243,6 +262,11 @@ async function startFakeModel(script = []) {
       usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, prompt_cache_hit_tokens: 10, prompt_cache_miss_tokens: 90 }
     }));
   });
+  // إبقاء الاتصال مفتوح: الخادم الوهمي كان بيقفل السوكيت بعد ٥ ثواني (افتراضي
+  // Node)، وundici عند العميل بيعيد استخدام سوكيت مقفول فيطلع "fetch failed"
+  // ويعيد المحاولة — ومع ٥ عمال في نفس الوقت الخطوة كانت بتاخد ٥٠ ثانية.
+  server.keepAliveTimeout = 120000;
+  server.headersTimeout = 125000;
   const port = await listen(server);
   return {
     baseUrl: `http://127.0.0.1:${port}/v1`,
@@ -423,3 +447,14 @@ function waInbound({ from, alt = null, text = '', id = null, fromMe = false, pus
 
 module.exports.createFakeWhatsAppSocket = createFakeWhatsAppSocket;
 module.exports.waInbound = waInbound;
+
+// سيرفر محلي بيرجّع ملف PDF زي أي موقع حقيقي (Content-Type: application/pdf)
+async function startFakePdfSite({ pdf }) {
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': pdf.length });
+    res.end(pdf);
+  });
+  const port = await listen(server);
+  return { url: `http://127.0.0.1:${port}/doc.pdf`, close: () => new Promise((r) => server.close(r)) };
+}
+module.exports.startFakePdfSite = startFakePdfSite;

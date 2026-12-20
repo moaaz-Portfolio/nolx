@@ -178,9 +178,12 @@ async function main() {
   };
   logger.info(`الأدوات: ${[...tools.keys()].join(', ') || '(مفيش)'}`);
 
-  const ask = async (chatId, question, timeoutMs) => {
+  // مفتاح السؤال فيه رقم المهمة: سؤالين من مهمتين شغالين في نفس الشات
+  // ميدوسوش على بعض، ورد صاحبك بيروح للمهمة اللي سألت.
+  const askKey = (chatId, taskId) => `ask:${chatId}:${taskId == null ? 'any' : taskId}`;
+  const ask = async (chatId, question, timeoutMs, taskId) => {
     await channels.sendMessage(chatId, copy.chat.askPrefix(question));
-    return human.waitFor(`ask:${chatId}`, timeoutMs);
+    return human.waitFor(askKey(chatId, taskId), timeoutMs);
   };
 
   // الحلقات المفتوحة: حاجات وعد بيها أو شغل لسه مخلصش. البوت بيرجع يفتحها بنفسه.
@@ -200,7 +203,7 @@ async function main() {
   scheduler.start(30000);
 
   const commands = createCommands({
-    config, tasks, facts, conversations, cost, registry, recovery, approvals, agent, tg: channels, logger, progress
+    config, tasks, facts, conversations, cost, registry, recovery, approvals, agent, tg: channels, logger, progress, jobs
   });
 
   // المتابعة: رسالة واحدة أول التشغيل لو فيه حلقة مستحقة، وبعدها مؤقّت بيسكت لو مفيش حاجة.

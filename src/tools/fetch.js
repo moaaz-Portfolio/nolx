@@ -2,6 +2,7 @@
 // قراءة صفحة. الترتيب: DeepSeek Fetch API (Markdown نضيف) → fetch عادي + تحويل HTML لنص.
 // لو الصفحة محجوبة، بترجع للموديل إنها محجوبة وتقترح المتصفح أو ask_user.
 const { htmlToText, truncate } = require('../utils/text');
+const { isPdfBuffer, pdfToText } = require('../utils/pdf');
 const hosts = require('../security/hosts');
 
 const BLOCK_PATTERNS = [
@@ -68,8 +69,20 @@ async function fetchPlain({ url, allowedHosts = [] }) {
         throw err;
       }
     }
-    const body = await res.text();
+    const buf = Buffer.from(await res.arrayBuffer());
     const type = res.headers.get('content-type') || '';
+    // ملف PDF: مش HTML ومش نص. من غير المسار ده الموديل بياخد بايتات الملف
+    // زي ما هي ومش يقدر يقرا حاجة.
+    if (isPdfBuffer(buf, type)) {
+      const text = pdfToText(buf);
+      if (text.length < 20) {
+        const err = new Error('الملف PDF بس مفيش نص مستخرج منه — يمكن صور ممسوحة (سكانر)');
+        err.pdfNoText = true;
+        throw err;
+      }
+      return { title: '', text, via: 'pdf-text', pdf: true };
+    }
+    const body = buf.toString('utf8');
     if (looksBlocked(res.status, body)) {
       const err = new Error(`الصفحة رجّعت ${res.status} وشكلها حماية أو حجب`);
       err.blocked = true;
@@ -85,6 +98,31 @@ async function fetchPlain({ url, allowedHosts = [] }) {
   }
 }
 
+// مقاطع حوالين كلمة أو رقم بندور عليه. الملفات الكبيرة (PDF مثلاً) مش هتتبعت
+// كلها للموديل، فبدل ما يشوف أول ٤٠٠٠ حرف بس، بنجيب اللي هو بيدور عليه.
+function excerpts(text, find, { radius = 260, max = 5 } = {}) {
+  const terms = (Array.isArray(find) ? find : String(find || '').split(/[،,|]/))
+    .map((t) => String(t).trim()).filter((t) => t.length >= 2);
+  const out = [];
+  const hay = String(text || '');
+  const lower = hay.toLowerCase();
+  for (const term of terms) {
+    const needle = term.toLowerCase();
+    let from = 0;
+    let hits = 0;
+    while (hits < max) {
+      const at = lower.indexOf(needle, from);
+      if (at === -1) break;
+      const start = Math.max(0, at - radius);
+      const end = Math.min(hay.length, at + needle.length + radius);
+      out.push(`…${hay.slice(start, end).replace(/\s+/g, ' ').trim()}…`);
+      hits++;
+      from = at + needle.length;
+    }
+  }
+  return out;
+}
+
 module.exports = {
   name: 'read_url',
   description: 'قراءة صفحة ويب وإرجاع محتواها كنص. بيحاول Fetch API الأول وبعدها fetch عادي. لو محجوبة، بيقولك.',
@@ -93,7 +131,8 @@ module.exports = {
     type: 'object',
     properties: {
       url: { type: 'string', description: 'رابط الصفحة (http أو https)', minLength: 8, maxLength: 2000 },
-      max_chars: { type: 'integer', description: 'أقصى عدد حروف (افتراضي 6000)', minimum: 500, maximum: 20000 }
+      max_chars: { type: 'integer', description: 'أقصى عدد حروف. الحد الفعلي بيحدده إعداد TOOL_RESULT_MAX_CHARS (افتراضي 4000) — أي رقم أكبر بيتقص لنفس السقف، والنتيجة بتقولك الحجم الكامل', minimum: 500, maximum: 20000 },
+      find: { type: 'string', maxLength: 300, description: 'كلمة أو رقم أو أكتر (بينهم فاصلة) بتدور عليهم جوه الصفحة أو الملف، وبترجع مقاطع حواليهم. استخدمها في PDF أو صفحة طويلة بدل ما تقرا أولها بس.' }
     },
     required: ['url']
   },
@@ -111,7 +150,11 @@ module.exports = {
     });
     if (!gate.ok) return `مش هفتح الرابط ده: ${gate.reason}`;
 
-    const maxChars = args.max_chars || 6000;
+    // سقف واحد للاتنين: اللي الأداة بترجعه واللي الموديل بيشوفه. لو الحد
+    // الأعلى في الإعدادات أصغر من اللي الموديل طلبه، بنقول له كده صريح.
+    const modelCap = Math.max(500, Number((ctx.config && ctx.config.limits && ctx.config.limits.toolResultChars) || 4000));
+    const asked = Number(args.max_chars) || modelCap;
+    const maxChars = Math.min(asked, modelCap);
     const attempts = [];
 
     try {
@@ -131,10 +174,26 @@ module.exports = {
         attempts.push(`fetch عادي: المحتوى قصير جداً (${clean.length} حرف) — الصفحة يمكن بتتحمل بجافاسكريبت`);
       } else {
         const note = clean.length < 400 ? '\n(ملاحظة: الصفحة قصيرة، يمكن جزء من المحتوى بيتحمّل بجافاسكريبت)' : '';
-        return `المصدر: ${url.toString()}\nالعنوان: ${r.title}\nالطريقة: ${r.via}${note}\n\n${truncate(clean, maxChars)}`;
+        const pdfNote = r.pdf ? '\n(ده ملف PDF — النص ده مستخرج من الملف نفسه، مش من صفحة HTML)' : '';
+        // القص لازم يقول الحجم الكامل وإزاي يشوف الباقي، مش يسيب الموديل
+        // فاكر إن ده كل اللي في الصفحة.
+        const shown = clean.length > maxChars
+          ? `${clean.slice(0, maxChars)}\n\n[… المحتوى الكامل ${clean.length} حرف، وده أول ${maxChars}. لو محتاج جزء معين استخدم find، أو طلب أضيق.]`
+          : clean;
+        const found = args.find ? excerpts(clean, args.find) : [];
+        if (args.find) {
+          const head = found.length
+            ? `المقاطع اللي فيها "${args.find}" (${found.length}):\n\n${found.join('\n\n')}`
+            : `مفيش حاجة فيها "${args.find}" في المحتوى اللي اتقرا (${clean.length} حرف). جرّب كلمة تانية أو افتح الصفحة بالمتصفح.`;
+          return `المصدر: ${url.toString()}\nالعنوان: ${r.title}\nالطريقة: ${r.via}${pdfNote}\n\n${head}`;
+        }
+        return `المصدر: ${url.toString()}\nالعنوان: ${r.title}\nالطريقة: ${r.via}${pdfNote}${note}\n\n${shown}`;
       }
     } catch (err) {
       attempts.push(`fetch عادي: ${err.message}`);
+      if (err.pdfNoText) {
+        return `الملف PDF بس مفيش نص جواه (يمكن صور ممسوحة). مش هقدر أقراه كنص — محتاج نسخة فيها نص أو صورة أوضح. (${url.toString()})`;
+      }
       if (err.blocked) {
         return `الصفحة محجوبة (${url.toString()}). ${attempts.join(' | ')}\n\nممنوع تحاول تكسر الحماية. استخدم browser_open لو محتاج تشوفها بمتصفح حقيقي، ولو المتصفح برضه اتحجب استخدم ask_user وقولّي إن الموقع رافض الدخول الآلي.`;
       }

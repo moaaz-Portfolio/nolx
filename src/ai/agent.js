@@ -208,6 +208,8 @@ function createAgent(deps) {
       cost: cost,
       ask: deps.ask,
       files: { outputDir: config.storage.output, sandboxDir: config.storage.sandbox },
+      // الأدوات اللي محتاجة حكم الموديل (زي ملاءمة نتايج البحث) بتلاقيه هنا.
+      provider,
       callId,
       stepIndex,
       // نتيجة بوابة الموافقة. الأدوات اللي مقفولة افتراضياً (زي run_command)
@@ -476,14 +478,21 @@ function createAgent(deps) {
         }
         // بحث من غير مصدر: الكلام ده مش بحث، ده ذاكرة. مش بنسلمه على إنه بحث.
         // خطوات الشغل في الخلفية ليها خطة ومصادرها، ومش بنعامله كطلب بحث من صاحبك.
-        if (!background && looksLikeResearch(userText) && counters.toolCalls === 0) {
+        // الحالة التانية: الأداة اشتغلت ورجعت "مفيش مصادر" — الرد بعدها برضه
+        // ممنوع يبقى معلومة من دماغه. البحث الفاضي مش إذن يخترع.
+        const lastToolRow = db.get('SELECT content FROM tool_results WHERE task_id = ? ORDER BY id DESC LIMIT 1', [task.id]);
+        const lastToolText = String((lastToolRow && lastToolRow.content) || '');
+        const searchedNoSource = /مفيش مصادر|مفيش نتائج|البحث رجع فاضي/.test(lastToolText);
+        if (!background && (looksLikeResearch(userText) && counters.toolCalls === 0 || searchedNoSource)) {
           if (!researchNudged) {
             researchNudged = true;
             messages.push({
               role: 'user',
-              content: 'الطلب ده بحث، وإنت لسه ما استخدمتش ولا أداة. ابحث بـweb_search أو افتح المصدر بـbrowser_open، واكتب بس اللي المصدر بيقوله ومعاه الرابط. لو مش لاقي مصدر، قول كده صريح.'
+              content: searchedNoSource
+                ? 'البحث رجع من غير أي مصدر. اللي كتبته دلوقتي معلومة من دماغك، مش من مصدر. يا إما تجرب بحث تاني أو تفتح مصدر بنفسك بـbrowser_open، يا إما تقول لصاحبك صريح إنك مش لاقي مصادر. ممنوع تكتب تفاصيل من غير مصدر.'
+                : 'الطلب ده بحث، وإنت لسه ما استخدمتش ولا أداة. ابحث بـweb_search أو افتح المصدر بـbrowser_open، واكتب بس اللي المصدر بيقوله ومعاه الرابط. لو مش لاقي مصدر، قول كده صريح.'
             });
-            tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: بحث من غير مصدر', payload: { draft: draft.slice(0, 200) } });
+            tasks.appendStep(task.id, { kind: 'internal', summary: searchedNoSource ? 'حاجز: بحث رجع فاضي والرد من غير مصدر' : 'حاجز: بحث من غير مصدر', payload: { draft: draft.slice(0, 200) } });
             continue;
           }
           lastText = NO_SOURCE_LINE;
@@ -512,7 +521,11 @@ function createAgent(deps) {
         }
         // حاجز الأحداث: الرد بيقول إن حاجة اتحصلت برّه (إرسال، كود، تسجيل،
         // حذف)، ومفيش أداة في المهمة دي رجّعت أي أثر ليها. الكلام ده مش حدث.
-        const unproven = claimsWithoutProof(draft, db.all('SELECT content FROM tool_results WHERE task_id = ?', [task.id]).map((r) => r.content || '').join('\n'));
+        // التحقق من الادعاءات هنا لسه بالقايمة، وده مؤقت: فرع fix/verified-claims
+        // فيه دفتر أدلة (ledger) بيحكم على كل ادعاء مقابل استدعاء ناجح بعينه،
+        // والتحقق بيتنقل عليه بدل ما يبقى فيه مدققين بيختلفوا.
+        const allToolText = db.all('SELECT content FROM tool_results WHERE task_id = ?', [task.id]).map((r) => r.content || '').join('\n');
+        const unproven = claimsWithoutProof(draft, allToolText);
         if (unproven.length) {
           if (!evidenceNudged) {
             evidenceNudged = true;
@@ -600,7 +613,13 @@ function createAgent(deps) {
         }
 
         if (outcome.ok) counters.toolOk++;
-        const textForModel = truncate(outcome.text || '(فاضي)', 4000);
+        const rawText = outcome.text || '(فاضي)';
+        const resultCap = Math.max(500, Number(config.limits.toolResultChars) || 4000);
+        // النتيجة الطويلة: بنقول للموديل الحجم الكامل وإزاي يشوف الباقي،
+        // مش نقصّها ونسيبه يفتكر إن ده كل اللي في الصفحة.
+        const textForModel = rawText.length > resultCap
+          ? `${rawText.slice(0, resultCap)}\n\n[… النتيجة الكاملة ${rawText.length} حرف، وده أول ${resultCap}. لو محتاج جزء معين: read_url بـfind، أو طلب أضيق (max_chars، حدد القسم اللي عايزه).]`
+          : rawText;
         const roomForImage = imagesAllowed && imagesThisTurn < MAX_IMAGES_PER_TURN;
         const images = roomForImage ? (outcome.images || []).slice(0, MAX_IMAGES_PER_TURN - imagesThisTurn) : [];
         if (images.length) imagesThisTurn += images.length;

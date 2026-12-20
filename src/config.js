@@ -228,6 +228,9 @@ function load() {
       maxRetriesPerMethod: num(env.MAX_RETRIES_PER_METHOD, 2),
       maxRetriesPerStep: num(env.MAX_RETRIES_PER_STEP, 6),
       maxSameCallRepeats: num(env.MAX_SAME_CALL_REPEATS, 2),
+      // أقصى حروف من نتيجة أداة بتوصل للموديل. الأدوات بتعلن نفس الرقم ده
+      // كسقف ليها، عشان متوعدش بحاجة الموديل مش هيشوفها.
+      toolResultChars: num(env.TOOL_RESULT_MAX_CHARS, 4000),
       toolTimeoutMs: num(env.TOOL_TIMEOUT_MS, 90000)
     },
     budget: {

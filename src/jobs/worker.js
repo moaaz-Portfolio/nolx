@@ -27,6 +27,10 @@ const stats = require('./stats');
 const copy = require('../bot/copy');
 
 const JOB_ID = Number(process.env.JOB_ID || 0);
+// توكن ملكية الشغل: العملية دي بس هي اللي تقدر تكتب على الصف. لو الصف اتسحب
+// منها (اتلغى، أو التشغيل اللي بعده لقطه)، كل كتابة بترجع false والعملية بتخرج
+// من غير ما تدوس على شغل حد تاني.
+const CLAIM_TOKEN = require('crypto').randomUUID();
 
 function logLine(text) {
   logger.info(`[شغل #${JOB_ID}] ${text}`);
@@ -101,12 +105,15 @@ async function main() {
     db.close();
     process.exit(0);
   }
-  // الحجز: لو عامل تاني شغال عليه، منعملش حاجة.
-  if (!jobs.claim(job.id)) {
+  // الحجز: لو عامل تاني شغال عليه، منعملش حاجة. مبنلمسش الصف خالص.
+  if (!jobs.claim(job.id, CLAIM_TOKEN, process.pid)) {
     logLine('حد تاني شغال عليه — بخرج');
     db.close();
     process.exit(0);
   }
+  // ملكية الصف اتسحبت مننا (إلغاء من الشات، أو تشغيل تاني لقط الشغل بعد ما
+  // العملية دي اتقطعت): بنخرج فورًا بدل ما نكتب على شغل حد تاني.
+  const stillMine = () => jobs.owns(job.id, CLAIM_TOKEN);
 
   // نبضة كل ٢٠ ثانية: الخطوة الواحدة في المتصفح ممكن تاخد دقايق، والمشغّل
   // بيعتبر الشغل ميت لو آخر نبضة بقت أقدم من ٥ دقايق، فيفتحله عامل تاني
@@ -118,7 +125,7 @@ async function main() {
 
   const steps = jobs.planOf(job);
   if (!steps.length) {
-    jobs.fail(job.id, 'الخطة فاضية');
+    jobs.fail(job.id, 'الخطة فاضية', CLAIM_TOKEN);
     db.close();
     process.exit(0);
   }
@@ -150,21 +157,39 @@ async function main() {
     schemas: () => registryLib.schemas(loaded.tools),
     list: () => registryLib.list(loaded.tools)
   });
-  // الشغل في الخلفية مالوش قناة يسأل فيها: ask_user بيتشال من أدواته بدل ما
-  // يفضل يزوّد عدّاد أسئلة لسؤال عمره ما اتبعت لصاحبه.
+  // الشغل في الخلفية بيسأل صاحبه فعلًا: السؤال بيتبعت على الشات، والشغل
+  // بيستنى رده في الجدول (waiting_on_user)، وأول ما يرد بيكمّل من نفس الخطوة.
+  // قبل كده كان ask_user متشال من أدوات العامل والبرومبت لسه بيقوله استخدمه.
   const baseRegistry = measured.registry;
-  const registry = {
-    get: (name) => (name === 'ask_user' ? undefined : baseRegistry.get(name)),
-    schemas: () => baseRegistry.schemas().filter((s) => {
-      const name = (s && s.function && s.function.name) || (s && s.name) || '';
-      return name !== 'ask_user';
-    }),
-    list: () => baseRegistry.list().filter((t) => t && t.name !== 'ask_user')
+  const registry = baseRegistry;
+  const ASK_TIMEOUT_MS = 30 * 60 * 1000;
+  const askOwner = async (askChatId, question, timeoutMs) => {
+    const q = String(question || '').slice(0, 1000);
+    if (!q) return { ok: false, reason: 'empty' };
+    try {
+      await channels.sendMessage(String(askChatId || chatId), `❓ شغل #${job.id} مستني ردك:\n${q}\n\nابعت ردك هنا وأنا هكمّل من نفس الخطوة.`);
+    } catch (err) {
+      logger.warn(`worker: مقدرتش أبعت سؤال الشغل #${job.id} — ${err.message}`);
+      return { ok: false, reason: 'send_failed' };
+    }
+    jobs.waitForUser(job.id, q, CLAIM_TOKEN);
+    const until = Date.now() + Math.min(Number(timeoutMs) || ASK_TIMEOUT_MS, ASK_TIMEOUT_MS);
+    while (Date.now() < until) {
+      const row = jobs.get(job.id);
+      if (row && row.user_reply) {
+        jobs.resume(job.id, CLAIM_TOKEN);
+        logLine(`صاحبه رد على السؤال: ${String(row.user_reply).slice(0, 80)}`);
+        return { ok: true, value: row.user_reply };
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    jobs.resume(job.id, CLAIM_TOKEN);
+    return { ok: false, reason: 'timeout' };
   };
   const agent = createAgent({
     config, logger, db, tasks, facts, recovery, provider, registry, approvals,
     tg: channels, cost, loops, resume, asks, jobs,
-    ask: async () => ({ ok: false, reason: 'no_channel' })
+    ask: askOwner
   });
 
   // المهمة بتاعت الشغل: واحدة لكل شغل، عشان حماية "الفعل اللي اتنفذ خلاص"
@@ -197,21 +222,26 @@ async function main() {
   for (let i = Number(job.step_index) || 0; i < steps.length; i++) {
     if (i >= stepCap) {
       const why = `الخطوات عدّت الحد (${stepCap}).`;
-      jobs.fail(job.id, why);
+      jobs.fail(job.id, why, CLAIM_TOKEN);
       await notify(stoppedMessage(job, why));
       db.close();
       process.exit(0);
     }
     if (Date.now() - startedAt > maxMs) {
       const why = `الشغل عدّى الوقت المسموح (${Math.round(maxMs / 60000)} دقيقة). هكمّل من هنا في التشغيل الجاي.`;
-      jobs.waitForUser(job.id, why);
+      jobs.waitForUser(job.id, why, CLAIM_TOKEN);
       loops.create({ chatId, kind: 'unfinished', summary: `شغل #${job.id}: ${String(job.goal).slice(0, 160)}`, ask: 'أكمل الشغل؟', dueInMinutes: 60, taskId: task.id });
       await notify(stoppedMessage(job, why));
       db.close();
       process.exit(0);
     }
 
-    jobs.heartbeat(job.id);
+    if (!stillMine()) {
+      logLine('الصف مش ملكي — بخرج من غير ما أكتب عليه');
+      db.close();
+      process.exit(0);
+    }
+    jobs.heartbeat(job.id, CLAIM_TOKEN);
     tasks.update(task.id, { status: 'running' });
     const prompt = stepPrompt({
       job, step: steps[i], index: i, total: steps.length,
@@ -226,7 +256,7 @@ async function main() {
       res = await agent.run({ task, chatId, userText: prompt, background: true });
     } catch (err) {
       const why = `الخطوة ${i + 1} وقعت: ${String(err.message).slice(0, 300)}`;
-      jobs.fail(job.id, why);
+      jobs.fail(job.id, why, CLAIM_TOKEN);
       await notify(stoppedMessage(job, why));
       db.close();
       process.exit(0);
@@ -245,7 +275,13 @@ async function main() {
 
     if (res && res.status === 'done') {
       // السطر اللي كل حاجة بتعتمد عليه: نكتب إن الخطوة خلصت قبل اللي بعدها.
-      jobs.completeStep(job.id, i);
+      // لو الكتابة رجعت false يبقى الصف اتسحب مننا في النص (إلغاء أو تشغيل
+      // تاني لقط الشغل) — بنخرج بدل ما نكتب على شغل حد تاني.
+      if (!jobs.completeStep(job.id, i, CLAIM_TOKEN)) {
+        logLine('الصف اتسحب مني وأنا بسجّل الخطوة — بخرج');
+        db.close();
+        process.exit(0);
+      }
       lastText = String(res.text || '').trim();
       continue;
     }
@@ -260,26 +296,26 @@ async function main() {
         [task.id]
       );
       if (dead) {
-        jobs.fail(job.id, 'الموافقة انتهت من غير رد — الشغل اتقفل. ابعت الطلب تاني لو لسه محتاجه.');
+        jobs.fail(job.id, 'الموافقة انتهت من غير رد — الشغل اتقفل. ابعت الطلب تاني لو لسه محتاجه.', CLAIM_TOKEN);
         await notify(copy.jobs.approvalDead);
         db.close();
         return;
       }
-      jobs.waitForUser(job.id, why);
+      jobs.waitForUser(job.id, why, CLAIM_TOKEN);
       loops.create({
         chatId, kind: 'question', summary: `شغل #${job.id} مستني منك: ${why.slice(0, 200)}`,
         ask: why.slice(0, 200), dueInMinutes: 60, taskId: task.id
       });
       await notify(copy.jobs.waiting({ goal: job.goal, why }));
     } else {
-      jobs.fail(job.id, why);
+      jobs.fail(job.id, why, CLAIM_TOKEN);
       await notify(stoppedMessage(job, why));
     }
     db.close();
     process.exit(0);
   }
 
-  jobs.finish(job.id, lastText);
+  jobs.finish(job.id, lastText, CLAIM_TOKEN);
   logger.info(stats.totalLine({
     jobId: job.id, steps: steps.length,
     wallMs: Date.now() - startedAt, browserMs: measured.stats.browserMs

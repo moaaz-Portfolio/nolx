@@ -39,7 +39,8 @@ function sinceWord(iso) {
   return days === 1 ? 'من يوم' : `من ${days} أيام`;
 }
 
-function createCommands({ config, tasks, facts, conversations, cost, registry, recovery, approvals, agent, tg, logger, progress }) {
+
+function createCommands({ config, tasks, facts, conversations, cost, registry, recovery, approvals, agent, tg, logger, progress, jobs = null }) {
   async function handle(command, ctx) {
     const { chatId } = ctx;
     switch (command) {
@@ -82,32 +83,37 @@ function createCommands({ config, tasks, facts, conversations, cost, registry, r
         return copy.commands.newPage;
 
       case '/stop': {
-        // /stop كان بيوقف «أحدث مهمة» بس، والباقي بيكمّل ويبعت نتايجه — يعني
-        // كان بيقول «وقفتها» وفيه شغل لسه شغال. الكلمة «بس» كانت بتوقف الكل من
-        // زمان؛ هنا نفس الحاجة: كل المهام الشغالة في الشات وكل صفوف الشغل.
+        // /stop بيوقف كل الشغل في الشات، مش «أحدث مهمة» بس: قبل كده كان بيقول
+        // «وقفتها» وفيه مهام تانية بتكمّل وتبعت نتايجها.
         const running = ctx.db.all(
           "SELECT id FROM tasks WHERE chat_id = ? AND status IN ('running','waiting','interrupted','paused','blocked')",
           [String(chatId)]
         );
-        let jobsStopped = 0;
-        try {
-          const rows = ctx.db.all("SELECT id, task_id FROM jobs WHERE chat_id = ? AND status IN ('queued','running','waiting_on_user','blocked')", [String(chatId)]);
-          for (const j of rows) {
-            ctx.db.run("UPDATE jobs SET status = 'cancelled', last_error = ?, ended_at = ?, updated_at = ? WHERE id = ?",
-              ['اتوقف بأمر من صاحبه', new Date().toISOString(), new Date().toISOString(), j.id]);
-            if (j.task_id) { try { control.cancel(Number(j.task_id)); } catch (_) {} }
-            jobsStopped++;
-          }
-        } catch (_) {}
-        if (!running.length && !jobsStopped) return copy.commands.stopNone;
+        const stopped = [];
         for (const t of running) {
           // العلم ده هو اللي الحلقة بتقراه. من غيره المهمة كانت بتكمّل شغل
           // والحالة في قاعدة البيانات بس هي اللي بتتغير.
           try { control.cancel(t.id); } catch (_) {}
           tasks.setStatus(t.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' });
           approvals.audit(t.id, 'task.stopped', 'by owner', 'owner');
+          stopped.push(`المهمة #${t.id}`);
         }
-        return copy.commands.stopDone;
+        // وشغل الخلفية في الشات ده بيتوقف كمان.
+        try {
+          const rows = (typeof jobs !== 'undefined' && jobs && typeof jobs.active === 'function')
+            ? jobs.active().filter((j) => String(j.chat_id) === String(chatId))
+            : ctx.db.all("SELECT id, task_id FROM jobs WHERE chat_id = ? AND status IN ('queued','running','waiting_on_user','blocked')", [String(chatId)]);
+          for (const j of rows) {
+            if (j.task_id) { try { control.cancel(Number(j.task_id)); } catch (_) {} }
+            if (typeof jobs !== 'undefined' && jobs && typeof jobs.cancel === 'function') jobs.cancel(j.id, 'اتلغى بأمر صاحبه من الشات');
+            else ctx.db.run("UPDATE jobs SET status = 'cancelled', last_error = ?, ended_at = ?, updated_at = ? WHERE id = ?",
+              ['اتلغى بأمر صاحبه', new Date().toISOString(), new Date().toISOString(), j.id]);
+            approvals.audit(j.task_id || null, 'job.cancelled', { jobId: j.id }, 'owner');
+            stopped.push(`الشغل #${j.id}`);
+          }
+        } catch (_) {}
+        if (!stopped.length) return copy.commands.stopNone;
+        return `وقفت: ${stopped.join('، ')}.`;
       }
 
       case '/unstick': {

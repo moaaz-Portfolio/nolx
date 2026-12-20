@@ -242,7 +242,10 @@ CREATE TABLE IF NOT EXISTS jobs (
   started_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  ended_at TEXT
+  ended_at TEXT,
+  owner_pid INTEGER,
+  owner_token TEXT,
+  claimed_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS deploy_checkins (
@@ -347,6 +350,10 @@ function migrate(db) {
   addColumn('open_loops', 'declined INTEGER NOT NULL DEFAULT 0');
   // الشغل الطويل: القناة اللي الشغل جاي منها
   addColumn('jobs', "channel TEXT NOT NULL DEFAULT 'telegram'");
+  // مين بيملك صف الشغل: العملية اللي فتحته والتوكن اللي بيمنع غيرها يكتب عليه
+  addColumn('jobs', 'owner_pid INTEGER');
+  addColumn('jobs', 'owner_token TEXT');
+  addColumn('jobs', 'claimed_at TEXT');
 }
 
 // فحص سريع للقاعدة قبل ما نشتغل عليها. quick_check بيرجع 'ok' لو كل حاجة

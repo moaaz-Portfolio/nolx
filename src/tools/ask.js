@@ -25,7 +25,7 @@ module.exports = {
       return 'سألته مرتين ومردش. متسألوش تالت: السؤال متسجل في الحلقات المفتوحة، وكمّل بأي بديل متاح أو قول إنك مستني.';
     }
 
-    const res = await ctx.ask(ctx.chatId, question, timeoutSec * 1000);
+    const res = await ctx.ask(ctx.chatId, question, timeoutSec * 1000, ctx.task && ctx.task.id);
 
     if (!res.ok) {
       // سؤال اتسأل مرتين = الحلقة المفتوحة هي نفس الصف، مفيش صف تاني بيتعمل.

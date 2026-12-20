@@ -7,11 +7,44 @@ const { spawn } = require('child_process');
 
 const WORKER = path.join(__dirname, 'worker.js');
 
+// الشغل اليتيم بيرجع الطابور ويكمّل لوحده، وبنقوله مرة واحدة إن ده حصل:
+// الخطوة اللي كانت شغالة ساعتها ممكن تكون اتنفذت فعلها قبل ما العملية تقع،
+// فالسكوت عليها كان معناه إنه يفتكر إن حاجة اتعملت مرة وهي اتعملت مرتين.
+function orphanNotice(orphan, total) {
+  const at = `الخطوة ${Number(orphan.step_index) + 1}${total ? ' من ' + total : ''}`;
+  return `♻️ شغل #${orphan.id} اتقطع في النص (العملية اللي كانت شغالة عليه ماتت) ورجع يكمل من ${at}.\n`
+    + 'الخطوة اللي كانت شغالة ساعتها ممكن تكون اتعملت فعلًا قبل ما يقع، فهتتعاد مرة — قولي لو شوفت حاجة اتعملت مرتين.';
+}
+
+function notifyOrphans(jobs, logger, orphans) {
+  let sent = 0;
+  for (const orphan of (orphans || [])) {
+    try {
+      const total = jobs.planOf(orphan).length || 0;
+      jobs.enqueueMessage({
+        jobId: orphan.id, chatId: orphan.chat_id, channel: orphan.channel,
+        text: orphanNotice(orphan, total)
+      });
+      sent++;
+    } catch (err) {
+      if (logger) logger.warn(`jobs: مقدرش يسجل رسالة استرجاع الشغل #${orphan.id} — ${err.message}`);
+    }
+  }
+  return sent;
+}
+
 function createRunner({ db, config, logger, jobs, channels }) {
   const cfg = config.jobs || {};
   const maxConcurrent = Math.max(1, Number(cfg.maxConcurrent) || 2);
   const children = new Map();
+  // كام مرة اتفتحت عملية للشغل ده — عشان شغل بيقع كل مرة ميفضلش يعيد للأبد
+  const spawns = new Map();
   let timer = null;
+  // tick واحد بس في نفس الوقت: نداءين متزامنين (من المجدول ومن start_job)
+  // كانوا بيحسبوا الأماكن الفاضية قبل ما حد يفتح عملية، فالسقف بيتعدى.
+  // التكة مش بتتقاطع مع نفسها: جوه نفس اللحظة، نداءين بيحسبوا الأماكن
+  // الفاضية قبل ما أي واحد يفتح عملية، فالسقف بيتعدى.
+  let ticking = false;
 
   function logFile() {
     const dir = config.storage.logs;
@@ -29,6 +62,7 @@ function createRunner({ db, config, logger, jobs, channels }) {
       logger.warn(`jobs: شغل #${job.id} ليه عامل شغال بالفعل — مش هفتح عامل تاني`);
       return false;
     }
+    spawns.set(job.id, (spawns.get(job.id) || 0) + 1);
     const out = fs.openSync(logFile(), 'a');
     let child;
     try {
@@ -50,7 +84,6 @@ function createRunner({ db, config, logger, jobs, channels }) {
       children.delete(job.id);
       try { fs.closeSync(out); } catch (_) {}
       logger.info(`jobs: عملية الشغل #${job.id} خلصت (code ${code}${signal ? ', ' + signal : ''})`);
-      // رسالة النتيجة اتكتبت في الجدول قبل الخروج — بنبعتها على طول.
       flushOutbox().catch((err) => logger.warn('jobs: إرسال رسايل الشغل فشل — ' + err.message));
     });
     child.on('error', (err) => {
@@ -95,12 +128,23 @@ function createRunner({ db, config, logger, jobs, channels }) {
   // بيتنادى أول التشغيل وكل فترة: بيلقط اللي اتقطع، وبيبدأ اللي في الطابور.
   function tick() {
     if (cfg.enabled === false) return { started: 0, resumed: 0 };
-    let resumed = { resumed: 0, answered: 0 };
+    if (ticking) return { started: 0, resumed: 0, answered: 0, skipped: true };
+    ticking = true;
+    try {
+      return tickOnce();
+    } finally {
+      ticking = false;
+    }
+  }
+
+  function tickOnce() {
+    let resumed = { resumed: 0, answered: 0, orphans: [] };
     try {
       resumed = jobs.recover();
     } catch (err) {
       logger.warn('jobs: recover فشل — ' + err.message);
     }
+    notifyOrphans(jobs, logger, resumed.orphans);
     // رسايل شغل قديمة مستنية من تشغيل فات
     flushOutbox().catch((err) => logger.warn('jobs: flush فشل — ' + err.message));
     let started = 0;
@@ -135,4 +179,4 @@ function createRunner({ db, config, logger, jobs, channels }) {
   return { tick, start, stop, running, spawnJob, flushOutbox, maxConcurrent };
 }
 
-module.exports = { createRunner, WORKER };
+module.exports = { createRunner, WORKER, orphanNotice, notifyOrphans };

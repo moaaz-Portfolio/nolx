@@ -29,6 +29,23 @@ const CLOSING_WORDS = /^(شكرا|شكراً|تمام|خلاص|ماشي|أوكي
 
 const now = () => new Date().toISOString();
 
+// رسالة صاحبك بترد على أي سؤال مستني؟ أقدم سؤال هو اللي بياخدها، والباقي
+// بيرجع في rest عشان يتقال عليه بالاسم — سؤال من غير رد هو سؤال ضاع.
+function pickPendingAsk(human, chatId, text) {
+  const prefix = `ask:${chatId}:`;
+  // أي بديل لـhuman في الاختبارات (أو نسخة أقدم) ممكن ميكونش فيه keysWithPrefix:
+  // بنرجع للمفتاح القديم بدل ما نقع.
+  const keys = typeof human.keysWithPrefix === 'function'
+    ? human.keysWithPrefix(prefix)
+    : (human.has && human.has(`ask:${chatId}`) ? [`ask:${chatId}`] : []);
+  if (!keys.length) return null;
+  const key = keys[0];
+  human.resolve(key, text);
+  const tail = String(key).slice(prefix.length);
+  const id = /^\d+$/.test(tail) ? Number(tail) : null;
+  return { key, taskId: id, rest: keys.slice(1) };
+}
+
 function createHandler({
   config, logger, db, tasks, conversations, facts, cost, registry, recovery,
   approvals, agent, channels, commands, progress, human, loops = null, resume = null, deploy = null,
@@ -36,23 +53,11 @@ function createHandler({
 }) {
   // المهمة اللي شغالة دلوقتي في كل شات. بتستخدم عشان ردك على سؤال يظهر في
   // رسالة الحالة بدل ما يتبعت رد جديد.
-  const activeReporters = new Map();
-  let taskQueue = Promise.resolve();
-  // أي مهمة اتبعت لها "وصلتني" مرة واحدة بس — التكرار الحرفي أسوأ من السكوت
-  const queuedAcks = new Map();
-  // آخر رد اتبعت في مسار "الشغل شغال": نفس الجملة مرتين ورا بعض ممنوعة
-  const lastBusyReply = new Map();
-  // كام مرة ردينا على كلام عادي وهو شغال، عشان الصيغة تتغير مش تتكرر
-  const busyGreets = new Map();
-  // نفس الجملة مرتين ورا بعض ممنوعة: التانية بتقول الحقيقة في سطر واحد.
-  function busyReply(chatId, text) {
-    const key = String(chatId);
-    const prev = lastBusyReply.get(key);
-    const out = text === prev ? copy.chat.noNews : text;
-    lastBusyReply.set(key, out);
-    return out;
-  }
-
+  // أكتر من مهمة ممكن تشتغل في نفس الشات دلوقتي، فالمفتاح هو رقم المهمة مش
+  // الشات. الردود بتروح لصاحب الرسالة، والشغل بيكمل لوحده في حاله.
+  const activeReporters = new Map();      // taskId -> { chatId, reporter, objective }
+  const chatTasks = new Map();            // chatId -> Set(taskId) الشغال دلوقتي
+  const lastTaskStarted = new Map();      // chatId -> آخر مهمة بدأت
   // إيه اللي بيحصل دلوقتي فعلاً: شغال، واقف مستني موافقة، واقف مش شغال، أو مفيش حاجة.
   function busyState(chatId, task) {
     const pending = db.get(
@@ -227,12 +232,20 @@ function createHandler({
           stoppedJob++;
         }
       } catch (_) {}
-      if (running && running.status === 'running') {
-        control.cancel(running.id);
-        tasks.setStatus(running.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' });
-        approvals.audit(running.id, 'task.stopped', 'بالكلام: ' + text.slice(0, 40), 'owner');
-        await channels.sendMessage(chatId, copy.chat.stopped);
-        return { handled: 'stopped', taskId: running.id, jobs: stoppedJob };
+      // كل المهام الشغالة في الشات بتتوقف، مش آخر واحدة بس — الشات ممكن يكون
+      // فيه أكتر من مهمة دلوقتي.
+      const runningAll = db.all("SELECT id FROM tasks WHERE chat_id = ? AND status = 'running' ORDER BY id", [String(chatId)]);
+      if (runningAll.length) {
+        for (const row of runningAll) {
+          control.cancel(row.id);
+          tasks.setStatus(row.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' });
+          approvals.audit(row.id, 'task.stopped', 'بالكلام: ' + text.slice(0, 40), 'owner');
+        }
+        // بنقول وقفنا إيه بالظبط: مهمة واحدة ولا أكتر، وكمان شغل في الخلفية.
+        const names = runningAll.map((r) => `المهمة #${r.id}`);
+        if (stoppedJob) names.push(`${stoppedJob} شغل في الخلفية`);
+        await channels.sendMessage(chatId, `وقفت: ${names.join('، ')}.`);
+        return { handled: 'stopped', taskId: runningAll[0].id, tasks: runningAll.length, jobs: stoppedJob };
       }
       if (stoppedJob) {
         await channels.sendMessage(chatId, copy.chat.stopped);
@@ -264,7 +277,7 @@ function createHandler({
     // لمهمة جديدة. قبل كده كانت بتدخل الطابور وتتعامل كأنها طلب.
     if (isMistake(text)) {
       let cancelled = 0;
-      try { if (human.has(`ask:${chatId}`)) human.resolve(`ask:${chatId}`, 'متجاهل'); } catch (_) {}
+      try { for (const k of human.keysWithPrefix(`ask:${chatId}:`)) human.resolve(k, 'متجاهل'); } catch (_) {}
       try {
         const open = tasks.current(chatId);
         if (open && open.status === 'queued') {
@@ -281,12 +294,24 @@ function createHandler({
 
     // رد على سؤال مستني. مفيش رسالة تأكيد منفصلة: ردك بيظهر في رسالة الحالة،
     // والرد النهائي للمهمة هو الرسالة الوحيدة اللي بتوصلك.
-    if (human.has(`ask:${chatId}`)) {
-      human.resolve(`ask:${chatId}`, text);
-      const active = activeReporters.get(chatId);
-      if (active) await active.status(copy.chat.answerAck);
+    // سؤال مستني: المفتاح فيه رقم المهمة، فسؤالين من مهمتين شغالين في نفس
+    // الوقت مالهمش نفس المفتاح. الرد بيروح لأقدم سؤال مستني، ولو فيه أسئلة
+    // تانية مفتوحة بيتقاله عليها بالاسم — السكوت عليها معناه سؤال ضاع.
+    const picked = pickPendingAsk(human, chatId, text);
+    if (picked) {
+      const asking = (picked.taskId && tasks.get(picked.taskId)) || tasks.current(chatId);
+      const active = asking ? activeReporters.get(asking.id) : null;
+      if (active && active.reporter) await active.reporter.status(copy.chat.answerAck);
       else await channels.sendChatAction(chatId, 'typing');
-      return { handled: 'answer' };
+      if (picked.rest.length) {
+        const rest = picked.rest.map((k) => {
+          const id = Number(String(k).slice(`ask:${chatId}:`.length));
+          const t = tasks.get(id);
+          return `#${id}${t ? ' — ' + String(t.objective).slice(0, 50) : ''}`;
+        });
+        await channels.sendMessage(chatId, `لسه فيه ${picked.rest.length} سؤال مفتوح تاني: ${rest.join('، ')} — ابعته في رسالة لوحده.`);
+      }
+      return { handled: 'answer', taskId: asking ? asking.id : null };
     }
 
     // موافقة بالنص (لو الأزرار مش متاحة — زي واتساب). الكلمة ممكن تيجي مع رقم
@@ -365,7 +390,7 @@ function createHandler({
       timeoutMs: (config.replyMode && config.replyMode.timeoutMs) || 8000,
       state: {
         waiting: busy === 'approval' ? 'approval' : null,
-        running: busy === 'running' || activeReporters.has(chatId),
+        running: busy === 'running' || (chatTasks.get(chatId) ? chatTasks.get(chatId).size > 0 : false),
         parked,
         cancelled: cancelledTask,
         offer,
@@ -462,47 +487,22 @@ function createHandler({
       return { handled: 'say', kind: decision.kind, source: decision.source };
     }
 
-    // الشات مش بيتقفل وهو شغال: سؤال عن الحالة بيتجاوب على طول من حالة
-    // المهمة، وأي طلب جديد بيتم استلامه وبيتقفل عليه، وبعدين بيتنفذ في دوره.
-    if (activeReporters.has(chatId)) {
+    // الشات مش بيتقفل وهو شغال: سؤال عن الحالة بيتجاوب بحالة حقيقية، وأي رسالة
+    // تانية بتاخد رد حقيقي على طول — مش تأكيد استلام ومش مستنية الشغل يخلص.
+    // قبل كده كان كل شات ليه طابور واحد ورا المهمة الشغالة.
+    if (chatTasks.has(chatId) && chatTasks.get(chatId).size) {
       const running = tasks.current(chatId);
       if (looksLikeStatusQuestion(text)) {
-        await channels.sendMessage(chatId, busyReply(chatId, statusLine(running)));
+        await channels.sendMessage(chatId, statusLine(running));
         return { handled: 'status', taskId: running ? running.id : null };
       }
-      // كلام عادي (سلام، هزار، رد قصير) وسط شغل: بيتجاوب عليه بكلام، ومش
-      // بيتحول لمهمة في الطابور ورا الشغل الحالي.
-      if (isCasual(text)) {
-        const seen = (busyGreets.get(String(chatId)) || 0) + 1;
-        busyGreets.set(String(chatId), seen);
-        const greeting = copy.chat.greetingWhileBusy({ objective: running ? running.objective : '', again: seen > 1 });
-        await channels.sendMessage(chatId, busyReply(chatId, greeting));
-        return { handled: 'casual_while_busy' };
-      }
-      // تأكيد واحد للمهمة الشغالة. أي رسالة تانية بتاخد حالة حقيقية من الشغل
-      // الحالي بدل ما تسمع نفس الجملة تاني — ده اللي كان بيقفل عليه الباب.
-      // اسم المهمة الحقيقية بس، ومن غير أقواس فيها كلامه هو. ولو مفيش شغل
-      // شغال فعلاً، مبنقولش إننا مشغولين.
-      const state = busyState(chatId, running);
-      const queuedAckText = copy.chat.queuedAck({ request: text, state });
-      const alreadyAcked = running && queuedAcks.get(chatId) === running.id;
-      if (!alreadyAcked && running) queuedAcks.set(chatId, running.id);
-      await channels.sendMessage(chatId, busyReply(chatId, alreadyAcked ? statusLine(running) : queuedAckText));
     }
 
-    // مهمة جديدة: بتتحط في طابور عشان رسايل تانية (وموافقات) تتخدم وهي شغالة
+    // مهمة جديدة: بتشتغل على طول، جنب أي شغل شغال في الشات.
     const casual = isCasual(text);
-    taskQueue = taskQueue.then(() => runTask({ chatId, text, userId: user.id, conversationId: conversation.id, casual }))
-      .catch((err) => logger.error('task queue failed', err.stack || err.message));
+    runTask({ chatId, text, userId: user.id, conversationId: conversation.id, casual })
+      .catch((err) => logger.error('task failed (async)', err.stack || err.message));
     return { handled: 'task' };
-  }
-
-  // سطر واحد من حالة المهمة: بتعمل إيه دلوقتي، وفين وصلت، وبقالها قد إيه.
-  // خلصت المهمة: العلم بيتشال، فأول رسالة في المهمة الجديدة ليها تأكيدها
-  function clearQueuedAck(chatId) {
-    queuedAcks.delete(String(chatId));
-    busyGreets.delete(String(chatId));
-    lastBusyReply.delete(String(chatId));
   }
 
   function statusLine(task) {
@@ -521,13 +521,10 @@ function createHandler({
   }
 
   async function runTask({ chatId, text, userId, conversationId, casual = false }) {
-    // كل مهمة جديدة ليها تأكيدها الأول، بغض النظر عن اللي قبلها
-    clearQueuedAck(chatId);
     await channels.sendChatAction(chatId, 'typing');
     // رسالة حالة واحدة للمهمة دي. كل خطوة بتعدّلها، والرد النهائي بيروح لوحده
     // في الآخر، فالمخرج النهائي رسالة واحدة.
     const reporter = progress.begin(chatId);
-    activeReporters.set(chatId, reporter);
     // آخر ٢٠ رسالة قبل الحالية، عشان البوت يفتكر اللي قبله
     let history = [];
     try {
@@ -541,6 +538,10 @@ function createHandler({
       grantLevel: config.permissions.defaultGrant, maxMinutes: config.limits.maxMinutes
     });
     approvals.audit(task.id, 'task.created', text.slice(0, 300), 'owner');
+    activeReporters.set(task.id, { chatId, reporter, objective: text });
+    if (!chatTasks.has(chatId)) chatTasks.set(chatId, new Set());
+    chatTasks.get(chatId).add(task.id);
+    lastTaskStarted.set(chatId, task.id);
     logger.info(`مهمة #${task.id} بدأت: ${text.slice(0, 80)}`);
 
     try {
@@ -577,8 +578,12 @@ function createHandler({
         // الإيقاف: أمر /stop (أو كلمة وقف) هو الرد نفسه. مفيش رد تاني.
         await reporter.finish('');
       } else {
-        conversations.addMessage({ conversationId, chatId, role: 'assistant', content: reply });
-        await reporter.finish(reply);
+        // لو بدأت مهمة تانية بعد المهمة دي، الرد بيقول هو رد على إيه — عشان
+        // مايتقريش كأنه إجابة على آخر حاجة كتبها.
+        const newer = Number(lastTaskStarted.get(chatId)) > Number(task.id);
+        const out = newer ? `(رد على: «${String(text).slice(0, 60)}»)\n${reply}` : reply;
+        conversations.addMessage({ conversationId, chatId, role: 'assistant', content: out });
+        await reporter.finish(out);
       }
     } catch (err) {
       logger.error('task failed', task.id, err.stack || err.message);
@@ -586,7 +591,12 @@ function createHandler({
       tasks.setStatus(task.id, 'failed', { last_error: String(err.message).slice(0, 300) });
       await reporter.finish(copy.chat.taskFailed(err.message));
     } finally {
-      activeReporters.delete(chatId);
+      activeReporters.delete(task.id);
+      const live = chatTasks.get(chatId);
+      if (live) {
+        live.delete(task.id);
+        if (!live.size) chatTasks.delete(chatId);
+      }
       control.clear(task.id);
     }
   }
@@ -594,4 +604,4 @@ function createHandler({
   return { handleInbound, runTask, activeReporters };
 }
 
-module.exports = { createHandler, STOP_WORDS };
+module.exports = { createHandler, STOP_WORDS, pickPendingAsk };

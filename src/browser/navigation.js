@@ -197,14 +197,22 @@ function fieldsBlock(fields) {
 async function detectBlock(page) {
   // صفحة خطأ محلية (فشل تنقل) مش حماية من الموقع
   try { if (/^chrome-error:/.test(page.url())) return { blocked: false, errorPage: true }; } catch (_) {}
-  let title = '';
-  let body = '';
-  try { title = await page.title(); } catch (_) {}
-  try { body = (await page.innerText('body')).slice(0, 400); } catch (_) {}
-  // العلامة لازم تكون في العنوان أو أول الصفحة — مش أي كلمة "captcha" في مقال
-  const hit = BLOCK_PATTERNS.find((re) => re.test(title) || re.test(body));
-  if (!hit) return { blocked: false };
-  return { blocked: true, reason: `الصفحة فيها علامة حماية (${String(hit).slice(1, 40)})` };
+  // صفحات الحماية (Cloudflare وغيره) بتبني عنوانها ومحتواها بعد التنقل بشوية.
+  // لو قريت بدري بتلاقي عنوان فاضي ومحتوى فاضي، فبتعدي كأنها صفحة عادية.
+  // بنعيد القراءة شوية قبل ما نحكم إنها مش محجوبة.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let title = '';
+    let body = '';
+    try { title = await page.title(); } catch (_) {}
+    try { body = (await page.innerText('body')).slice(0, 600); } catch (_) {}
+    // العلامة لازم تكون في العنوان أو أول الصفحة — مش أي كلمة "captcha" في مقال
+    const hit = BLOCK_PATTERNS.find((re) => re.test(title) || re.test(body));
+    if (hit) return { blocked: true, reason: `الصفحة فيها علامة حماية (${String(hit).slice(1, 40)})` };
+    // فيه محتوى حقيقي؟ خلاص، مش محجوبة
+    if ((title && title.trim()) || body.trim().length > 40) return { blocked: false };
+    try { await page.waitForTimeout(500); } catch (_) { return { blocked: false }; }
+  }
+  return { blocked: false };
 }
 
 // وصف العنصر اللي هيتضغط: اسمه زي ما قارئ الشاشة بيشوفه، ودوره، وفورم لو فيه.

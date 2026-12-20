@@ -6583,6 +6583,32 @@ module.exports = {
     assert.ok(f.check('أحا', { addressed: true }), '«أحا» الموجهة ما اتمسحتش');
   });
 
+  await test('١٩٤. حدود التقريب: كلمة عادية بأربع حروف بتعدي، والغلطة في شتيمة خمس وست بتتمسح', async () => {
+    const { createProfanityFilter, allowedDistance } = require('../src/security/profanity');
+    const f = createProfanityFilter({ config: {}, root: ROOT });
+    // ١) كلمات من كلامه الحقيقي، أربع حروف، قريبة من شتيمة بحرف واحد. دي كانت
+    // بتتمسح قبل التغيير (منك → منيك، معرف → معرص)، وواحدة منها كلمة عادية
+    // في جملة كاملة.
+    for (const t of ['منك', 'معرف', 'الخاتم']) {
+      assert.strictEqual(f.check(t, { addressed: false }), null, 'كلمة عادية بأربع حروف اتطابقت: ' + t);
+      assert.strictEqual(f.check(t, { addressed: true }), null, 'كلمة عادية اتطابقت لما كانت موجهة: ' + t);
+    }
+    assert.strictEqual(f.check('اي النموذج الي ينفع اشغله وجبار قريب منك', { addressed: false }), null,
+      'جملة كاملة من كلامه بتتمسح بسبب «منك»');
+    // ٢) الغلطة الإملائية في شتيمة خمس وست حروف لسه بتتمسح.
+    const five = f.check('شرموظ', { addressed: true });
+    assert.ok(five && five.hit, 'غلطة في شتيمة خمس حروف ما اتغطتش: شرموظ');
+    const six = f.check('شرموطات', { addressed: true });
+    assert.ok(six && six.hit, 'سبع حروف ما اتطابقتش: شرموطات');
+    const sixb = f.check('شرموظة', { addressed: true });
+    assert.ok(sixb && sixb.hit, 'غلطة في شتيمة ست حروف ما اتغطتش: شرموظة');
+    // ٣) سبعة حروف وأكتر: المسافة بتفضل واسعة (اتنين).
+    assert.strictEqual(allowedDistance('شرموطات'), 2, 'سبع حروف لازم تاخد مسافة اتنين');
+    assert.strictEqual(allowedDistance('شرموط'), 1, 'خمس حروف لازم تاخد مسافة واحدة');
+    assert.strictEqual(allowedDistance('منيك'), 0, 'أربع حروف لازم تبقى مطابقة بالظبط');
+    assert.strictEqual(allowedDistance('منك'), 0, 'تلات حروف لازم تبقى مطابقة بالظبط');
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

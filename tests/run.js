@@ -3231,7 +3231,12 @@ module.exports = {
     assert.ok(Number(tables.n) > 5, 'القاعدة الجديدة لازم يبقى فيها الجداول: ' + JSON.stringify(tables));
     const users = db.get('SELECT count(*) AS n FROM users');
     assert.strictEqual(Number(users.n), 0, 'القاعدة الجديدة بتبدأ فاضية');
+    assert.ok(db.corruption && db.corruption.movedTo, 'لازم يبلغ إن القاعدة كانت تالفة');
     db.close();
+
+    const again = dbmod.open(file);
+    assert.strictEqual(again.corruption, null, 'القاعدة السليمة مش بتتبلع تاني');
+    again.close();
 
     const moved = fs.readdirSync(dir).filter((f) => /^nolx\.db\.corrupt-/.test(f));
     assert.strictEqual(moved.length, 1, 'الملف التالف لازم يتنقل مرة واحدة: ' + JSON.stringify(fs.readdirSync(dir)));
@@ -3240,11 +3245,17 @@ module.exports = {
     assert.ok(kept.startsWith('not a database'), 'الملف التالف بيتحفظ زي ما هو للمراجعة');
   });
 
-  await test('١٠٥. الحالة اللي فيها قاعدة تالفة مش بتتحفظ في الكاش', async () => {
+  await test('١٠٥. القاعدة التالفة بتتساب بره الحالة المحفوظة، والنضيفة وجلسة واتساب بتتحفظ', async () => {
     const dir = tmpdir('pack-corrupt-');
     fs.mkdirSync(path.join(dir, 'data'));
-    const runPack = () => new Promise((resolve) => {
-      const p = spawn('bash', [path.join(ROOT, 'scripts', 'state-cache.sh'), 'pack'], {
+    fs.mkdirSync(path.join(dir, 'wa-auth'));
+    const corruptName = 'nolx.db.corrupt-2026-12-20T10-00-00-000Z';
+    fs.writeFileSync(path.join(dir, 'data', 'nolx.db'), 'fresh');
+    fs.writeFileSync(path.join(dir, 'data', corruptName), 'broken');
+    fs.writeFileSync(path.join(dir, 'wa-auth', 'creds.json'), '{}');
+
+    const runSh = (cmd) => new Promise((resolve) => {
+      const p = spawn('bash', [path.join(ROOT, 'scripts', 'state-cache.sh'), cmd], {
         cwd: dir,
         env: { PATH: process.env.PATH, HOME: process.env.HOME, STATE_CACHE_KEY: 'test-key' }
       });
@@ -3254,16 +3265,18 @@ module.exports = {
       p.on('close', (code) => resolve({ code, buf }));
     });
 
-    fs.writeFileSync(path.join(dir, 'data', 'nolx.db.corrupt-2026-12-20T10-00-00-000Z'), 'x');
-    const bad = await runPack();
-    assert.strictEqual(bad.code, 0, 'pack لازم يخرج بنجاح: ' + bad.buf);
-    assert.ok(/قاعدة بيانات تالفة/.test(bad.buf), 'لازم يقول إن القاعدة تالفة: ' + bad.buf);
-    assert.ok(!fs.existsSync(path.join(dir, 'state.enc')), 'مفيش state.enc لما القاعدة تالفة');
+    const packed = await runSh('pack');
+    assert.strictEqual(packed.code, 0, 'pack لازم ينجح: ' + packed.buf);
+    assert.ok(/قاعدة بيانات تالفة/.test(packed.buf), 'لازم يطبع تحذير بالتلف: ' + packed.buf);
+    assert.ok(fs.existsSync(path.join(dir, 'state.enc')), 'الحالة بتتحفظ عادي: ' + packed.buf);
 
-    fs.unlinkSync(path.join(dir, 'data', 'nolx.db.corrupt-2026-12-20T10-00-00-000Z'));
-    const good = await runPack();
-    assert.strictEqual(good.code, 0, 'pack العادي لازم ينجح: ' + good.buf);
-    assert.ok(fs.existsSync(path.join(dir, 'state.enc')), 'من غير تلف الحالة بتتحفظ عادي: ' + good.buf);
+    const listed = await runSh('list');
+    assert.strictEqual(listed.code, 0, 'list لازم ينجح: ' + listed.buf);
+    assert.ok(/data\/nolx\.db\b/.test(listed.buf), 'القاعدة النضيفة لازم تكون جوه الحالة: ' + listed.buf);
+    assert.ok(!/corrupt/.test(listed.buf), 'القاعدة التالفة مش بتدخل الحالة: ' + listed.buf);
+    assert.ok(/wa-auth\/creds\.json/.test(listed.buf), 'جلسة واتساب لازم تفضل جوه الحالة: ' + listed.buf);
+
+    assert.ok(fs.existsSync(path.join(dir, 'data', corruptName)), 'الملف التالف بيفضل على الديسك للمراجعة');
   });
 
   // ------------------------------------------------------------ التقرير

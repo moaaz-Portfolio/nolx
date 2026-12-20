@@ -72,6 +72,10 @@ async function main() {
 
   const db = database.open(config.storage.db);
   logger.info(`قاعدة البيانات: ${config.storage.db} (${db.driver})`);
+  // قاعدة تالفة: بنسجلها ونحط علم، والرسالة بتطلع لصاحبه مرة واحدة بعد ما القنوات تقوم
+  if (db.corruption) {
+    logger.error(`قاعدة البيانات كانت تالفة (${db.corruption.reason}) — اتنقلت لـ ${db.corruption.movedTo}، وبدأنا قاعدة جديدة`);
+  }
 
   const tasks = createTasks(db);
   const conversations = createConversations(db);
@@ -186,6 +190,20 @@ async function main() {
     }
     const chatId = config.whatsapp.qrChatId || config.telegram.ownerId;
     try { await tg.sendMessage(chatId, text); } catch (err) { logger.error('مقدرتش أبلغ صاحب البوت —', err.message); }
+  }
+
+  // قاعدة البيانات كانت تالفة في التشغيل ده: رسالة واحدة قصيرة، وبعدها العلم
+  // بيتمسح عشان مايتكررش كل تشغيل.
+  if (db.corruption) {
+    conversations.setSession('db_corrupt_notice', db.corruption.movedTo || '1');
+  }
+  if (tg && conversations.getSession('db_corrupt_notice')) {
+    await notifyOwner([
+      '⚠️ قاعدة البيانات كانت تالفة في التشغيل ده، فبدأت واحدة جديدة نضيفة.',
+      'الشغل والملاحظات القديمة اللي كانت جواها مش موجودة دلوقتي.',
+      'لو حصل تاني هقولك.'
+    ].join('\n'));
+    conversations.setSession('db_corrupt_notice', '');
   }
 
   // كود الربط بيتبعت نص على تليجرام. صاحب البوت بيكتبه على الموبايل، مش

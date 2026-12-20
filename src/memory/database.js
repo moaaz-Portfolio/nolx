@@ -384,6 +384,7 @@ function quarantine(file, reason) {
 
 function open(file) {
   let db = null;
+  let corruption = null;
   if (fs.existsSync(file)) {
     try {
       db = openDatabase(file);
@@ -391,11 +392,15 @@ function open(file) {
     } catch (err) {
       try { if (db) db.close(); } catch (_) {}
       db = null;
-      quarantine(file, (err && err.message) || String(err));
+      const movedTo = quarantine(file, (err && err.message) || String(err));
+      corruption = { file, movedTo, reason: (err && err.message) || String(err) };
     }
   }
   if (!db) db = openDatabase(file);
-  return initSchema(db);
+  initSchema(db);
+  // البوت بيقرا ده عشان يقول لصاحبه مرة واحدة إن القاعدة اتغيرت
+  db.corruption = corruption;
+  return db;
 }
 
 module.exports = { open, openDatabase, initSchema, migrate, quickCheck, quarantine, SCHEMA };

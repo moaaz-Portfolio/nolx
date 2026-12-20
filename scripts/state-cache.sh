@@ -26,17 +26,17 @@ require_key() {
 
 pack() {
   require_key
-  # قاعدة البيانات اتلقت تالفة في التشغيل ده (اتنقلت لـ *.corrupt-<وقت>):
-  # الحالة اللي على الديسك ناقصة — قاعدة جديدة فاضية — فمش بنحفظها كأنها
-  # حالة سليمة. الكاش القديم بيفضل زي ما هو لحد ما حد يبص على الملف التالف.
+  mkdir -p "${STATE_PATHS[@]}"
+  # قاعدة بيانات اتلقت تالفة في التشغيل ده (اتنقلت لـ *.corrupt-<وقت>): الملف
+  # التالف بيتساب بره الأرشيف — بنحفظ الحالة الجديدة النضيفة (قاعدة جديدة +
+  # بروفايلات + جلسة واتساب) والملف التالف بيفضل على الديسك للمراجعة. كده
+  # مفيش حلقة: التشغيل الجاي بيلاقي حالة سليمة.
   local corrupt
   corrupt=$(compgen -G "data/*.corrupt-*" || true)
   if [ -n "$corrupt" ]; then
-    echo "::warning::قاعدة بيانات تالفة في التشغيل ده ($corrupt) — الحالة مش هتتحفظ في الكاش"
-    exit 0
+    echo "::warning::قاعدة بيانات تالفة في التشغيل ده ($corrupt) — اتنقلت، وبتتساب بره الحالة المحفوظة"
   fi
-  mkdir -p "${STATE_PATHS[@]}"
-  tar -czf "$ARCHIVE" "${STATE_PATHS[@]}"
+  tar -czf "$ARCHIVE" --exclude='*.corrupt-*' "${STATE_PATHS[@]}"
   # أحجام المكوّنات في اللوج: عشان يبان إيه اللي كبر وإيه اللي ناقص
   du -sh "${STATE_PATHS[@]}" || true
   openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in "$ARCHIVE" -out "$ENC" -pass env:STATE_CACHE_KEY

@@ -285,7 +285,7 @@ test('اللوجر: بيخفي قيمة المتغير اللي في البيئ�
 
 // ---------------------------------------------------------------- ٧. حدود التصاريح
 test('التصاريح: الأداة الأعلى من التصريح بتتحول لطلب موافقة مش رفض', async () => {
-  const bot = buildBot();
+  const bot = buildBot({ configOverrides: { env: { APPROVAL_TIMEOUT_SEC: '1' } } });
   try {
     const task = bot.tasks.create({ chatId: '111', objective: 'x', grantLevel: 0, maxMinutes: 5 });
     const out = await bot.approvals.gate({ task, tool: { name: 'write_file', risk: 1 }, args: {}, chatId: '111' });

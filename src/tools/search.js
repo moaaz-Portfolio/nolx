@@ -1,6 +1,7 @@
 'use strict';
 // بحث في الويب. الترتيب: DeepSeek Search API (لو في مفتاح) → DuckDuckGo Instant Answer (من غير مفتاح).
 // لو الاتنين فشلوا، بترجع رسالة واضحة للموديل بدل نتيجة وهمية.
+const arabic = require('../ai/arabic');
 const DEEPSEEK_SEARCH_PATH = '/v1/tools/search';
 const DDG_URL = 'https://api.duckduckgo.com/';
 
@@ -155,51 +156,21 @@ function format(results, query) {
   return lines.join('\n');
 }
 
-// كلمة مميزة في الاستعلام: 5 حروف أو أكتر. "منصة" مش كفاية، "اكاديمي" كفاية.
-function distinctiveWords(query) {
-  return String(query).toLowerCase().split(/[\s,،.؟?!]+/).filter((w) => w.length >= 5);
+// الصلة والتطبيع من طبقة العربي (src/ai/arabic.js). قبل كده كان هنا فلتر بياخد
+// الكلمات اللي ٥ حروف أو أكتر بس على إنها "مميزة" — فاسم زي "أحمد شوقي" (كل
+// كلماته أقصر من كده) مبقاش له ولا كلمة: على فرع hard-task كل النتايج بقت
+// "مش متعلقة"، وعلى main كل النتايج بقت "متعلقة" حتى لو مالها علاقة.
+// الاسم القصير اسم: بيتحسب، والوزن بيفرق بينه وبين كلمة عادية.
+function normalizeArabic(text) {
+  return arabic.normalize(text);
 }
 
-// تطبيع عربي: الهمزات والألف المقصورة والتاء المربوطة والتشكيل.
-// من غيره "أكاديميا" بتطابق "أكاديمي" وده بيلخبط الفلتر.
-function normalizeArabic(s) {
-  return String(s)
-    .toLowerCase()
-    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
-    .replace(/[\u0623\u0625\u0622\u0671]/g, '\u0627')
-    .replace(/\u0649/g, '\u064A')
-    .replace(/\u0629/g, '\u0647');
-}
-
-// المطابقة بكلمة كاملة، مش بجزء من كلمة.
-// كام كلمة مميزة من الطلب موجودة في النتيجة (بعد التطبيع العربي).
-function matchCount(result, query) {
-  const words = distinctiveWords(query).map(normalizeArabic).filter(Boolean);
-  if (!words.length) return 0;
-  const text = normalizeArabic(`${result.title || ''} ${result.snippet || ''} ${result.url || ''}`);
-  const tokens = new Set(text.split(/[^\p{L}\p{N}]+/u).filter(Boolean));
-  return words.filter((w) => tokens.has(w)).length;
-}
-
-// نتيجة "متعلقة" بجد: لازم تطابق أكتر من كلمة مميزة لما الطلب فيه كلمتين
-// أو أكتر. كلمة واحدة مشتركة (زي "prime" في Prime Video) مش دليل.
 function relevant(results, query) {
-  const words = distinctiveWords(query).map(normalizeArabic).filter(Boolean);
-  const need = Math.min(2, words.length) || 1;
-  return (results || []).some((r) => matchCount(r, query) >= need);
+  return arabic.relevant(results, query);
 }
 
-function relevantOld(results, query) {
-  const words = distinctiveWords(query).map(normalizeArabic).filter(Boolean);
-  if (!words.length) return results.length > 0;
-  const tokens = new Set();
-  for (const r of results) {
-    const text = normalizeArabic(`${r.title || ''} ${r.snippet || ''}`);
-    for (const t of text.split(/[^\p{L}\p{N}]+/u)) {
-      if (t) tokens.add(t);
-    }
-  }
-  return words.some((w) => tokens.has(w));
+function matchCount(result, query) {
+  return arabic.matchCount(result, query);
 }
 
 // الموديلات الضعيفة بتميل تدمج اسمين في استعلام واحد ("منصة سمارت اكاديمي محمد طلبة")
@@ -281,7 +252,7 @@ module.exports = {
   relevant,
   matchCount,
   normalizeArabic,
-  distinctiveWords,
+  scoreResult: arabic.scoreResult,
   name: 'web_search',
   description: 'بحث في الويب وإرجاع نتائج بعناوين وروابط ومقتطفات. استخدمه لأي معلومة خارجية حديثة. يقبل أكتر من استعلام.',
   risk: 0,

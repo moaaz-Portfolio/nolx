@@ -5338,6 +5338,65 @@ module.exports = {
     }
   });
 
+  await test('١٦٠. الكوربس العربي: ١٩٤ رسالة بقرارها الصح، وصلة نتايج البحث', async () => {
+    const arabicTests = require('./arabic');
+    const res = arabicTests.run();
+    const lines = [];
+    for (const f of res.failures) {
+      lines.push(f.item ? `"${f.item.text}": ${f.problems.join(' | ')}` : `"${f.result.title}" ← "${f.group.query}": ${f.problems.join(' | ')}`);
+    }
+    assert.strictEqual(res.corpus.failed, 0, `رسايل غلط: ${lines.slice(0, 8).join(' ; ')}`);
+    assert.strictEqual(res.search.failed, 0, `صلة بحث غلط: ${lines.slice(0, 8).join(' ; ')}`);
+    assert.strictEqual(res.defects.failed + res.defectSearch.failed, 0, 'الحاجات اللي اتثبت فشلها لازم تعدي');
+    assert.ok(res.corpus.total >= 190, `الكوربس صغر: ${res.corpus.total}`);
+  });
+
+  await test('١٦١. هولد-أوت: رسايل جديدة من غير تدريب', async () => {
+    const guards = require('../src/ai/guards');
+    const runOne = (corpus, floor) => {
+      const bad = new Set();
+      const why = [];
+      for (const item of corpus.items) {
+        const route = guards.isCasual(item.text) ? 'chat' : 'task';
+        const wantRetract = item.action === 'retract';
+        const retract = guards.isMistake(item.text);
+        if (route !== item.route) { bad.add(item.text); why.push(`"${item.text}": ${route} بدل ${item.route}`); }
+        if (retract !== wantRetract) { bad.add(item.text); why.push(`"${item.text}": سحب=${retract} بدل ${wantRetract}`); }
+      }
+      const rate = (corpus.items.length - bad.size) / corpus.items.length;
+      assert.ok(rate >= floor, `الهولد-أوت نزل عن ${floor * 100}٪ (${(rate * 100).toFixed(1)}%): ${why.join(' ; ')}`);
+    };
+    runOne(require('./fixtures/arabic-holdout'), 0.9);
+    runOne(require('./fixtures/arabic-holdout2'), 0.85);
+  });
+
+  await test('١٦٢. أمر قصير بيوصل للوكيل بأدوات، والكلام العادي مبيتنفذش عليه أداة', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'شلت الرسالة.' }, { role: 'assistant', content: 'أهلاً.' }]);
+    const dbFile = path.join(tmpdir('short-cmd-'), 's.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('شيل الرسالة');
+      await tg.waitForSend((m) => String(m.text || '').includes('شلت'), 20000);
+      const withTools = model.state.requests.filter((r) => JSON.stringify((r && r.tools) || []).includes('web_search'));
+      assert.ok(withTools.length >= 1, 'الأمر القصير لازم يوصل للوكيل والموديل شايف الأدوات: ' + JSON.stringify(model.state.requests.map((r) => (r.tools || []).length)));
+      tg.pushMessage('تمام');
+      await tg.waitForSend((m) => String(m.text || '').includes('أهلاً'), 20000);
+      const store = openStore(dbFile);
+      const calls = Number(store.db.get('SELECT count(*) AS n FROM tool_calls').n);
+      assert.strictEqual(calls, 0, `اتنفذت ${calls} أداة على رسالة كلام`);
+      store.db.close();
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 80))).slice(0, 800));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

@@ -6,7 +6,8 @@ const fs = require('fs');
 
 // بنحوّل عناوين الكوميتات لكلام عادي. مفيش أرقام نسخ ولا هاشات في الرسالة.
 const PHRASES = [
-  [/whatsapp|واتساب/i, 'قناة واتساب جانب تليجرام'],
+  [/encrypt|state cache/i, 'بيحفظ حالته مشفّرة'],
+  [/wa: whatsapp|whatsapp channel|قناة واتساب/i, 'قناة واتساب جانب تليجرام'],
   [/model ladder|fall back to the next model|model:/i, 'بيجرب موديل تاني لو الأول خلصت حصته'],
   [/aria/i, 'بيشوف الصفحات وأسماؤها أوضح'],
   [/read-only diagnostic|read-only/i, 'أوامر التشخيص بقت تشتغل من غير موافقة كل مرة'],
@@ -14,16 +15,15 @@ const PHRASES = [
   [/nudge/i, 'بيرجع يفتح الكلام لو فيه حاجة مستنية منك'],
   [/resume/i, 'بيرجع للكلام من النقطة اللي وقفتوا عندها'],
   [/ask:/i, 'لو مردتش على سؤال، بيسأل تاني بصيغة أقصر'],
-  [/encrypt|state cache/i, 'بيحفظ حالته مشفّرة'],
   [/persist state reliably/i, 'حالته بقت تتحفظ صح بين التشغيلات']
 ];
 const SKIP = [/^merge /i, /^revert /i, /^initial commit/i];
 
 const TRY_HINTS = [
+  [/nudge|resume|ask:/i, 'اسيبه شوية وشوف بيرجع للكلام لوحده'],
   [/whatsapp/i, 'ابعتله رسالة على واتساب وشوف بيرد'],
   [/shell|read-only|approval/i, 'اسأله عن مساحة السيرفر وشوف بيرد بالرقم الصح'],
-  [/model/i, 'اطلب منه حاجة عادية وشوف بيرد'],
-  [/nudge|resume|ask:/i, 'اسيبه شوية وشوف بيرجع للكلام لوحده'],
+  [/model ladder|fall back|next model/i, 'اطلب منه حاجة ولو الموديل خلص حصته هيكمّل'],
   [/aria/i, 'خليه يفتح موقع فيه فورم وشوف بيوصف الخانات صح']
 ];
 
@@ -61,23 +61,32 @@ function createDeploy({ db, config, channels, nudger, loops, logger }) {
     return out;
   }
 
-  function summarise(subjects) {
+  // بنختار أوضح تغييرين، وبنجيب اللي يجربه من نفس التغييرات دي مش من أي حاجة
+  // في اللوج، عشان الاقتراح يكون ليه علاقة باللي قلناه.
+  function pick(subjects) {
     const picked = [];
     for (const s of subjects) {
       if (SKIP.some((re) => re.test(s))) continue;
       for (const [re, phrase] of PHRASES) {
-        if (re.test(s)) { if (!picked.includes(phrase)) picked.push(phrase); break; }
+        if (re.test(s)) { if (!picked.some((p) => p.phrase === phrase)) picked.push({ phrase, subject: s }); break; }
       }
       if (picked.length >= 2) break;
     }
+    return picked;
+  }
+
+  function summarise(subjects) {
+    const picked = pick(subjects);
     if (!picked.length) return 'فيه تحديث جديد في البوت';
-    if (picked.length === 1) return picked[0];
-    return picked[0] + '، و' + picked[1];
+    if (picked.length === 1) return picked[0].phrase;
+    return picked[0].phrase + '، و' + picked[1].phrase;
   }
 
   function tryHint(subjects) {
-    const joined = subjects.join(' ');
-    for (const [re, hint] of TRY_HINTS) if (re.test(joined)) return hint;
+    const picked = pick(subjects).map((p) => p.subject).join(' ');
+    for (const pool of [picked, subjects.join(' ')]) {
+      for (const [re, hint] of TRY_HINTS) if (re.test(pool)) return hint;
+    }
     return 'ابعتله أي طلب وشوف بيرد عادي';
   }
 

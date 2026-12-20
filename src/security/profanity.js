@@ -43,7 +43,9 @@ function normalize(text) {
     .replace(/ى/g, 'ي')
     .toLowerCase();
   s = s.replace(/[0-9]/g, (d) => DIGIT_LETTERS[d] || d);
-  s = s.replace(/(.)\1{2,}/g, '$1'); // «كلبببب» تبقى «كلب»
+  // أي حرف متكرر مرتين أو أكتر بيبقى واحد — على الرسالة وعلى القايمة، عشان
+  // المقارنة تبقى بين شكلين متطبعين مش بين رسالة متطبعة وكلمة خام.
+  s = s.replace(/(.)\1+/g, '$1');
   return s;
 }
 
@@ -177,6 +179,12 @@ function createProfanityFilter({ config, root, logger }) {
   const file = path.resolve(root || '.', settings.file || DEFAULT_FILE);
   const list = loadList(file);
   const isLatin = (w) => /[a-z]/i.test(w);
+  // الشكل المطبع هو مفتاح المطابقة، والخام بيتحفظ للبلاغ بس.
+  const rawByNorm = new Map();
+  for (const w of [...list.words, ...list.ambiguous]) {
+    const n = normalize(w);
+    if (n && !rawByNorm.has(n)) rawByNorm.set(n, w);
+  }
   const words = new Set(list.words.filter((w) => !isLatin(w)).map(normalize).filter(Boolean));
   const ambiguous = new Set(list.ambiguous.filter((w) => !isLatin(w)).map(normalize).filter(Boolean));
   const latinRaw = new Set(list.words.filter(isLatin).map((w) => String(w).toLowerCase().trim()).filter(Boolean));
@@ -273,7 +281,7 @@ function createProfanityFilter({ config, root, logger }) {
       }
       if (!tokenHit && !joinedHit && !fuzzyHit) continue;
       if (ambiguous.has(word) && !directed) continue;
-      return { hit: true, word, ambiguous: ambiguous.has(word) };
+      return { hit: true, word: rawByNorm.get(word) || word, matched: word, ambiguous: ambiguous.has(word) };
     }
     return null;
   }

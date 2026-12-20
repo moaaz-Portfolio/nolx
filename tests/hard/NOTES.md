@@ -97,3 +97,10 @@ ask_user T09 · browser_open T02/T10/R01.. · browser_click T02/T13 · browser_t
 
 ## Merge seam with fix/arabic-intent (per main, 2026-12-20)
 search.js now has one decision point: modelRelevance decides; `fallbackRelevance()` is used only when there is no provider or the call fails, and the result text names who decided (`القرار من model` / `fallback:<name>`). The Arabic branch registers its weighted scorer with `setRelevanceFallback({name:'arabic-weighted', score})` — one line, no edit to the decision. Test ١٢٦ covers the swap and the default. Default fallback is the token filter, labelled `tokens`.
+
+## Concurrency timeline findings (conc.js, 5 jobs / 2 chats, cap 3, kill mid-flight)
+- Cap holds after the tick fix (measured max 3 running).
+- FINDING (open): kill -9 of the bot mid-flight leaves the jobs' workers orphaned; the restarted runner sees the jobs as 'running' with fresh heartbeats, so it does not respawn them, and in the observed run all five ended 'running' with their files written and no completion message. The 5-minute stale-heartbeat reaper is the only recovery.
+- FINDING (open): a background job cannot ask the owner anything — ask_user is removed from the worker's registry and `ask` returns no_channel, so `jobs.waitForUser` has no caller path from a question. The worker prompt still tells the model to use ask_user.
+- FINDING (open): there is no user command to cancel a running job. /stop cancels the task, not the job; jobs.cancel is only reached from the worker itself.
+- Reverted attempt: an exit handler that requeued/failed a job whose worker exited while the row said 'running'. Observed it failing a live job (#2, code 0) because a second worker spawned for the same id exits without claiming. Needs a claim-token or owner-pid check before it can be trusted.

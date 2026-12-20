@@ -12,7 +12,7 @@
 // فشل/اتأخر/رجّع كلام مش مفهوم. الأرضية مش القرار، هي الحد الأدنى. وعلى أي
 // فشل، صاحبك بيوصله كلام — السكوت والرياكت مش نتيجة فشل أبدًا.
 const copy = require('./copy');
-const { TASK_WORDS } = require('../ai/guards');
+const { TASK_WORDS, isMistake, looksLikeStatusQuestion } = require('../ai/guards');
 
 // الإيموجي المسموح للبوتات على تليجرام، من توثيق Bot API الحالي:
 // setMessageReaction → ReactionTypeEmoji، ٧٣ إيموجي (اتقرأ من
@@ -105,6 +105,16 @@ function signals(text) {
   };
 }
 
+// سحب الطلب: فعل إلغاء أو نسيان (+ مفعوله). قاعدة واحدة على الفعل، مش جدول
+// عبارات: «انسى كله»، «بص كنسل»، «الغي الطلب». وحارس isMistake الموجود
+// (بالغلط / متجاهل / انسى الموضوع) بيتقرا هنا كمان بدل ما نضيف عبارات جديدة.
+const CANCEL_VERB = /(^|\s)(انسى|انسي|أنسى|إنسى|كنسل|كانسل|الغي|ألغي|إلغي|بطل|بطّل)(\s|$)/i;
+
+function isWithdraw(text) {
+  const t = normalize(text);
+  return isMistake(t) || CANCEL_VERB.test(t);
+}
+
 // «استمر» أو «كمل» لوحدهم: كلام عن الشغل الحالي، مش طلب جديد.
 function isContinueDirective(text) {
   const s = signals(text);
@@ -120,32 +130,35 @@ function floor({ text, state = {} } = {}) {
   const running = !!state.running;
   const last = state.lastReaction || null;
 
-  const make = (mode, kind, why, extra = {}) => ({
-    mode, kind, why, emoji: extra.emoji || null, fallbackText: extra.fallbackText || null
+  const make = (mode, kind, why, intent = 'chat', extra = {}) => ({
+    mode, kind, why, intent, emoji: extra.emoji || null, fallbackText: extra.fallbackText || null
   });
 
-  const reactOnce = (kind, emoji, fallbackText = null) => {
+  const reactOnce = (kind, emoji, fallbackText = null, intent = 'chat') => {
     const same = last && last.kind === kind && Number.isFinite(Number(last.at))
       && Date.now() - Number(last.at) < DUPLICATE_WINDOW_MS;
-    if (same) return make('silence', kind, `already_${kind}`);
-    return make('react', kind, kind, { emoji, fallbackText });
+    if (same) return make('silence', kind, `already_${kind}`, intent);
+    return make('react', kind, kind, intent, { emoji, fallbackText });
   };
 
-  if (!s.text) return make('text', 'empty', 'empty');
-  if (s.command) return make('text', 'command', 'command');
-  if (waiting) return make('text', 'answer', `answer:${waiting}`);
-  if (s.badNews) return make('text', 'bad_news', 'bad_news');
-  if (s.question || s.request) return make('text', 'work', s.question ? 'question' : 'request');
+  if (!s.text) return make('text', 'empty', 'empty', 'chat');
+  if (s.command) return make('text', 'command', 'command', 'request');
+  if (waiting) return make('text', 'answer', `answer:${waiting}`, 'request');
+  // سحب الطلب قبل أي حاجة تانية: الطلب اللي اتسحب مش طلب جديد.
+  if (isWithdraw(s.text)) return make('text', 'withdraw', 'withdraw', 'withdraw');
+  if (s.badNews) return make('text', 'bad_news', 'bad_news', 'chat');
+  if (looksLikeStatusQuestion(s.text)) return make('text', 'status', 'status', 'status');
+  if (s.question || s.request) return make('text', 'work', s.question ? 'question' : 'request', 'request');
   if (s.continue) {
-    if (running) return reactOnce('continue_running', '👌');
-    return make('text', 'continue_nothing', 'continue_nothing');
+    if (running) return reactOnce('continue_running', '👌', null, 'continue');
+    return make('text', 'continue_nothing', 'continue_nothing', 'continue');
   }
-  if (s.emojiOnly) return make('silence', 'emoji_only', 'emoji_only');
+  if (s.emojiOnly) return make('silence', 'emoji_only', 'emoji_only', 'chat');
   if (s.thanks) return reactOnce('thanks', '🙏', copy.chat.thanksBack);
   if (s.fillerOnly) return reactOnce('ack', '🫡');
   if (s.praise && s.words <= 2) return reactOnce('praise', '❤');
-  if (s.greeting) return make('text', 'greeting', 'greeting');
-  return make('text', 'other', 'default');
+  if (s.greeting) return make('text', 'greeting', 'greeting', 'chat');
+  return make('text', 'other', 'default', 'chat');
 }
 
 // ---------------------------------------------------------------- الموديل
@@ -157,7 +170,9 @@ const SYSTEM = [
   'silence = مفيش أي حاجة تتقال (إيموجي لوحده، أو تكرار لكلام اتقال).',
   'قواعد صارمة: خبر وحش أو شكوى أو غلط أو خسارة = text دايمًا، ومفيش رياكت على وجع.',
   'لو فيه أي شك، اختار text. ولو الشات مستني قرار منه، اختار text.',
-  'وكمان صنّف الرسالة نفسها: intent واحد من chat | request | status | continue | correct | withdraw | data.',
+  'وكمان صنّف الرسالة نفسها: intent واحد من chat | request | status | continue | correct | withdraw | confused | data.',
+  'intent = confused: الرسالة معناها إنه مش فاهم. الرد يعيد الشرح بكلام أبسط وأقصر، ومينفعش تسأله «تقصد إيه».',
+  'intent = withdraw: بيسحب طلب قاله أو بيلغي حاجة، مش طلب جديد.',
   `لو react: emoji من دول بس: ${SHORTLIST.join(' ')}`,
   'رد بـJSON في سطر واحد بس، من غير أي كلام تاني: {"intent":"request","answer":"text","emoji":"","why":"سبب قصير"}'
 ].join('\n');
@@ -172,7 +187,7 @@ function buildMessages(text, state = {}) {
 
 // تصنيف الرسالة: نفس النداء بيرجّع كمان إيه نوع الرسالة، عشان مايبقاش فيه
 // نداءين موديل على الرسالة الواحدة (واحد للنوع وواحد للرد).
-const INTENTS = ['chat', 'request', 'status', 'continue', 'correct', 'withdraw', 'data'];
+const INTENTS = ['chat', 'request', 'status', 'continue', 'correct', 'withdraw', 'confused', 'data'];
 
 // JSON من رد الموديل، من غير ما نصدّق شكله. أي حاجة مش مفهومة = مفيش قرار.
 function parseDecision(content) {
@@ -253,8 +268,10 @@ async function decideReply({ text, state = {}, provider = null, cost = null, log
     return { ...out, source, ms: Date.now() - started };
   };
   const done = finish;
+  // الفشل مبيبقاش صامت أبدًا: السبب بيتكتب في اللوج دايمًا، وبيرجع في
+  // source/why على القرار، فمستحيل قرار الموديل وقرار الأرضية يبانوا زي بعض.
   const failed = (why, err) => {
-    if (logger && err) logger.warn(`قرار الرد وقع (${why}) — الأرضية قررت: ${err.message}`);
+    if (logger) logger.warn(`قرار الرد وقع (${why}) — الأرضية قررت${err ? ': ' + err.message : ''}`);
     return finish(speakOnFailure(base, text), why);
   };
 
@@ -295,6 +312,6 @@ async function decideReply({ text, state = {}, provider = null, cost = null, log
 }
 
 module.exports = {
-  decideReply, floor, signals, isContinueDirective, parseDecision, buildMessages, SYSTEM, INTENTS,
+  decideReply, floor, signals, isContinueDirective, isWithdraw, parseDecision, buildMessages, SYSTEM, INTENTS,
   ALLOWED_REACTIONS, SHORTLIST, DUPLICATE_WINDOW_MS
 };

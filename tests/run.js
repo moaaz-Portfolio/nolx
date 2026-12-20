@@ -149,7 +149,8 @@ function makeReplyHarness({ reactionsSupported = true, failReaction = false, pro
   const { createHandler } = require('../src/bot/handler');
   const { createApprovals } = require('../src/bot/approvals');
   const human = require('../src/bot/human');
-  const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+  const logs = [];
+  const quiet = { info() {}, warn: (m) => logs.push(String(m)), error() {}, debug() {} };
   const store = openStore(path.join(tmpdir('reply-'), 'r.db'));
   const texts = [];
   const reactions = [];
@@ -193,7 +194,7 @@ function makeReplyHarness({ reactionsSupported = true, failReaction = false, pro
     channels, commands: { handle: async () => null }, progress, human, provider
   });
   const audits = () => store.db.all('SELECT action, detail FROM audit_log ORDER BY id');
-  return { handler, store, texts, reactions, audits, channels, costRows };
+  return { handler, store, texts, reactions, audits, channels, costRows, logs };
 }
 
 async function main() {
@@ -4209,6 +4210,10 @@ module.exports = {
       assert.strictEqual(Number(r1.messageId), Number(id1), 'الرياكت لازم يكون على رسالته هو: ' + JSON.stringify(r1));
       await sleep(700);
       assert.strictEqual(tg.state.sent.length, 0, 'مفيش كلام مع الرياكت: ' + JSON.stringify(tg.state.sent));
+      // الدليل إن النداء بيحصل فعلاً على مسار bot.js الحقيقي: طلب قرار وصل
+      // للسيرفر، وجواه نص رسالته هو.
+      assert.ok((model.state.decisionRequests || 0) >= 1, 'مفيش طلب قرار وصل للموديل: ' + JSON.stringify(model.state.decisionRequests));
+      assert.ok((model.state.decisions || []).some((m) => JSON.stringify(m).includes('شكرا')), 'طلب القرار مفيهوش نص الرسالة');
 
       // ٢) الموديل قال text: كلام، ومفيش رياكت.
       tg.pushMessage('الموقع وقع ومش عارف أفتحه');
@@ -4262,6 +4267,7 @@ module.exports = {
       assert.deepStrictEqual(garbage.texts.map((t) => t.text), ['العفو.'], JSON.stringify(garbage.texts));
       const audit = garbage.audits().find((a) => a.action === 'reply.text');
       assert.ok(audit && audit.detail.includes('invalid'), 'سبب الفشل مش مسجل: ' + JSON.stringify(audit));
+      assert.ok(garbage.logs.some((l) => l.includes('invalid')), 'الرد الغلط مش مسجل في اللوج: ' + JSON.stringify(garbage.logs));
     } finally { garbage.store.db.close(); }
 
     // إيموجي برّه الليستة = قرار غلط
@@ -4284,6 +4290,8 @@ module.exports = {
       assert.strictEqual(res.handled, 'say', 'الموديل البطيء لازم ينزل للأرضية: ' + JSON.stringify(res));
       assert.ok(took < 1000, `الرد استنى الموديل البطيء ${took}ms بدل ما يستخدم السقف`);
       assert.ok(slow.texts.some((t) => t.text === 'العفو.'), JSON.stringify(slow.texts));
+      // الفشل مش صامت: السبب في اللوج.
+      assert.ok(slow.logs.some((l) => l.includes('timeout')), 'التأخير مش مسجل في اللوج: ' + JSON.stringify(slow.logs));
     } finally { slow.store.db.close(); }
   });
 
@@ -4296,6 +4304,8 @@ module.exports = {
       assert.strictEqual(h.reactions.length, 0, 'من غير موديل طلع رياكت: ' + JSON.stringify(h.reactions));
       const audit = h.audits().find((a) => a.action === 'reply.text');
       assert.ok(audit && audit.detail.includes('no_model'), 'سبب الفشل مش مسجل: ' + JSON.stringify(audit));
+      // ومش صامت في اللوج كمان.
+      assert.ok(h.logs.some((l) => l.includes('no_model')), 'الفشل صامت في اللوج: ' + JSON.stringify(h.logs));
 
       // ورسالة شغل عادية بتكمل مسارها الطبيعي.
       const res2 = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'اعمل تقرير عن السوق', isOwner: true, messageId: 52 });
@@ -4350,6 +4360,32 @@ module.exports = {
       debugBag.push(seen.join(' | '));
       h.store.db.close();
     }
+  });
+
+  await test('١٣٣. النوايا التلاتة اللي كانت ناقصة: confused من الموديل، وwithdraw وstatus من الأرضية', async () => {
+    const { floor, parseDecision, SYSTEM, INTENTS } = require('../src/bot/reply-mode');
+
+    // ١) «مش فاهم»: الموديل بيرجّعها confused، والبرومبت بيقول له يعيد الشرح
+    //    بكلام أبسط — مش يسأله «تقصد إيه».
+    assert.ok(INTENTS.includes('confused'), 'confused مش في الليستة: ' + INTENTS.join(','));
+    assert.strictEqual(parseDecision('{"intent":"confused","answer":"text","why":"مش فاهم"}').intent, 'confused');
+    assert.ok(/confused/.test(SYSTEM), 'البرومبت مفيهوش confused');
+    assert.ok(/(أبسط|ابسط)/.test(SYSTEM), 'البرومبت مش بيقول يعيد الشرح بكلام أبسط');
+
+    // ٢) سحب الطلب من الأرضية (الموديل وقع): الطلب اللي اتسحب مش طلب جديد.
+    for (const t of ['بص كنسل', 'انسي كله', 'الغي الطلب']) {
+      const d = floor({ text: t });
+      assert.strictEqual(d.intent, 'withdraw', `«${t}» اتقرأت ${d.intent} مش withdraw`);
+      assert.strictEqual(d.mode, 'text', `«${t}» المفروض كلام: ${JSON.stringify(d)}`);
+    }
+
+    // ٣) سؤال الحالة من الأرضية من غير موديل: يتجاوب عليه، مش يبقى مهمة.
+    const st = floor({ text: 'شغال على ايه' });
+    assert.strictEqual(st.intent, 'status', 'سؤال الحالة اتقرأ ' + st.intent);
+    assert.strictEqual(st.mode, 'text');
+
+    // والطلب العادي لسه طلب.
+    assert.strictEqual(floor({ text: 'اعمل تقرير عن السوق' }).intent, 'request');
   });
 
   // ------------------------------------------------------------ التقرير

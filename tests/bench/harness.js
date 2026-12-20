@@ -280,11 +280,16 @@ function verifierReply(messages) {
   const line = /أرقام في الرد مش مسنودة لأي استدعاء:\s*([^\n]*)/.exec(prompt);
   const raw = line && line[1] ? line[1].trim() : '';
   const values = !raw || raw.includes('(مفيش)') ? [] : raw.split(/[,،]\s*/).map((s) => s.trim()).filter(Boolean);
+  // "مبلغ ولا لأ" بيتقري من الرد نفسه (اللي السؤال شايله): رقم وراه كلمة عملة.
+  const draftRaw = (/الرد:\n([\s\S]*?)\n\nكلام صاحبه/.exec(prompt) || [null, ''])[1];
+  // نفس تطبيع الأرقام اللي المراجع بيعمله: من غير فواصل، وأرقام عربية للاتينية.
+  const draft = String(draftRaw).replace(/,/g, '').replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+  const isAmount = (value) => new RegExp(`${String(value).replace('.', '\\.')}\\s*(جنيه|ج\\.م|دولار|ريال|درهم|دينار|يورو|EGP|USD|SAR|AED|EUR)`, 'i').test(String(draft));
   return {
     role: 'assistant',
     content: JSON.stringify({
       claims: [],
-      numbers: values.map((value) => ({ value, amount: false }))
+      numbers: values.map((value) => ({ value, amount: isAmount(value) }))
     })
   };
 }

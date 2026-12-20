@@ -113,26 +113,75 @@ npm start
 
 ## ٤. إعداد الموديل
 
-### أ) DeepSeek (المزود الأساسي في المشروع)
+### أ) Gemini Helium (الافتراضي)
 
-من توثيق DeepSeek الرسمي ([api-docs.deepseek.com](https://api-docs.deepseek.com/)):
+`gemini-helium` هو موديل جوجل السريع للشغل الكتير والوكلاء المتوازيين: سياق واحد
+مليون توكن (دخل + تفكير + خرج مشترك)، وخمس مستويات تفكير، ومجاني على الخطة
+المجانية و$1.50/$7.50 لكل مليون توكن دخل/خرج على المدفوع. كل رقم في القسم ده من
+توثيق جوجل نفسه: [صفحة الموديل](https://aistudio.google.com/docs/models/gemini-helium)،
+[اللي الجديد فيه](https://aistudio.google.com/docs/whats-new-gemini-helium)،
+[التفكير](https://aistudio.google.com/docs/thinking)،
+[الواجهة المتوافقة مع OpenAI](https://aistudio.google.com/docs/openai)،
+[المستندات](https://aistudio.google.com/docs/document-processing)،
+[الكاش](https://aistudio.google.com/docs/caching)،
+[الأسعار](https://aistudio.google.com/docs/pricing).
 
 | الإعداد | القيمة |
 | --- | --- |
-| `MODEL_BASE_URL` | `https://api.deepseek.com` |
-| `MODEL_NAME` | `deepseek-flash` (أو `deepseek-v4-pro`) |
-| `MODEL_API_KEY` | مفتاحك من platform.deepseek.com |
+| `MODEL_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| `MODEL_NAME` | `gemini-helium` |
+| `MODEL_FALLBACKS` | `gemini-3.5-flash-lite` |
+| `MODEL_API_KEY` | مفتاحك من AI Studio |
+| `MODEL_TIER` | `free` أو `paid` |
+| `THINKING_LEVEL` | `minimal` / `low` / `medium` / `high` (الافتراضي) / `xhigh` |
+| `THINKING_FLOOR` | أرضية التفكير في أي مهمة فيها أدوات — الافتراضي `high` |
 
-الموديلات القديمة زي `deepseek-chat` اتشالت، فلو شفتها في أي شرح قديم متستخدمهاش.
+**مستوى التفكير** هو اللي بيتحكم في جودة الرد وسرعته وتكلفته. على الواجهة
+المتوافقة مع OpenAI اسم الحقل `reasoning_effort`، وقيمه على Helium بالظبط:
+`minimal`, `low`, `medium`, `high`, `xhigh`. (فيه طريقة تانية بـ
+`extra_body.google.thinking_config.thinking_level`، بس مينفعش تتبعت مع
+`reasoning_effort` في نفس الطلب.) البوت بيختار المستوى مرة واحدة لكل مهمة:
 
-### ب) بديل مجاني من غير كارت
+| نوع المهمة | المستوى | ليه |
+| --- | --- | --- |
+| كلام عادي من غير أدوات | `low` | مفيش ادعاء عن الدنيا، فالتفكير الغالي مضيعة |
+| سحب بيانات من نص إحنا جبناه | `medium` | النص قدامنا، مفيش تصرف مطلوب |
+| بحث / قراءة صفحات / مستندات / أي مهمة فيها أدوات | `high` | الافتراضي اللي جوجل بتوصي بيه |
+| تحليل مستندات كتير أو تصحيح معقّد | `xhigh` | بطلب صريح بس: أبطأ وأغلى، ومكسبه مش مضمون |
+
+`minimal` موجودة في القائمة بس البوت مش بيختارها لوحده: جوجل بتوصفها بتفكير شبه
+مطفّي وبتقول "اتأكد من الدقة قبل ما تنزل ليها". أي مهمة فيها أدوات أرضيتها `high`،
+والمستوى مبيتغيرش في نص المهمة: تغييره بيكسر الكاش الضمني كله (توثيق جوجل:
+"Changing thinking_level mid-session → 100% of the prompt prefix").
+
+حاجات لازم تعرفها عن Helium (كلها من التوثيق):
+
+- `temperature` و`top_p` و`top_k` **بيتجاهلوا** (ثابتين 1.0 و0.95 و64)، فالبوت مش بيبعتهم على موديلات Gemini 4. `frequency_penalty` و`presence_penalty` بيرجعوا 400.
+- الكاش **ضمني بس**: من 4,096 توكن وطالع، بخصم 95% على البريّفكس المتكرر. الكاش الصريح (`cached_content`) مش مدعوم ويرجع 400.
+- سياق واحد 1,048,576 توكن مشترك، وسقف 65,536 توكن للطلب الواحد (فوق كده محتاج long decode بـ`background`).
+- توكنز التفكير بتتحسب وتتسعّر بسعر الخرج، يعني `high` و`xhigh` بيغلو الرد مش بس بيبطّوه.
+- `max_tokens` فوق 65,536 بيترد لـ65,536 بدل ما الطلب يفشل.
+
+### ب) المستندات: النص المستخرج أرخص وأدق
+
+Helium افتراضياً بيرندر صفحات PDF لصور 288 DPI ويقراها بالعين، من غير ما
+يستخرج النص المدمج: ~560 توكن للصفحة. والحقيقة إن التكلفة مش هي الحجة —
+صفحة مليانة نص بتطلع ~1,200 توكن لو استخرجناها، فالصور أرخص في التوكنز. الحجة
+هي الدقة: الصور بتتقري بالعين، والأرقام والجداول والهوامش بتضيع، والنص المستخرج
+ثابت ونقدر نبحث فيه ونقارنه. عشان كده `read_document` بيستخرج النص محلياً
+بـpdfjs ومبيبعتش الملف نفسه للموديل. لو الصفحة مصوّرة (مفيش طبقة نص) الأداة
+بتقول كده صريح وبتقارن التكلفة، وتسيب القرار لك. وتقدر تقرا نطاق صفحات
+بـ`from_page` و`to_page`.
+
+### ج) مزودين تانيين
 
 نفس الشكل بالظبط، بتغيّر عنوانين في `.env`:
 
 | المزود | `MODEL_BASE_URL` | مثال `MODEL_NAME` |
 | --- | --- | --- |
-| Google AI Studio (مجاني، من غير كارت) | `https://generativelanguage.googleapis.com/v1beta/openai` | حسب المتاح في AI Studio |
-| Groq (مجاني، من غير كارت) | `https://api.groq.com/openai/v1` | `openai/gpt-oss-120b` |
+| DeepSeek | `https://api.deepseek.com` | `deepseek-flash` (أو `deepseek-v4-pro`) |
+| Groq (مجاني) | `https://api.groq.com/openai/v1` | `openai/gpt-oss-120b` |
+| OpenRouter | `https://openrouter.ai/api/v1` | أي موديل من عندهم |
 
 مش لازم تخمّن اسم الموديل. بعد ما تحط المفتاح:
 
@@ -142,7 +191,7 @@ npm run models
 
 ده بيجيب قائمة الموديلات من المزود نفسه، وانت تختار منها.
 
-**الحقيقة عن المجاني:** حدود Groq المجانية حوالي ١٠ طلبات في الدقيقة و١٠٠ في اليوم للموديل الواحد (حسب صفحتهم). يعني كفاية للتجربة، مش لشغل طول اليوم. ولو المزود رفض `tool_choice`، الكود بيشيله ويعيد المحاولة لوحده.
+**الحقيقة عن المجاني:** حدود Groq المجانية حوالي ١٠ طلبات في الدقيقة و١٠٠ في اليوم للموديل الواحد (حسب صفحتهم). يعني كفاية للتجربة، مش لشغل طول اليوم. ولو المزود رفض `tool_choice`، الكود بيشيله ويعيد المحاولة لوحده. أرقام حدود Gemini المجانية لموديل Helium مش منشورة في التوثيق: بتشوفها في صفحة rate limits في AI Studio، وتحطها في `DAILY_REQUEST_LIMIT` / `DAILY_TOKEN_LIMIT` لو عايز حد الصرف يعد عليها.
 
 ---
 

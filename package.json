@@ -1,6 +1,6 @@
 {
   "name": "deepseek-agent",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "description": "Personal autonomous agent: Telegram and WhatsApp control, model reasoning, real Chrome via Playwright, local tools, SQLite state, approval gate",
   "main": "bot.js",
@@ -10,7 +10,8 @@
   "scripts": {
     "start": "node bot.js",
     "test": "node tests/run.js",
-    "models": "node scripts/list-models.js"
+    "models": "node scripts/list-models.js",
+    "compare": "node scripts/compare-thinking.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^7.2.4",

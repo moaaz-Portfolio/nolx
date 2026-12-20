@@ -3,18 +3,18 @@ const now = () => new Date().toISOString();
 
 function createFacts(db) {
   const api = {
+    // كتابة واحدة ذرّية: SELECT بعدها INSERT كانت بتسيب فرصة لتكرار المفتاح
+    // لو عمليتين كتبوا في نفس اللحظة (البوت وعامل الشغل).
     remember({ key, value, kind = 'fact', source = null, taskId = null }) {
-      const existing = db.get('SELECT * FROM memory_records WHERE key = ?', [key]);
-      if (existing) {
-        db.run('UPDATE memory_records SET value = ?, kind = ?, source = ?, updated_at = ? WHERE id = ?',
-          [value, kind, source, now(), existing.id]);
-        return db.get('SELECT * FROM memory_records WHERE id = ?', [existing.id]);
-      }
-      const r = db.run(
-        'INSERT INTO memory_records (key, value, kind, source, task_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?)',
-        [key, value, kind, source, taskId, now(), now()]
+      const ts = now();
+      db.run(
+        `INSERT INTO memory_records (key, value, kind, source, task_id, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, kind = excluded.kind,
+           source = excluded.source, updated_at = excluded.updated_at`,
+        [key, value, kind, source, taskId, ts, ts]
       );
-      return db.get('SELECT * FROM memory_records WHERE id = ?', [r.lastInsertRowid]);
+      return db.get('SELECT * FROM memory_records WHERE key = ?', [key]);
     },
 
     list(limit = 50) {

@@ -174,6 +174,33 @@ CREATE TABLE IF NOT EXISTS memory_records (
   updated_at TEXT NOT NULL
 );
 
+-- الذاكرة الدائمة: اللي المفروض يتفتكر بعد أسبوع وبعد إعادة التشغيل.
+-- مش سجل محادثة تاني: كل سطر نوعه معروف (قرار، تفضيل، مرفوض، فشل،
+-- معلّق)، وليه مصدر، وليه حالة — فاللي اتغيّر رأيه فيه بيتحفظ كتاريخ
+-- بدل ما يتخانق مع الجديد في البرومبت.
+CREATE TABLE IF NOT EXISTS memories (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope TEXT NOT NULL DEFAULT 'owner',
+  kind TEXT NOT NULL DEFAULT 'fact',
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL,
+  tags TEXT NOT NULL DEFAULT '',
+  source TEXT,
+  source_ref TEXT,
+  channel TEXT,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'active',
+  superseded_by INTEGER,
+  uses INTEGER NOT NULL DEFAULT 0,
+  last_used_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_memories_live ON memories(status, scope, updated_at);
+CREATE INDEX IF NOT EXISTS idx_memories_subject ON memories(subject, kind);
+CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id, id);
+
 CREATE TABLE IF NOT EXISTS approvals (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id INTEGER,
@@ -347,6 +374,51 @@ function migrate(db) {
   addColumn('open_loops', 'declined INTEGER NOT NULL DEFAULT 0');
   // الشغل الطويل: القناة اللي الشغل جاي منها
   addColumn('jobs', "channel TEXT NOT NULL DEFAULT 'telegram'");
+  // حقائق النظام القديم بتنتقل للذاكرة الجديدة مرة واحدة، بدل ما تتساب ورا
+  migrateFactsIntoMemories(db);
+  ensureFactsUnique(db);
+}
+
+// الجدول القديم كان بيدوّر على المفتاح وبعدها بيضيف — عمليتين في نفس الوقت
+// (البوت وعامل شغل) كانوا بيعملوا سطرين لنفس المفتاح، وبعدها /memory بتوري
+// القيمة مرتين وforget بتمسح واحدة. الفهرسة الفريدة بتقفل الباب ده.
+function ensureFactsUnique(db) {
+  try {
+    db.exec('DELETE FROM memory_records WHERE id NOT IN (SELECT MAX(id) FROM memory_records GROUP BY key)');
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_records_key ON memory_records(key)');
+  } catch (_) { /* قاعدة قديمة فيها تكرار غريب: بنسيبها زي ما هي */ }
+}
+
+// الحقائق القديمة (memory_records) كانت جدول key/value بيتحط آخره ٢٥ في
+// البرومبت. الجدول ده لسه موجود ولسه بيتكتب فيه، فبننقل اللي فيه مرة واحدة
+// للذاكرة الجديدة — من غير ما نمسح الأصل، عشان أي حاجة بتقراه تفضل شغالة.
+function migrateFactsIntoMemories(db) {
+  try {
+    const flag = db.get("SELECT v FROM sessions WHERE k = 'memory:migrated_facts'");
+    if (flag) return;
+    const rows = db.all('SELECT key, value, kind, source, created_at FROM memory_records ORDER BY id ASC LIMIT 500');
+    for (const row of rows) {
+      const subject = String(row.key || '').trim().slice(0, 80);
+      const body = String(row.value || '').trim().slice(0, 1200);
+      if (!subject || !body) continue;
+      const exists = db.get(
+        "SELECT id FROM memories WHERE subject = ? AND body = ? AND status = 'active' LIMIT 1",
+        [subject, body]
+      );
+      if (exists) continue;
+      const ts = row.created_at || new Date().toISOString();
+      db.run(
+        `INSERT INTO memories (scope, kind, subject, body, tags, source, source_ref, pinned, status, created_at, updated_at)
+         VALUES ('owner', ?, ?, ?, '', ?, NULL, 0, 'active', ?, ?)`,
+        [row.kind === 'preference' ? 'preference' : 'fact', subject, body, row.source || 'legacy', ts, ts]
+      );
+    }
+    db.run("INSERT INTO sessions (k, v) VALUES ('memory:migrated_facts', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+      [String(rows.length)]);
+  } catch (_) {
+    // الهجرة مش شرط لقيام البوت: لو فشلت، الذاكرة الجديدة بتبدأ فاضية
+    // والحقائق القديمة لسه في مكانها.
+  }
 }
 
 // فحص سريع للقاعدة قبل ما نشتغل عليها. quick_check بيرجع 'ok' لو كل حاجة

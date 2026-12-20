@@ -76,6 +76,10 @@ jobs:
           BROWSER_CHANNEL: ''
           BROWSER_ARGS: '--no-sandbox,--disable-dev-shm-usage,--disable-gpu,--disk-cache-dir=/tmp/nolx-cache'
           DB_PATH: data/nolx.db
+          # هل الحالة (الذاكرة والشغل) رجعت من الكاش؟ البوت بيقارن ده بالقاعدة:
+          # لو الوركفلو بيقول رجعت والقاعدة جديدة، يبقى فيه ضياع — وبيقوله
+          # لصاحبه مرة واحدة بدل ما يتصرف كأنه متذكر.
+          STATE_RESTORED: ${{ steps.restore.outputs.cache-matched-key != '' || steps.restore_legacy.outputs.cache-matched-key != '' }}
           BROWSER_SESSIONS_DIR: profiles
           LOG_LEVEL: info
           # ساعة صاحب البوت، مش ساعة السيرفر: الجدولة والمنبهات بتتحسب بيها

@@ -123,6 +123,14 @@ async function main() {
   const recall = createRecall({ memory, conversations, config });
   const boot = memory.markBoot();
   logger.info(`الذاكرة: تشغيل #${boot.boots}، أول تشغيل ${String(boot.firstBoot).slice(0, 16)}`);
+  // الحالة اللي بتبوّظ كل حاجة في السر: الكاش ماردش، والبوت قام بقاعدة
+  // فاضية وهو فاكر إنه فاكر. لو الوركفلو قال إن فيه حالة اترجعت والقاعدة
+  // جديدة، يبقى فيه ضياع — بنقوله بالكلام بدل ما يفضل يتصرف كأنه متذكر.
+  const stateRestored = String(process.env.STATE_RESTORED || '').toLowerCase() === 'true';
+  const memoryLost = stateRestored && boot.fresh;
+  if (memoryLost) {
+    logger.error('الحالة كانت المفروض ترجع من الكاش، لكن القاعدة جديدة وفاضية — الذاكرة ضاعت في التشغيل ده');
+  }
   try {
     const pruned = memory.prune();
     const trimmed = conversations.prune();
@@ -277,6 +285,17 @@ async function main() {
       'لو حصل تاني هقولك.'
     ].join('\n'));
     conversations.setSession('db_corrupt_notice', '');
+  }
+
+  // ضياع الحالة من غير تلف: الكاش ماردش. الرسالة دي بتتبعت مرة واحدة،
+  // وبتقول الحقيقة — إن اللي فات مش موجود، مش إن البوت "بس نسي".
+  if (memoryLost && conversations.getSession('memory_lost_notice') !== 'sent') {
+    conversations.setSession('memory_lost_notice', 'sent');
+    await notifyOwner([
+      '⚠️ التشغيل ده قام بقاعدة فاضية: حالة التشغيل اللي قبله (الذاكرة والشغل) مارجعتش.',
+      'يعني مش فاكر اللي كنا فيه قبل كده. لو قلتلي حاجة ونسيتها، ده السبب مش إنها اتلغت.',
+      'هحاول أمسك اللي جاي عادي.'
+    ].join('\n'));
   }
 
   // كود الربط بيتبعت نص على تليجرام. صاحب البوت بيكتبه على الموبايل، مش

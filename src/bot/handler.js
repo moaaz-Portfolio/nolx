@@ -4,7 +4,7 @@
 // بينادوا نفس الدالة، فالنتيجة: نفس إنشاء المهمة، نفس حلقة الأدوات، نفس
 // بوابة الموافقة، ونفس قاعدة "رسالة داخلة = رد واحد خارج".
 const control = require('../services/control');
-const { looksLikeInstructionDump, NEUTRAL } = require('../ai/guards');
+const { looksLikeInstructionDump, looksLikeStatusQuestion, NEUTRAL } = require('../ai/guards');
 
 // كلمات الإيقاف بالكلام العادي. مطابقة الكلمة كاملة بس، عشان "بس" في وسط جملة
 // متبقاش إيقاف.
@@ -116,10 +116,33 @@ function createHandler({
       }
     }
 
+    // الشات مش بيتقفل وهو شغال: سؤال عن الحالة بيتجاوب على طول من حالة
+    // المهمة، وأي طلب جديد بيتم استلامه وبيتقفل عليه، وبعدين بيتنفذ في دوره.
+    if (activeReporters.has(chatId)) {
+      const running = tasks.current(chatId);
+      if (looksLikeStatusQuestion(text)) {
+        await channels.sendMessage(chatId, statusLine(running));
+        return { handled: 'status', taskId: running ? running.id : null };
+      }
+      await channels.sendMessage(chatId, `وصلتني. هبدأ فيها أول ما أخلص اللي في إيدي${running ? ` (${String(running.objective).slice(0, 60)})` : ''}.`);
+    }
+
     // مهمة جديدة: بتتحط في طابور عشان رسايل تانية (وموافقات) تتخدم وهي شغالة
     taskQueue = taskQueue.then(() => runTask({ chatId, text, userId: user.id, conversationId: conversation.id }))
       .catch((err) => logger.error('task queue failed', err.stack || err.message));
     return { handled: 'task' };
+  }
+
+  // سطر واحد من حالة المهمة: بتعمل إيه دلوقتي، وفين وصلت، وبقالها قد إيه.
+  function statusLine(task) {
+    if (!task) return 'مفيش حاجة شغالة دلوقتي.';
+    let p = { steps: 0, toolCalls: 0 };
+    try { p = tasks.progress(task.id); } catch (_) {}
+    const started = Date.parse(task.created_at);
+    const mins = Number.isFinite(started) ? Math.max(0, Math.round((Date.now() - started) / 60000)) : null;
+    const last = task.last_success ? `\nآخر حاجة خلصتها: ${String(task.last_success).slice(0, 140)}` : '';
+    return `شغال دلوقتي على: ${String(task.objective).slice(0, 120)}\n` +
+      `${p.steps} خطوة مسجلة، ${p.toolCalls} أداة اتنفذت${mins === null ? '' : `، بقالي ${mins} دقيقة`}${last}`;
   }
 
   async function runTask({ chatId, text, userId, conversationId }) {

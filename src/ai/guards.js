@@ -89,6 +89,14 @@ function looksLikeInstructionDump(text, systemPrompt = '') {
   return { leaked: false, reason: null };
 }
 
+// سؤال عن الحالة: "وصلت لفين"، "شغال على إيه"، "عملت إيه". ده مش طلب جديد،
+// ده سؤال بيتجاوب من حالة الشغل الحالية على طول.
+const STATUS_ASK = /(وصلت\s*(لفين|فين|لحد\s*فين)|شغال\s*(على|في|علي)\s*(ايه|إيه)|بتعمل\s*(ايه|إيه)|عملت\s*(ايه|إيه)|بقالك\s*(قد\s*ايه|قد\s*إيه|كام)|فاضل\s*(قد\s*ايه|قد\s*إيه)|خلصت\s*(ولا|لسه)|إيه\s*الأخبار|اخبار\s*ايه)/i;
+
+function looksLikeStatusQuestion(text) {
+  return STATUS_ASK.test(String(text || ''));
+}
+
 // كلام عادي مش محتاج أدوات: قصير ومفيهوش كلمة شغل.
 function isCasual(text) {
   const t = normalize(text);
@@ -117,5 +125,5 @@ const NEUTRAL = 'معلش، مش هقدر أرد على ده. تحب نجرب ح
 
 module.exports = {
   MARKERS, TASK_WORDS, NEUTRAL,
-  looksLikeInstructionDump, isCasual, sanitizeHistory, hasMarker, looksNumbered, sharedShingles
+  looksLikeInstructionDump, isCasual, sanitizeHistory, hasMarker, looksNumbered, sharedShingles, looksLikeStatusQuestion
 };

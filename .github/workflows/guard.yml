@@ -79,6 +79,11 @@ jobs:
           fi
       - name: run suite
         run: node tests/run.js
+      - name: red team suite
+        # الـ12 اللي في tests/redteam.js مش جزء من run.js، وكانوا بره الـCI خالص:
+        # ١٢ فحص أمني بيشتغل بس لما حد يفتكر يشغّله بإيده. جوب الـtests بيشغّلهم
+        # هنا، فبقاء الشغل الواقف من غير رسالة، أو أمر فاشل بيتسجل ناجح، بيفشل الـCI.
+        run: node tests/redteam.js
 
   browser-tests:
     # تيستات المتصفح بتتخطى من غير درايفر، فجوب الـtests فوق يقدر يبقى أخضر

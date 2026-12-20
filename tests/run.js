@@ -6221,6 +6221,45 @@ module.exports = {
     h.wa.stop();
   });
 
+  await test('١٨٢. الشغل الواقف: رسالة القفل بتوصل لصاحبه بنصها، وردّه مبيبقاش إجابة على السؤال', async () => {
+    const store = openStore(path.join(tmpdir('parked-copy-'), 'p.db'));
+    const { createJobs } = require('../src/memory/jobs');
+    const { createRunner } = require('../src/jobs/runner');
+    const copy = require('../src/bot/copy');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const jobs = createJobs({ db: store.db, config: {}, logger: quiet });
+    const chatId = '111';
+    const job = jobs.create({ chatId, channel: 'telegram', goal: 'احجز التذكرة', steps: ['افتح الموقع', 'ادفع'] });
+    jobs.claim(job.id, 'token-pc', process.pid);
+    jobs.completeStep(job.id, 0, 'token-pc');
+    jobs.waitForUser(job.id, 'أي تذكرة تحب؟', 'token-pc');
+    // ١١ دقيقة سكوت: العامل مات والسؤال لسه مفتوح
+    const old = new Date(Date.now() - 11 * 60000).toISOString();
+    store.db.run('UPDATE jobs SET last_heartbeat = ?, updated_at = ? WHERE id = ?', [old, old, job.id]);
+
+    const taken = jobs.onOwnerMessage(chatId, 'التذكرة الصبح');
+    const row = jobs.get(job.id);
+    // اللي اتسجل في الطابور لازم يطلع على قناة صاحبه فعلاً، مش يفضل صف في الجدول
+    const delivered = [];
+    const channels = { sendMessage: async (chat, text) => { delivered.push(String(text)); } };
+    const runner = createRunner({ db: store.db, config: {}, logger: quiet, jobs, channels });
+    await runner.flushOutbox();
+    store.db.close();
+
+    // ١) الشغل الواقف اتقفل ومبقاش هو اللي بياخد الرد
+    assert.strictEqual(row.status, 'cancelled', 'الشغل الواقف لازم يتقفل');
+    assert.strictEqual(taken, 0, 'رسالة صاحبه بقت إجابة على السؤال القديم بدل ما تبقى طلب جديد');
+    assert.ok(!row.user_reply, 'الرد اتكتب على الشغل المقفول: ' + row.user_reply);
+    // ٢) والرسالة اللي بيشوفها بتقول له بالنص إن الشغل اتقفل وإن دي طلب جديد.
+    //    النص نفسه هو اللي بيتأكد، مش كلمة «احجز» — لو الرسالة اتغيّرت لكلام
+    //    عام، صاحبه مش هيعرف إن شغله ضاع.
+    const wording = copy.jobs.parkedClosed({ goal: 'احجز التذكرة', why: 'مستني ردك من أكتر من ١٠ دقايق' });
+    assert.ok(delivered.includes(wording),
+      'رسالة القفل ما وصلتش بنصها. اللي وصل: ' + JSON.stringify(delivered));
+    assert.ok(delivered.every((t) => !t.includes('أي تذكرة تحب؟')),
+      'الرد اتبعت كإجابة على سؤال الشغل: ' + JSON.stringify(delivered));
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

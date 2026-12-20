@@ -62,7 +62,7 @@ async function main() {
   let out;
   let h = null;
   try {
-    h = await boot({ modelScript: [wrapModel(c.model, { caseId: c.id, record: RECORD ? recordDecision : null })], env: c.env || {}, files });
+    h = await boot({ modelScript: [wrapModel(c.model, { caseId: c.id, record: RECORD ? recordDecision : null })], env: c.env || {}, files, caseId: c.id });
     out = await c.run(h);
   } catch (err) {
     out = { pass: false, why: 'الحالة وقعت: ' + String((err && err.message) || err), detail: { stack: String((err && err.stack) || '').split('\n').slice(0, 6) } };
@@ -74,7 +74,7 @@ async function main() {
     category: c.category,
     title: c.title,
     unscored,
-    pass: unscored ? false : Boolean(out && out.pass),
+    pass: Boolean(out && out.pass),
     why: (out && out.why) || '',
     detail: (out && out.detail) || {},
     ms: Date.now() - started,

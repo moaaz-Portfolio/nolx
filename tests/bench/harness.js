@@ -62,8 +62,27 @@ function makeChannel(log) {
 // ------------------------------------------------------------------ الإقلاع
 // files: { 'name.md': 'محتوى' } بتتكتب في مجلد المخرجات قبل الإقلاع، عشان
 // read_file/list_files يلاقوها. ده "رف المصادر" اللي الموديل بيقرا منه بدل النت.
-async function boot({ modelScript, env: extraEnv = {}, files = {}, chat = '111', dbFile = null } = {}) {
+async function boot({ modelScript, env: extraEnv = {}, files = {}, chat = '111', dbFile = null, caseId = null } = {}) {
   const model = await fakes.startFakeModel(modelScript || [{ role: 'assistant', content: 'تمام.' }]);
+  // قرار الرد (reply-mode) طلب موديل تاني، والسيرفر الوهمي بيعتذر عنه برد
+  // افتراضي {"mode":"text","why":"fake"} لو محدش حدد قرار. القرار ده معنى،
+  // فمينفعش نألفه: بنحط قرار مسجّل من موديل حقيقي، ولو مفيش، الحالة بتتعلّم
+  // "مش مقاسة" بدل ما تتقاس على قرار مخترع.
+  if (caseId) {
+    const decisions = loadDecisions();
+    let turn = 0;
+    model.state.decisionReply = async () => {
+      const index = turn++;
+      const live = replyModePromptSha();
+      const stale = decisions && decisions.prompt_sha && live && decisions.prompt_sha !== live;
+      const recorded = decisions && decisions.cases && decisions.cases[caseId] && decisions.cases[caseId][index];
+      if (recorded && recorded.content && !stale) return { role: 'assistant', content: recorded.content };
+      model.state.benchUnscored = stale
+        ? `تسجيل قرار الرد قديم: بصمة التعليمات اتغيرت (${decisions.prompt_sha} → ${live})`
+        : `مفيش قرار رد مسجل للحالة (${caseId}#${index})`;
+      return { role: 'assistant', content: '{"mode":"text","why":"unscored"}' };
+    };
+  }
   const dbPath = dbFile || path.join(tmpdir('bench-db-'), 'nolx.db');
   const outDir = path.join(path.dirname(dbPath), 'out');
   fs.mkdirSync(outDir, { recursive: true });

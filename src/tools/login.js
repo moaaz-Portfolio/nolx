@@ -2,6 +2,7 @@
 // تسجيل الدخول ببيانات محفوظة في .env.
 // الباسورد مبيتبعتش للموديل ومبيتطبعش في اللوج ولا في الرد.
 const manager = require('../browser/manager');
+const typing = require('../browser/typing');
 
 const USER_SELECTORS = [
   'input[type=tel]',
@@ -12,13 +13,16 @@ const USER_SELECTORS = [
   'input[type=text]'
 ];
 
+// بيملا أول خانة بتطابق، وبيتأكد إن القيمة استقرت. المواقع اللي بترفض
+// الكتابة الآلية (زي تيك توك) بتحتاج أحداث كيبورد حقيقية.
 async function fillFirst(page, selectors, value) {
   for (const sel of selectors) {
     try {
       const loc = page.locator(sel).first();
       if (await loc.count()) {
-        await loc.fill(value, { timeout: 5000 });
-        return sel;
+        const res = await typing.fillVerified(page, loc, value);
+        if (res.ok) return { selector: sel, ok: true, via: res.via };
+        return { selector: sel, ok: false, field: await typing.describeField(loc), attempts: res.attempts };
       }
     } catch (_) {}
   }
@@ -84,8 +88,10 @@ async function autoLogin(page, ctx) {
   const before = page.url();
   const userSel = await fillFirst(page, USER_SELECTORS, creds.username);
   if (!userSel) return { attempted: false, reason: 'مفيش خانة اسم مستخدم' };
+  if (!userSel.ok) return { attempted: false, refusedField: userSel.field, reason: 'الموقع رفض الكتابة في خانة الاسم' };
   const passSel = await fillFirst(page, ['input[type=password]'], creds.password);
   if (!passSel) return { attempted: false, reason: 'مفيش خانة باسورد' };
+  if (!passSel.ok) return { attempted: false, refusedField: passSel.field, reason: 'الموقع رفض الكتابة في خانة الباسورد' };
   const submit = page.locator('button[type=submit], input[type=submit], button:has-text("دخول"), button:has-text("Login"), button:has-text("Sign in")').first();
   try {
     if (await submit.count()) await submit.click({ timeout: 8000 });
@@ -133,8 +139,10 @@ const siteLoginTool = {
 
     const userSel = await fillFirst(page, USER_SELECTORS, creds.username);
     if (!userSel) return 'مفيش خانة اسم مستخدم في الصفحة دي. لو مش صفحة دخول، اقرا الصفحة بـbrowser_read.';
+    if (!userSel.ok) return typing.askMessage({ field: userSel.field, value: creds.username, tries: userSel.attempts, reason: 'الموقع بيرفض الكتابة الآلية.' });
     const passSel = await fillFirst(page, ['input[type=password]'], creds.password);
     if (!passSel) return 'لقيت خانة الاسم بس مفيش خانة باسورد. الصفحة دي مش صفحة دخول عادية.';
+    if (!passSel.ok) return typing.askMessage({ field: passSel.field, value: creds.password, tries: passSel.attempts, reason: 'الموقع بيرفض الكتابة الآلية.' });
 
     const submit = page.locator('button[type=submit], input[type=submit], button:has-text("دخول"), button:has-text("Login"), button:has-text("Sign in")').first();
     try {

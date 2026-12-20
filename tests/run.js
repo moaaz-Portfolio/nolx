@@ -2520,6 +2520,96 @@ module.exports = {
     }
   });
 
+  // ------------------------------------------- الكتابة في المواقع الحقيقية
+  await test('٨١. خانة بترفض القيمة المباشرة: الكتابة بأحداث كيبورد بتنجح وبتتحقق', async () => {
+    const site = await fakes.startStrictFormSite();
+    process.env.BROWSER_HEADLESS = '1';
+    process.env.BROWSER_CHANNEL = '';
+    process.env.BROWSER_SESSIONS_DIR = path.join(tmpdir(), 'prof-strict-');
+    const browserTools = require('../src/tools/browser');
+    const byName = Object.fromEntries(browserTools.map((t) => [t.name, t]));
+    const config = require('../src/config').load();
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const ctx = { config, logger: quiet, task: { id: 1 }, cost: { record() {} }, files: {} };
+    const manager = require('../src/browser/manager');
+    try {
+      await byName.browser_open.handler({ url: site.url }, ctx);
+      const session = await manager.getSession(config, quiet, config.browser.defaultSession);
+      const page = session.page;
+
+      // الطريقة القديمة: تحط القيمة في الخانة وتطلق input صناعي — الموقع بيرفضها
+      await page.evaluate(() => {
+        const el = document.getElementById('phone');
+        el.value = '01000000000';
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      assert.strictEqual(await page.locator('#phone').inputValue(), '', 'الصفحة المفروض ترفض القيمة المباشرة (ده سبب المشكلة الأصلية)');
+
+      const typed = await byName.browser_type.handler({ selector: '#phone', value: '01012345678' }, ctx);
+      assert.ok(String(typed).includes('اتأكدت'), 'لازم يقول إنه اتأكد: ' + String(typed).slice(0, 200));
+      assert.ok(String(typed).includes('01012345678'), String(typed).slice(0, 200));
+      const state = await page.locator('#state').innerText();
+      assert.ok(state.includes('phone=01012345678'), 'الموقع نفسه مش شايف الرقم: ' + state);
+      assert.strictEqual(await page.locator('#phone').inputValue(), '01012345678');
+      await byName.browser_close.handler({}, ctx);
+    } finally {
+      try { await manager.closeAll(); } catch (_) {}
+      await site.close();
+    }
+  });
+
+  await test('٨٢. خانة بترفض كل حاجة: رسالة طلب واضحة بدل الفشل الساكت', async () => {
+    const site = await fakes.startStrictFormSite();
+    process.env.BROWSER_HEADLESS = '1';
+    process.env.BROWSER_CHANNEL = '';
+    process.env.BROWSER_SESSIONS_DIR = path.join(tmpdir(), 'prof-locked-');
+    const browserTools = require('../src/tools/browser');
+    const byName = Object.fromEntries(browserTools.map((t) => [t.name, t]));
+    const config = require('../src/config').load();
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const ctx = { config, logger: quiet, task: { id: 1 }, cost: { record() {} }, files: {} };
+    const manager = require('../src/browser/manager');
+    try {
+      await byName.browser_open.handler({ url: site.url }, ctx);
+      const out = String(await byName.browser_type.handler({ selector: '#locked', value: '998877' }, ctx));
+      assert.ok(out.includes('مش قادر أكتب'), 'لازم يقول إنه مش قادر: ' + out.slice(0, 250));
+      assert.ok(out.includes('خانة مقفولة'), 'لازم يسمّي الخانة: ' + out.slice(0, 250));
+      assert.ok(out.includes('998877'), 'لازم يقول إيه اللي يتكتب: ' + out.slice(0, 250));
+      assert.ok(/هكمّل من عندها/.test(out), 'لازم يعرض إنه يكمل من هناك: ' + out.slice(0, 250));
+      assert.ok(!out.includes('كتبت في الخانة'), 'مينفعش يقول إنه كتب وهو ما كتبش');
+      await byName.browser_close.handler({}, ctx);
+    } finally {
+      try { await manager.closeAll(); } catch (_) {}
+      await site.close();
+    }
+  });
+
+  await test('٨٣. كود التحقق: رقم في كل خانة، والتحقق على الخانات كلها', async () => {
+    const site = await fakes.startStrictFormSite();
+    process.env.BROWSER_HEADLESS = '1';
+    process.env.BROWSER_CHANNEL = '';
+    process.env.BROWSER_SESSIONS_DIR = path.join(tmpdir(), 'prof-otp-');
+    const browserTools = require('../src/tools/browser');
+    const byName = Object.fromEntries(browserTools.map((t) => [t.name, t]));
+    const config = require('../src/config').load();
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const ctx = { config, logger: quiet, task: { id: 1 }, cost: { record() {} }, files: {} };
+    const manager = require('../src/browser/manager');
+    try {
+      await byName.browser_open.handler({ url: site.url }, ctx);
+      const out = String(await byName.browser_type.handler({ selector: '#otp1', value: '135790' }, ctx));
+      assert.ok(out.includes('6 خانات'), 'لازم يعرف إنها خانات كود: ' + out.slice(0, 250));
+      assert.ok(out.includes('135790'), 'لازم يقول الكود اللي اتأكد منه: ' + out.slice(0, 250));
+      const session = await manager.getSession(config, quiet, config.browser.defaultSession);
+      const state = await session.page.locator('#state').innerText();
+      assert.ok(state.includes('code=135790'), 'الموقع مش شايف الكود كامل: ' + state);
+      await byName.browser_close.handler({}, ctx);
+    } finally {
+      try { await manager.closeAll(); } catch (_) {}
+      await site.close();
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

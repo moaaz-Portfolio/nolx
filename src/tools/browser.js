@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const manager = require('../browser/manager');
 const nav = require('../browser/navigation');
+const typing = require('../browser/typing');
 const imageLib = require('../browser/image');
 const dom = require('../browser/dom');
 const hosts = require('../security/hosts');
@@ -93,13 +94,32 @@ async function type(args, ctx) {
     if (!found.locator) {
       return `مقدرتش ألاقي خانة الكتابة. المحاولات: ${(found.errors || []).join(' | ')}`;
     }
-    await found.locator.fill(String(args.value), { timeout: ctx.config.browser.timeoutMs });
+    const value = String(args.value == null ? '' : args.value);
+    // خانات الكود (رقم في كل خانة) ليها مسار لوحدها
+    const looksCode = /^\s*\d{4,8}\s*$/.test(value);
+    let res;
+    if (looksCode && (await typing.codeBoxes(page, found.locator))) {
+      res = await typing.fillCode(page, found.locator, value);
+    } else {
+      res = await typing.fillVerified(page, found.locator, value);
+    }
+
+    if (!res.ok) {
+      const field = await typing.describeField(found.locator, args.field_index);
+      return typing.askMessage({ field, value, tries: res.attempts || [] });
+    }
+
     if (args.submit) {
       await found.locator.press('Enter');
       await nav.settle(page);
     }
     const summary = await nav.pageSummary(page);
-    return `كتبت في الخانة (${found.via})${args.submit ? ' ودست Enter' : ''}.\nالرابط الحالي: ${summary.url}\n\n${nav.fieldsBlock(summary.fields)}\n\n${truncate(summary.text.trim(), 1200)}`;
+    const code = res.boxes ? String((res.values || []).join('')) : null;
+    const how = res.boxes ? ` — ${res.boxes} خانات كود، اتكتب رقم في كل خانة (${res.via})` : '';
+    const checked = code !== null
+      ? `واتأكدت إن الخانات فيها الكود: "${code}"`
+      : `واتأكدت إن القيمة موجودة: "${typing.valueForAsk(res.value, 'text')}"`;
+    return `كتبت في الخانة (${found.via}${how}) ${checked}${args.submit ? ' ودست Enter' : ''}.\nالرابط الحالي: ${summary.url}\n\n${nav.fieldsBlock(summary.fields)}\n\n${truncate(summary.text.trim(), 1200)}`;
   } catch (err) {
     return `فشل الكتابة: ${browserMissingMessage(err)}`;
   }
@@ -171,6 +191,7 @@ async function fillForm(args, ctx) {
     await nav.listFields(page); // بيرقّم الخانات من جديد قبل ما نكتب
 
     const notes = [];
+    const failed = [];
     let lastLocator = null;
     for (const f of args.fields || []) {
       const found = await nav.findLocator(page, {
@@ -182,9 +203,21 @@ async function fillForm(args, ctx) {
         notes.push('خانة ' + (f.index !== undefined ? f.index : '?') + ': مش لاقيتها (' + ((found.errors || []).join(' | ')) + ')');
         continue;
       }
-      await found.locator.fill(String(f.value == null ? '' : f.value), { timeout: ctx.config.browser.timeoutMs });
-      notes.push('خانة ' + (f.index !== undefined ? f.index : '?') + ': اتكتبت (' + found.via + ')');
+      const value = String(f.value == null ? '' : f.value);
+      const res = await typing.fillVerified(page, found.locator, value);
+      if (!res.ok) {
+        const field = await typing.describeField(found.locator, f.index);
+        failed.push({ field, value, attempts: res.attempts || [] });
+        notes.push('خانة ' + (f.index !== undefined ? f.index : '?') + ': الموقع رفض الكتابة فيها (' + field.label + ')');
+        continue;
+      }
+      notes.push('خانة ' + (f.index !== undefined ? f.index : '?') + ': اتكتبت واتأكدت (' + res.via + ')');
       lastLocator = found.locator;
+    }
+
+    // لو خانة رفضت، مبنبعتش الفورم. بنسأله هو، وبنقول له بالظبط إيه يتكتب فين.
+    if (failed.length) {
+      return notes.join('\n') + '\n\n' + failed.map((f) => typing.askMessage({ field: f.field, value: f.value, tries: f.attempts })).join('\n\n');
     }
 
     let submitted = false;

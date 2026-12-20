@@ -226,7 +226,59 @@ async function startTestSite() {
   return { url: `http://127.0.0.1:${port}/`, otherUrl: `http://127.0.0.1:${port}/other`, close: () => new Promise((r) => server.close(r)) };
 }
 
-module.exports = { startFakeTelegram, startFakeModel, startTestSite, toolCall, waitUntil };
+
+// صفحة بتتجاهل القيمة اللي بتتحط في الخانة على طول، وبتمشي ورا أحداث
+// الكيبورد الحقيقية بس — زي مكوّنات المواقع اللي بتتعامل مع input من المستخدم.
+async function startStrictFormSite() {
+  const html = `<!doctype html><html lang="ar"><head><meta charset="utf-8"><title>صفحة كتابة صارمة</title></head>
+<body>
+  <h1>تسجيل دخول</h1>
+  <label for="phone">رقم الموبايل</label>
+  <input id="phone" name="phone" type="tel" placeholder="رقم الموبايل" />
+  <label for="locked">خانة مقفولة</label>
+  <input id="locked" name="locked" type="text" placeholder="خانة مقفولة" />
+  <label>كود التحقق</label>
+  <div id="otp">
+    <input id="otp1" maxlength="1" inputmode="numeric" aria-label="كود 1" />
+    <input id="otp2" maxlength="1" inputmode="numeric" aria-label="كود 2" />
+    <input id="otp3" maxlength="1" inputmode="numeric" aria-label="كود 3" />
+    <input id="otp4" maxlength="1" inputmode="numeric" aria-label="كود 4" />
+    <input id="otp5" maxlength="1" inputmode="numeric" aria-label="كود 5" />
+    <input id="otp6" maxlength="1" inputmode="numeric" aria-label="كود 6" />
+  </div>
+  <div id="state">phone=</div>
+  <script>
+    var state = { phone: '', code: '' };
+    function show() {
+      document.getElementById('state').textContent = 'phone=' + state.phone + ' code=' + state.code;
+    }
+    var phone = document.getElementById('phone');
+    phone.addEventListener('input', function (e) {
+      if (!e.isTrusted) { phone.value = state.phone; return; }
+      state.phone = phone.value;
+      show();
+    });
+    var locked = document.getElementById('locked');
+    locked.addEventListener('input', function () { locked.value = ''; });
+    var boxes = [1,2,3,4,5,6].map(function (i) { return document.getElementById('otp' + i); });
+    boxes.forEach(function (b) {
+      b.addEventListener('input', function (e) {
+        if (!e.isTrusted) { b.value = ''; return; }
+        state.code = boxes.map(function (x) { return x.value; }).join('');
+        show();
+      });
+    });
+  </script>
+</body></html>`;
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(html);
+  });
+  const port = await listen(server);
+  return { url: `http://127.0.0.1:${port}/`, close: () => new Promise((r) => server.close(r)) };
+}
+
+module.exports = { startFakeTelegram, startFakeModel, startTestSite, startStrictFormSite, toolCall, waitUntil };
 
 // سوكت واتساب وهمي. بيقلد الجزء اللي القناة بتستخدمه بس: الأحداث، الإرسال،
 // الحضور، وقراءة الرسايل. مفيش أي اتصال حقيقي بواتساب هنا.

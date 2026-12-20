@@ -6,7 +6,7 @@ const path = require('path');
 const h = require('./harness');
 const lib = require('./lib');
 
-const SUITES = ['t01_05', 't06_10', 't11_15', 't16_20', 'sweep'];
+const SUITES = ['t01_05', 't06_10', 't11_15', 't16_20', 'sweep', 'stress'];
 let tasks = [];
 for (const s of SUITES) {
   try { tasks = tasks.concat(require('./' + s)); } catch (err) { console.log(`(سويت ${s} مش موجودة: ${err.message})`); }

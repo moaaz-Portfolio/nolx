@@ -156,6 +156,11 @@ module.exports = {
       } else {
         const note = clean.length < 400 ? '\n(ملاحظة: الصفحة قصيرة، يمكن جزء من المحتوى بيتحمّل بجافاسكريبت)' : '';
         const pdfNote = r.pdf ? '\n(ده ملف PDF — النص ده مستخرج من الملف نفسه، مش من صفحة HTML)' : '';
+        // القص لازم يقول الحجم الكامل وإزاي يشوف الباقي، مش يسيب الموديل
+        // فاكر إن ده كل اللي في الصفحة.
+        const shown = clean.length > maxChars
+          ? `${clean.slice(0, maxChars)}\n\n[… المحتوى الكامل ${clean.length} حرف، وده أول ${maxChars}. لو محتاج جزء معين استخدم find، أو طلب أضيق.]`
+          : clean;
         const found = args.find ? excerpts(clean, args.find) : [];
         if (args.find) {
           const head = found.length
@@ -163,7 +168,7 @@ module.exports = {
             : `مفيش حاجة فيها "${args.find}" في المحتوى اللي اتقرا (${clean.length} حرف). جرّب كلمة تانية أو افتح الصفحة بالمتصفح.`;
           return `المصدر: ${url.toString()}\nالعنوان: ${r.title}\nالطريقة: ${r.via}${pdfNote}\n\n${head}`;
         }
-        return `المصدر: ${url.toString()}\nالعنوان: ${r.title}\nالطريقة: ${r.via}${pdfNote}${note}\n\n${truncate(clean, maxChars)}`;
+        return `المصدر: ${url.toString()}\nالعنوان: ${r.title}\nالطريقة: ${r.via}${pdfNote}${note}\n\n${shown}`;
       }
     } catch (err) {
       attempts.push(`fetch عادي: ${err.message}`);

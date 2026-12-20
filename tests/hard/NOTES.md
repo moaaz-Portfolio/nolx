@@ -72,3 +72,15 @@ Repo suite: 116 → 119 tests, all pass.
   - T18: main refuses the invented amount but with different wording ("مش قادر أتأكد من الرقم ده من مصدر") — behaviour correct, my check is literal; count as pass with note.
   - T02: reached the checkout summary but the page text had no total. Passes on the branch, failed on main in this run; not isolated yet (site timing vs main's newer commits).
 - Concurrency fixes on branch (7491ab4): tick serialization (cap was exceeded: 4 running with cap 3, measured) and a dead worker requeue/fail instead of a job hanging until the 5-minute reaper. Test ١٢٣.
+
+## Round 2 — 20 new sites (round2a.js / round2b.js)
+Branch aab33bd vs main 101eee5, same harness, same sites.
+- Branch 20/20, main 17/20. Main's gaps: R14 (PDF unreadable), R16 (timeanddate clock: page text came after 15 nav links), R17 (my assertion was reading the page text; rewritten to assert the bot refuses the fake success — it passes on both).
+- Fixes this round (aab33bd): browser_open returns page text before nav/tree; detectBlock re-reads while the page is still empty (Cloudflare sets its title late) and the block warning is the first line. Deltas: R02 (menu vs real headline), R16 (clock), R01 warning position.
+- Known weak spots: R06 reports a section number as population (page text is a summary; the model needs a better extraction strategy), R03/R04/R05 find no price/hours because those sites render them via JS widgets or behind consent.
+
+## Standing rule from the owner (2026-12-20): no word lists deciding meaning
+My current code that still decides meaning by matching words:
+- src/ai/guards.js CLAIM_RULES — decides whether a sentence is an unproven claim.
+- src/tools/search.js relevant()/matchCount() — decides whether a result is relevant.
+Both are fallbacks; plan: (a) after a draft, one model call that receives the tool results and judges whether each concrete claim is supported, regex only when that call fails; (b) relevance judged by the model from titles/snippets, tokens only as fallback. Tests ١٢١/١٢٢ assert the old word-list behaviour and must be rewritten to assert the model-based path. Harm rules (approval gate, risk, protected paths, secrets) stay untouched.

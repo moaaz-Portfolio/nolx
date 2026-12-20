@@ -1,0 +1,401 @@
+'use strict';
+// كل كلمة البوت بيقولها لصاحبه من هنا، ومفيش نص للمخاطبة مكتوب في أي ملف تاني.
+//
+// القاعدتين اللي الاختبار بيفحصهم على كل سطر في الملف ده:
+//   ١) مخاطبة مباشرة: "انت"، مفيش "صاحبك" ولا "المستخدم" ولا كلام عنه بصيغة الغائب.
+//   ٢) من غير لغة داخلية: مفيش أسماء أدوات، ولا أرقام مهام، ولا حالات إنجليزي،
+//      ولا درجات خطر، ولا نص من تعليمات الموديل.
+// اللي بيشرح أدوات أو تكلفة (أوامر /tools و/cost) متعلّم بـmeta: true، لأنه
+// هو نفسه اللي طلبه، ولسه مكتوب بكلام مفهوم.
+
+const pct = (n) => `${Math.round(Number(n) || 0)}%`;
+
+// جمع عربي بسيط للأعداد اللي بتظهر في الكلام (دقايق، خطوات...)
+const count = (n, one, two, few) => {
+  const v = Number(n) || 0;
+  if (v === 1) return one;
+  if (v === 2) return two;
+  if (v >= 3 && v <= 10) return `${v} ${few}`;
+  return `${v} ${one}`;
+};
+
+// مفاتيح الوسائط اللي بتظهر في كارت الموافقة، بالعربي
+const ARG_LABELS = {
+  to: 'لـ', subject: 'الموضوع', body: 'النص', amount: 'المبلغ', url: 'الرابط',
+  command: 'الأمر', filename: 'الملف', path: 'المسار', text: 'النص', query: 'البحث عن',
+  message: 'الرسالة', site: 'الموقع', prompt: 'الطلب', goal: 'الهدف', key: 'الاسم'
+};
+
+const HELP = [
+  'الأوامر:',
+  '/start — بداية',
+  '/help — الأوامر دي',
+  '/status — أنا شغال على إيه دلوقتي',
+  '/new — نبدأ صفحة جديدة',
+  '/stop — وقف الشغل الحالي',
+  '/unstick — افصل أي حاجة عالقة',
+  '/resume — كمّل مهمة وقفت',
+  '/history — آخر الطلبات',
+  '/memory — اللي فاكره عنك',
+  '/clear — امسح سياق الكلام',
+  '/tools — الأدوات اللي معايا',
+  '/cost — الاستهلاك',
+  '',
+  'ابعت طلبك عادي وأنا هنفذه. لو محتاج موافقتك على حاجة، هسألك الأول.'
+].join('\n');
+
+// ---------------------------------------------------------------- المحادثة
+const chat = {
+  emptyMessage: 'مش وصلني نص. ابعته تاني، ولو معاك ملف ابعته في نفس الرسالة.',
+  unknownCommand: (cmd) => `مش عارف الأمر "${cmd}". دي الأوامر اللي معايا:\n${HELP}`,
+  commandFailed: 'الأمر ده وقع وأنا بنفذه. جربه تاني بعد شوية.',
+  stopped: 'وقفتها.',
+  mistake: 'تمام، مشيت عليها. مفيش حاجة مستنية منك.',
+  answerAck: 'وصلني، بكمّل…',
+  accessDenied: 'مش مسموح.',
+  // تأكيد استلام طلب جديد. الحالة بتتقال زي ما هي: شغال، مستني موافقة، أو فاضي.
+  queuedAck: ({ request = '', state = 'idle' } = {}) => {
+    const said = request ? `«${String(request).slice(0, 80)}»` : 'طلبك';
+    if (state === 'approval') return `وصلني ${said}. أنا واقف مستني موافقتك على حاجة، وأول ما تحسمها هبدأ فيه.`;
+    if (state === 'running') return `وصلني ${said}. لسه بشتغل على اللي قبله، وأول ما أخلص هبدأ فيه.`;
+    if (state === 'paused') return `وصلني ${said}. اللي قبله واقف مش شغال، فهبدأ فيه دلوقتي.`;
+    return `وصلني ${said}. مفيش حاجة شغالة، فهبدأ فيه دلوقتي.`;
+  },
+  statusLine: ({ objective = '', steps = 0, minutes = null, last = '', waiting = false } = {}) => {
+    const lines = [`شغال على: ${String(objective).slice(0, 120)}`];
+    const bits = [];
+    if (steps) bits.push(`خلصت ${steps} خطوة`);
+    if (minutes !== null && minutes !== undefined) bits.push(`بقالي ${minutes} دقيقة`);
+    if (bits.length) lines.push(bits.join('، ') + '.');
+    if (last) lines.push(`آخر حاجة: ${String(last).slice(0, 140)}`);
+    if (waiting) lines.push('واقف مستني موافقتك عشان أكمل.');
+    return lines.join('\n');
+  },
+  statusNothing: 'مفيش حاجة شغالة دلوقتي. ابعت طلبك وأنا أبدأ.',
+  noNews: 'لسه على نفس الحاجة زي آخر مرة سألت، مفيش جديد. هبعتلك أول ما يبقى فيه.',
+  approvalNeedsId: ({ action = 'الحاجة دي', id = 0 } = {}) =>
+    `عشان أعمل "${String(action).slice(0, 120)}" محتاج تأكيدك بالرقم، عشان مفيش لبس: اكتب «موافق ${id}».`,
+  approvalUnknownId: ({ given = 0, action = 'حاجة', id = 0 } = {}) =>
+    `مفيش طلب مستني بالرقم ${given}. اللي مستني ردك دلوقتي: "${String(action).slice(0, 120)}" — رقمه ${id}.`,
+  approvalAccepted: 'تمام، ماشي.',
+  noPendingApproval: 'مفيش طلب موافقة مستني ردك دلوقتي. لو كنت بتوافق على حاجة، قولّي أعملها وأنا هطلبها منك من جديد.',
+  greetingWhileBusy: ({ objective = '', again = false } = {}) => (again
+    ? `لسه شغال على «${String(objective).slice(0, 80)}». هبعتلك أول ما أخلص.`
+    : `أهلاً. أنا وسط شغل على «${String(objective).slice(0, 80)}» — هخلص وأرد عليك. لو مستعجل، اكتب /stop وأنا أسيب اللي في إيدي.`),
+  approvalRefused: 'ماشي، مش هعملها.',
+  taskFailed: (reason) => `وقفت في نص الشغل: ${String(reason).slice(0, 200)}\nالشغل محفوظ. اكتب /resume وأنا أكمل من نفس النقطة.`,
+  askPrefix: (question) => `❓ ${question}`
+};
+
+// نص بيتبعت للموديل بس (ملحق برسالة صاحبه): مش بيتقال له، وبيسمح بأسماء
+// الأدوات لأنه هو اللي محتاجها عشان يشتغل.
+const model = {
+  fileSavedPhoto: ({ rel = '', bytes = 0 } = {}) => `[بعتلك صورة، محفوظة عندك في ${rel} (${bytes} بايت). شوفها بـview_image من المسار ده.]`,
+  fileSavedDoc: ({ rel = '', bytes = 0 } = {}) => `[بعتلك ملف، محفوظ عندك في ${rel} (${bytes} بايت). اقراه بـread_file من المسار ده.]`,
+  fileTooBig: ({ name = 'الملف', mb = 20 } = {}) => `[الملف ${name} أكبر من ${mb} ميجا، فمش هينفع أستلمه من تليجرام.]`,
+  fileDownloadFailed: ({ kind = 'الملف', reason = '' } = {}) => `[${kind} وصل بس التنزيل فشل: ${String(reason).slice(0, 120)}]`
+};
+
+// ---------------------------------------------------------------- الأوامر
+const commands = {
+  start: 'أهلاً. ابعت طلبك وأنا هنفذه: بحث، قراءة صفحات، متصفح، ملفات، وذاكرة.\n\n' + HELP,
+  newPage: 'تمام، صفحة جديدة. ابعت الطلب الجديد.',
+  statusNone: 'مفيش شغل شغال دلوقتي. ابعت طلبك وأنا أبدأ.',
+  status: ({ objective = '', state = '', steps = 0, toolCalls = 0, failed = 0, since = '', lastOk = '', lastError = '', pending = null, openErrors = 0 } = {}) => {
+    const lines = [`شغال على: ${String(objective).slice(0, 200)}`];
+    lines.push(`الحالة: ${state}`);
+    if (steps || toolCalls) lines.push(`خلصت ${steps} خطوة، و${toolCalls} حاجة اتنفذت${failed ? ` (${failed} وقعت)` : ''}.`);
+    if (since) lines.push(`بدأت ${since}`);
+    if (lastOk) lines.push(`آخر حاجة نجحت: ${String(lastOk).slice(0, 160)}`);
+    if (lastError) lines.push(`آخر حاجة وقفت: ${String(lastError).slice(0, 160)}`);
+    if (pending) lines.push(`واقف مستني موافقتك على: ${String(pending).slice(0, 120)}`);
+    if (openErrors) lines.push(`فيه ${openErrors} مشكلة لسه محلولة.`);
+    return lines.join('\n');
+  },
+  stopNone: 'مفيش شغل شغال عشان أوقفه.',
+  stopDone: 'وقفتها.',
+  unstickNone: 'مفيش حاجة عالقة. ابعت طلبك عادي.',
+  unstickDone: ({ jobs = 0, tasks = 0, approvals = 0 } = {}) => {
+    const bits = [];
+    if (jobs) bits.push(`${jobs} شغل`);
+    if (tasks) bits.push(`${tasks} مهمة`);
+    if (approvals) bits.push(`${approvals} موافقة مستنية`);
+    return `فصلت كل حاجة عالقة: ${bits.join('، ')}.\nابعت طلبك من جديد.`;
+  },
+  resumeNone: 'مفيش مهمة محفوظة أقدر أكملها.',
+  resumeRunning: 'لسه شغال عليها. هبعتلك أول ما يخلص.',
+  historyNone: 'مفيش طلبات قبل كده.',
+  historyHeader: 'آخر الطلبات:',
+  historyRow: ({ objective = '', state = '', when = '' } = {}) =>
+    `- ${String(objective).slice(0, 80)} — ${state}${when ? `، ${when}` : ''}`,
+  memoryEmpty: 'مفيش حاجة محفوظة عنك. قول لي حاجة تحبني أفتكرها وأنا أحفظها.',
+  memoryHeader: 'اللي فاكره عنك:',
+  cleared: (n) => `مسحت ${n} رسالة من سياق الكلام. اللي فاكره عنك زي ما هو.`,
+  toolsNone: 'مفيش أدوات متاحة دلوقتي.',
+  toolsHeader: 'الأدوات اللي معايا:',
+  toolsRow: ({ name = '', label = '', riskWord = '' } = {}) => `- ${name}: ${label}${riskWord ? ` — ${riskWord}` : ''}`,
+  toolsGrant: (n) => `أعلى حاجة مسموحة من غير موافقة: ${n}.`,
+  cost: ({ dayReq = 0, dayCost = 0, dayLimit = 0, monthReq = 0, monthCost = 0, monthLimit = 0, egyptian = 0, warning = 0, rows = [] } = {}) => {
+    const lines = [
+      'الاستهلاك:',
+      `النهاردة: ${dayReq} طلب — $${Number(dayCost).toFixed(4)} من حد $${dayLimit}`,
+      `الشهر: ${monthReq} طلب — $${Number(monthCost).toFixed(4)} من حد $${monthLimit}`,
+      `يعني حوالي ${Number(egyptian).toFixed(2)} ج.م الشهر ده`
+    ];
+    if (rows.length) {
+      lines.push('', 'التفصيل:');
+      for (const r of rows) lines.push(`- ${r.label}: ${r.requests} طلب — $${Number(r.cost).toFixed(4)}`);
+    }
+    if (warning) lines.push('', `⚠️ وصلت ${pct(warning)} من الحد.`);
+    return lines.join('\n');
+  }
+};
+
+// ---------------------------------------------------------------- الموافقات
+const approvals = {
+  // عنوان الطلب: إيه اللي هيتعمل، وبكلام عادي.
+  request: ({ action = '', details = [], riskWord = '', minutes = 3, canButtons = true, risk = 1, id = 0 } = {}) => {
+    const lines = ['محتاج موافقتك قبل ما أعملها:', '', String(action).slice(0, 400)];
+    if (details.length) {
+      lines.push('');
+      for (const d of details.slice(0, 4)) lines.push(`• ${String(d).slice(0, 200)}`);
+    }
+    if (riskWord) lines.push('', riskWord);
+    lines.push('', `عندك ${count(minutes, 'دقيقة', 'دقيقتين', 'دقايق')}. لو مردتش، مش هعمل حاجة.`);
+    lines.push('');
+    if (canButtons) lines.push('دوس ✅ موافق أو ❌ رفض.');
+    else if (Number(risk) >= 3) lines.push(`اكتب: موافق ${id} — أو — رفض ${id}. الرقم ده بيخص الطلب ده بالظبط.`);
+    else lines.push('اكتب: موافق — أو — رفض.');
+    return lines.join('\n');
+  },
+  riskWord: (risk) => {
+    if (Number(risk) >= 3) return 'ده فعل مش هينفع أرجعه لو حصل.';
+    if (Number(risk) === 2) return 'ده بيغيّر حاجة عندك أو في حسابك.';
+    return 'ده تغيير محلي ينفع أرجعه.';
+  },
+  actionFor: ({ name = '', args = {}, description = '' } = {}) => {
+    const a = args || {};
+    const click = a.text || a.label || a.selector;
+    if (name === 'browser_click') return `هدوس على «${String(click || 'الزرار').slice(0, 80)}» في الصفحة`;
+    if (name === 'browser_type' || name === 'browser_fill_form') return 'هكتب في خانة في الصفحة';
+    if (name === 'run_command') return `هنفذ الأمر: ${String(a.command || '').slice(0, 160)}`;
+    if (name === 'run_python') return 'هشغل كود على الجهاز';
+    if (name === 'write_file') return `هكتب ملف ${String(a.filename || a.path || '').slice(0, 80)}`;
+    if (name === 'site_login') return `هدخل على ${String(a.url || a.site || 'الموقع').slice(0, 80)} بحسابك`;
+    if (name === 'schedule_task') return `هجدول: ${String(a.prompt || '').slice(0, 120)}`;
+    if (name === 'start_job') return `هبدأ شغل في الخلفية: ${String(a.goal || '').slice(0, 120)}`;
+    if (name === 'remember') return `هحفظ معلومة عنك: ${String(a.key || '')}`;
+    const first = String(description || '').split('\n')[0].split('—')[0].trim();
+    return first ? `${first}` : 'هعمل خطوة في المهمة اللي شغال عليها';
+  },
+  // تفاصيل قصيرة تحت الفعل: القيمة اللي اتقالت في الفعل نفسه مش بتتكرر
+  detailLines: ({ args = {}, action = '' } = {}) => {
+    const out = [];
+    for (const [k, v] of Object.entries(args || {})) {
+      if (v === null || v === undefined || v === '') continue;
+      const val = typeof v === 'object' ? JSON.stringify(v) : String(v);
+      if (val && String(action).includes(val.slice(0, 40))) continue;
+      const label = ARG_LABELS[k];
+      out.push(label ? `${label}: ${val.slice(0, 120)}` : val.slice(0, 120));
+    }
+    return out;
+  },
+  callbackMissing: 'الطلب ده مش موجود.',
+  callbackForeign: 'مش مسموح.',
+  callbackDecided: 'الطلب ده اتحسم خلاص.',
+  callbackYes: 'تمام.',
+  callbackNo: 'ماشي.',
+  answeredYes: 'تمام، ماشي.',
+  answeredNo: 'ماشي، مش هعملها.'
+};
+
+// ---------------------------------------------------------------- الوكيل
+const agent = {
+  // اسم الأداة بيتحوّل لفعل بالعربي في سطر الحالة، مش اسم إنجليزي في وشه.
+  toolStatus: (name) => {
+    const map = {
+      web_search: 'بدور على المعلومة',
+      read_url: 'بقرا الصفحة',
+      fetch_url: 'بقرا الصفحة',
+      browser_open: 'بفتح الصفحة',
+      browser_read: 'بقرا الصفحة',
+      browser_snapshot: 'بشوف الصفحة',
+      browser_click: 'بدوس في الصفحة',
+      browser_type: 'بكتب في الصفحة',
+      browser_fill_form: 'بملا الخانات',
+      browser_select: 'بختار من الصفحة',
+      browser_scroll: 'بتنقل في الصفحة',
+      browser_screenshot: 'باخد صورة للصفحة',
+      browser_tabs: 'بتنقل بين التابات',
+      browser_wait_for: 'بستنى الصفحة',
+      browser_expect: 'بتأكد من الصفحة',
+      browser_extract: 'بجمع من الصفحة',
+      browser_upload: 'برفع ملف',
+      browser_close: 'بقفل الصفحة',
+      read_file: 'بقرا الملف',
+      list_files: 'بشوف الملفات',
+      write_file: 'بكتب الملف',
+      view_image: 'بشوف الصورة',
+      run_command: 'بنفذ الأمر',
+      run_python: 'بشغل الكود',
+      sysinfo: 'بشوف حالة الجهاز',
+      remember: 'بحفظ المعلومة',
+      recall: 'براجع اللي فاكره',
+      ask_user: 'بستنى ردك',
+      plan: 'برتب الخطوات',
+      note_resume: 'بسجل وقفت فين',
+      note_loop: 'بسجل متابعة',
+      close_loop: 'بقفل متابعة',
+      schedule_task: 'بظبط الموعد',
+      site_login: 'بدخل على الموقع',
+      start_job: 'بجهز شغل في الخلفية',
+      job_status: 'بشوف الشغل',
+      login: 'بدخل على الموقع'
+    };
+    return map[name] || 'بشتغل على طلبك';
+  },
+  photoCaption: 'الصورة اللي شفتها',
+  documentCaption: 'الملف اللي طلبته',
+  modelAuthError: 'الموديل رافض المفتاح. راجع MODEL_API_KEY في ملف الإعدادات، وبعدها ابعت الطلب تاني.',
+  modelDown: 'الموديل مش راد دلوقتي. جرب تاني بعد شوية، والشغل اللي فات محفوظ.',
+  blockedApproval: ({ reason = 'timeout' } = {}) => {
+    if (reason === 'denied') return 'ماشي، مش هعملها. وقفت المهمة، ولو غيرت رأيك قولّي.';
+    if (reason === 'send_failed') return 'مقدرتش أبعتلك طلب الموافقة، فوقفت قبل ما أعمل أي حاجة. جرب تاني.';
+    return 'مردتش على طلب الموافقة، فقفلته ومش هعمل حاجة. لو لسه عايزها، قولّي وأنا أطلبه تاني.';
+  },
+  pausedTime: ({ minutes = 0 } = {}) => `وقفت مؤقتًا بعد ${minutes} دقيقة شغل. الشغل محفوظ — اكتب /resume وأنا أكمل من مكاني.`,
+  pausedBudget: ({ day = 0, month = 0 } = {}) => `وقفت مؤقتًا: وصلنا لحد الصرف المسموح ($${day} في اليوم / $${month} في الشهر). /cost بيوريك التفاصيل.`,
+  pausedSteps: 'وقفت مؤقتًا — الشغل طال أكتر من المسموح في المرة الواحدة. الشغل محفوظ، واكتب /resume عشان نكمل.',
+  pausedTools: 'وقفت مؤقتًا — عملت خطوات كتير في المرة الواحدة. الشغل محفوظ، واكتب /resume عشان نكمل.',
+  neutral: 'معلش، ضاعت مني الصياغة. عيد السؤال وأنا أجاوبك على طول.',
+  noSource: 'مفيش مصادر أقدر أتأكد منها، فمش هكتب بحث من دماغي. لو عندك لينك، أو تحب أجرب تاني، قولّي.',
+  noEvidence: 'مش قادر أتأكد من الرقم ده من مصدر، ومش هبعته وأنا مش متأكد. عندك لينك؟ أو أجرب تاني؟'
+};
+
+// ---------------------------------------------------------------- المتابعة
+const nudge = {
+  question: ({ summary = '', attempt = 1 } = {}) => (Number(attempt) <= 1
+    ? `سألتك: ${String(summary).slice(0, 240)}\nلسه محتاج ردك عشان أكمل.`
+    : `لسه مستني ردك على: ${String(summary).slice(0, 240)}`),
+  promise: ({ summary = '' } = {}) => `وعدتك إني ${String(summary).slice(0, 240)} — لسه مخلصتوش.`,
+  unfinished: ({ summary = '' } = {}) => `فاضل من اللي كنا فيه: ${String(summary).slice(0, 240)}`,
+  resume: ({ line = '', attempt = 1 } = {}) => (Number(attempt) <= 1
+    ? `آخر حاجة كنا فيها: ${String(line).slice(0, 240)}\nتحب نكمل فيها؟`
+    : `لسه فيه حاجة مفتوحة من كلامنا: ${String(line).slice(0, 240)}`)
+};
+
+// ---------------------------------------------------------------- الشغل الطويل
+const jobs = {
+  resultHeader: ({ goal = '' } = {}) => `خلصت: ${String(goal).slice(0, 160)}`,
+  resultFile: ({ names = [] } = {}) => `الملف: ${names.slice(0, 3).join('، ')}`,
+  resultNoOutput: 'خلص من غير نتيجة أكتبها، ومفيش ملف أبعته.',
+  resultFileOnly: 'الناتج في الملف اللي فوق.',
+  stopped: ({ goal = '', reason = '' } = {}) => `وقفت في: ${String(goal).slice(0, 160)}\n${String(reason).slice(0, 500)}\n\nرد عليّ هنا وأنا أكمل من نفس النقطة.`,
+  approvalDead: 'قفلت الشغل اللي كان مستني موافقة، لأن الموافقة انتهت من غير رد. ابعت الطلب تاني لو لسه محتاجه.',
+  waiting: ({ goal = '', why = '' } = {}) => `وقفت في: ${String(goal).slice(0, 140)}\n${String(why).slice(0, 600)}\n\nرد هنا وأنا أكمل. ولو مش عايز نكمل، اكتب /unstick وأنا أقفل الشغل.`,
+  channelFallback: ({ label = '' } = {}) => `(مقدرتش أوصل ${label}، بكتبلك هنا)`
+};
+
+// ---------------------------------------------------------------- حاجات متفرقة
+const services = {
+  scheduledDone: ({ text = '' } = {}) => (String(text || '').trim() ? String(text) : 'خلصت المهمة المجدولة، ومفيش نتيجة أكتبها.'),
+  scheduledFailed: 'المهمة المجدولة وقعت وأنا بنفذها. جرب تاني بعد شوية.',
+  deployCheckin: ({ what = '', hint = '' } = {}) => `نزل تحديث: ${what}.\nجرّب: ${hint}.\nاشتغل ولا لأ؟`,
+  dbCorrupt: [
+    'قاعدة البيانات كانت تالفة في التشغيل ده، فبدأت واحدة جديدة نضيفة.',
+    'اللي كان جواها مش موجود دلوقتي، ولو حصل تاني هقولك.'
+  ].join('\n'),
+  whatsappConnected: 'واتساب اتوصل. ابعت رسالتك عادي.',
+  whatsappNewDevice: 'واتساب اتوصل، وجهاز جديد اتضاف.',
+  pairingCode: ({ code = '', number = '' } = {}) => [
+    `كود ربط واتساب: ${code}`,
+    '',
+    `على الموبايل اللي فيه الرقم ${number}:`,
+    'واتساب ← الإعدادات ← الأجهزة المرتبطة ← ربط جهاز ← ربط برقم الهاتف ← اكتب الكود.',
+    '',
+    'الكود صالح دقايق قليلة. لو انتهى، هبعتلك واحد جديد.'
+  ].join('\n'),
+  qrBlocked: ({ reason = '' } = {}) => [
+    'واتساب محتاج ربط جديد، وكود الربط مشتغلش' + (reason ? ` (${reason})` : '') + '.',
+    '',
+    'مش هبعتلك صورة QR لأنك طلبت كود. لو عايز تمسح الصورة، فعّل WA_QR_FALLBACK=1.',
+    'غير كده استنى التشغيل الجاي وأنا هبعت كود جديد.'
+  ].join('\n'),
+  whatsappFatal: {
+    loggedOut: 'واتساب: الجلسة اتلغت من الموبايل. التشغيل الجاي هيطلع كود ربط جديد.',
+    forbidden: 'واتساب: الرقم مرفوض (403)، غالبًا محظور. مش هعيد المحاولة.',
+    multideviceMismatch: 'واتساب: مشكلة في الجهاز المرتبط. محتاج ربط جديد.',
+    connectionReplaced: 'واتساب: نسخة تانية فتحت بنفس الجلسة، فقفلت القناة.',
+    reconnectLimit: 'واتساب: الاتصال بيفصل ورا بعضه، فوقفت المحاولات بدل ما الرقم يتحظر. التشغيل الجاي هيحاول من الأول.',
+    pairTimeout: 'واتساب: الكود ماتكتبش في الوقت المحدد، فقفلت القناة. شغلني تاني لما تكون جاهز.'
+  }
+};
+
+// كل سطر بيوصل لصاحبه، مفلطح: { key, text, meta }. الدالة دي بتستخدمها
+// الاختبارات عشان تفحص كل نص مرة واحدة، وأي نص جديد بيتفحص لوحده من غير ما
+// حد يفتكر يضيفه في قايمة.
+const SAMPLES = {
+  'chat.unknownCommand': { cmd: '/xyz' },
+  'chat.queuedAck': { request: 'هاتلي ملخص', state: 'running' },
+  'chat.statusLine': { objective: 'بحث', steps: 3, minutes: 4, last: 'فتحت الصفحة', waiting: true },
+  'chat.approvalNeedsId': { action: 'أبعت إيميل', id: 12 },
+  'chat.approvalUnknownId': { given: 9, action: 'أبعت إيميل', id: 12 },
+  'chat.taskFailed': { reason: 'الشبكة قطعت' },
+  'chat.fileSavedPhoto': { rel: 'sandbox/a.jpg', bytes: 1200 },
+  'chat.fileSavedDoc': { rel: 'sandbox/a.pdf', bytes: 1200 },
+  'chat.fileTooBig': { name: 'a.zip', mb: 20 },
+  'chat.fileDownloadFailed': { kind: 'الصورة', reason: 'timeout' },
+  'chat.greetingWhileBusy': { objective: 'بحث' },
+  'chat.askPrefix': { question: 'أي حساب؟' },
+  'commands.status': { objective: 'بحث', state: 'شغالة', steps: 3, toolCalls: 4, failed: 1, since: 'من ٣ دقايق', lastOk: 'فتحت الصفحة', lastError: 'الصفحة رفضت', pending: 'أبعت إيميل', openErrors: 1 },
+  'commands.unstickDone': { jobs: 1, tasks: 1, approvals: 1 },
+  'commands.historyRow': { objective: 'بحث', state: 'خلصت', when: 'من ساعة' },
+  'commands.cleared': { n: 3 },
+  'commands.toolsRow': { name: 'web_search', label: 'بحث في الويب', riskWord: 'قراءة بس' },
+  'commands.toolsGrant': { n: 2 },
+  'commands.cost': { dayReq: 3, dayCost: 0.01, dayLimit: 1, monthReq: 9, monthCost: 0.2, monthLimit: 10, egyptian: 9.7, warning: 0.2, rows: [{ label: 'المحادثة', requests: 9, cost: 0.2 }] },
+  'approvals.request': { action: 'هدوس على «اشتري» في الصفحة', details: ['المبلغ: 500'], riskWord: 'ده فعل مش هينفع أرجعه لو حصل.', minutes: 3, canButtons: false, risk: 3, id: 7 },
+  'approvals.riskWord': { risk: 3 },
+  'approvals.actionFor': { name: 'browser_click', args: { text: 'اشتري' }, description: 'ضغط على زرار' },
+  'approvals.detailLines': { args: { to: 'a@b.c', amount: 500 }, action: '' },
+  'agent.toolStatus': { name: 'web_search' },
+  'agent.blockedApproval': { reason: 'timeout' },
+  'agent.pausedTime': { minutes: 15 },
+  'agent.pausedBudget': { day: 1, month: 10 },
+  'nudge.question': { summary: 'أي حساب؟', attempt: 1 },
+  'nudge.promise': { summary: 'أبعت التقرير' },
+  'nudge.unfinished': { summary: 'ملف القرض' },
+  'nudge.resume': { line: 'كنا بنجهز الملف', attempt: 1 },
+  'jobs.resultHeader': { goal: 'تقرير' },
+  'jobs.resultFile': { names: ['a.md'] },
+  'jobs.stopped': { goal: 'تقرير', reason: 'النت مقطوع' },
+  'jobs.waiting': { goal: 'تقرير', why: 'محتاج كود' },
+  'jobs.channelFallback': { label: 'واتساب' },
+  'services.scheduledDone': { text: 'خلصت' },
+  'services.deployCheckin': { what: 'بيحفظ حالته', hint: 'ابعتله طلب' },
+  'services.pairingCode': { code: 'ABCD-EFGH', number: '2010' },
+  'services.qrBlocked': { reason: 'الكود فشل' }
+};
+
+function __all() {
+  const out = [];
+  const walk = (node, path) => {
+    if (typeof node === 'string') { out.push({ key: path, text: node }); return; }
+    if (typeof node === 'function') {
+      const sample = SAMPLES[path] || {};
+      let text;
+      try { text = String(node(sample)); } catch (err) { text = ''; }
+      out.push({ key: path, text });
+      return;
+    }
+    if (node && typeof node === 'object') {
+      for (const [k, v] of Object.entries(node)) walk(v, path ? `${path}.${k}` : k);
+    }
+  };
+  walk({ HELP, chat, commands, approvals, agent, nudge, jobs, services }, '');
+  // الأوامر اللي بتشرح الأدوات والتكلفة بيتكلم عنها هو نفسه، فمسموح فيها
+  // أسماء أدوات وأرقام — بس لسه ممنوع فيها صيغة الغائب وتعليمات الموديل.
+  return out.map((r) => ({ ...r, meta: /^(commands\.tools|commands\.cost)/.test(r.key) }));
+}
+
+module.exports = { HELP, chat, model, commands, approvals, agent, nudge, jobs, services, __all };

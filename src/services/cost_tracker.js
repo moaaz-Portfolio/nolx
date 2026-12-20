@@ -100,14 +100,19 @@ function createCostTracker({ db, config, logger }) {
     };
   }
 
-  function report() {
-    const day = totals(startOfDay());
-    const month = totals(startOfMonth());
-    const rows = db.all(
+  // استهلاك الشهر مفصّل بنوع الطلب (محادثة/بحث/قراءة صفحات)
+  function monthByKind() {
+    return db.all(
       `SELECT kind, COUNT(*) AS requests, COALESCE(SUM(cost_usd),0) AS cost FROM api_usage
        WHERE created_at >= ? GROUP BY kind ORDER BY cost DESC`,
       [startOfMonth()]
     );
+  }
+
+  function report() {
+    const day = totals(startOfDay());
+    const month = totals(startOfMonth());
+    const rows = monthByKind();
     const egyptian = 48.5; // سعر تقديري للعرض بس؛ الحساب الحقيقي بالدولار
     const lines = [
       `📊 الاستهلاك`,
@@ -127,7 +132,7 @@ function createCostTracker({ db, config, logger }) {
     return lines.join('\n');
   }
 
-  return { record, totals, budgetStatus, report, estimate };
+  return { record, totals, budgetStatus, report, estimate, monthByKind };
 }
 
 module.exports = { createCostTracker };

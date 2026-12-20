@@ -160,9 +160,12 @@ async function main() {
   };
   logger.info(`الأدوات: ${[...tools.keys()].join(', ') || '(مفيش)'}`);
 
-  const ask = async (chatId, question, timeoutMs) => {
+  // مفتاح السؤال فيه رقم المهمة: سؤالين من مهمتين شغالين في نفس الشات
+  // ميدوسوش على بعض، ورد صاحبك بيروح للمهمة اللي سألت.
+  const askKey = (chatId, taskId) => `ask:${chatId}:${taskId == null ? 'any' : taskId}`;
+  const ask = async (chatId, question, timeoutMs, taskId) => {
     await channels.sendMessage(chatId, `❓ ${question}`);
-    return human.waitFor(`ask:${chatId}`, timeoutMs);
+    return human.waitFor(askKey(chatId, taskId), timeoutMs);
   };
 
   // الحلقات المفتوحة: حاجات وعد بيها أو شغل لسه مخلصش. البوت بيرجع يفتحها بنفسه.

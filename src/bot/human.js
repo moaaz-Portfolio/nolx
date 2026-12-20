@@ -32,4 +32,11 @@ function pendingKeys() {
   return [...pending.keys()];
 }
 
-module.exports = { waitFor, resolve, has, pendingKeys };
+// المفاتيح المستنية اللي بتبدأ بحاجة معيّنة، بالترتيب اللي اتسألت بيه.
+// استعلام عن سؤال مستني في شات معيّن بيستخدم دي عشان كل مهمة يكون سؤالها
+// لوحدها: سؤالين في نفس الشات ميدوسوش على بعض.
+function keysWithPrefix(prefix) {
+  return [...pending.keys()].filter((k) => k.startsWith(prefix));
+}
+
+module.exports = { waitFor, resolve, has, pendingKeys, keysWithPrefix };

@@ -19,6 +19,18 @@ const CLOSING_WORDS = /^(شكرا|شكراً|تمام|خلاص|ماشي|أوكي
 
 const now = () => new Date().toISOString();
 
+// رسالة صاحبك بترد على أي سؤال مستني؟ أقدم سؤال هو اللي بياخدها، والباقي
+// بيرجع في rest عشان يتقال عليه بالاسم — سؤال من غير رد هو سؤال ضاع.
+function pickPendingAsk(human, chatId, text) {
+  const prefix = `ask:${chatId}:`;
+  const keys = human.keysWithPrefix(prefix);
+  if (!keys.length) return null;
+  const key = keys[0];
+  human.resolve(key, text);
+  const id = Number(String(key).slice(prefix.length));
+  return { key, taskId: Number.isFinite(id) ? id : null, rest: keys.slice(1) };
+}
+
 function createHandler({
   config, logger, db, tasks, conversations, facts, cost, registry, recovery,
   approvals, agent, channels, commands, progress, human, loops = null, resume = null, deploy = null,
@@ -118,7 +130,7 @@ function createHandler({
     // لمهمة جديدة. قبل كده كانت بتدخل الطابور وتتعامل كأنها طلب.
     if (isMistake(text)) {
       let cancelled = 0;
-      try { if (human.has(`ask:${chatId}`)) human.resolve(`ask:${chatId}`, 'متجاهل'); } catch (_) {}
+      try { for (const k of human.keysWithPrefix(`ask:${chatId}:`)) human.resolve(k, 'متجاهل'); } catch (_) {}
       try {
         const open = tasks.current(chatId);
         if (open && open.status === 'queued') {
@@ -135,13 +147,26 @@ function createHandler({
 
     // رد على سؤال مستني. مفيش رسالة تأكيد منفصلة: ردك بيظهر في رسالة الحالة،
     // والرد النهائي للمهمة هو الرسالة الوحيدة اللي بتوصلك.
-    if (human.has(`ask:${chatId}`)) {
-      human.resolve(`ask:${chatId}`, text);
-      const asking = tasks.current(chatId);
+    // سؤال مستني: المفتاح فيه رقم المهمة، فسؤالين من مهمتين شغالين في نفس
+    // الوقت مالهمش نفس المفتاح. الرد بيروح لأقدم سؤال مستني، ولو فيه أسئلة
+    // تانية مفتوحة بيتقاله عليها بالاسم — السكوت عليها معناه سؤال ضاع.
+    const askPrefix = `ask:${chatId}:`;
+    const picked = pickPendingAsk(human, chatId, text);
+    if (picked) {
+      const pendingAsks = [picked.key].concat(picked.rest);
+      const asking = (picked.taskId && tasks.get(picked.taskId)) || tasks.current(chatId);
       const active = asking ? activeReporters.get(asking.id) : null;
       if (active && active.reporter) await active.reporter.status('وصلني ردك، بكمّل…');
       else await channels.sendChatAction(chatId, 'typing');
-      return { handled: 'answer' };
+      if (pendingAsks.length > 1) {
+        const rest = pendingAsks.slice(1).map((k) => {
+          const id = Number(String(k).slice(askPrefix.length));
+          const t = tasks.get(id);
+          return `#${id}${t ? ' — ' + String(t.objective).slice(0, 50) : ''}`;
+        });
+        await channels.sendMessage(chatId, `وصل ردك على المهمة #${asking ? asking.id : '?'}. لسه فيه ${pendingAsks.length - 1} سؤال مفتوح تاني: ${rest.join('، ')} — ابعته في رسالة لوحده.`);
+      }
+      return { handled: 'answer', taskId: asking ? asking.id : null };
     }
 
     // موافقة بالنص (لو الأزرار مش متاحة — زي واتساب). الكلمة ممكن تيجي مع رقم
@@ -288,4 +313,4 @@ function createHandler({
   return { handleInbound, runTask, activeReporters };
 }
 
-module.exports = { createHandler, STOP_WORDS };
+module.exports = { createHandler, STOP_WORDS, pickPendingAsk };

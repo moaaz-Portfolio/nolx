@@ -44,6 +44,8 @@ function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 async function test(name, fn, opts = {}) {
   debugBag = [];
+  // للتنقيح: ONLY=١٣١ بيشغل اختبار واحد بس. مش بيأثر على أي تشغيل عادي.
+  if (process.env.ONLY && !String(name).includes(process.env.ONLY)) return;
   if (opts.skip) {
     results.push({ name, status: 'SKIP', note: opts.reason });
     console.log(`SKIP  ${name} — ${opts.reason}`);
@@ -4053,6 +4055,33 @@ module.exports = {
       await tg.close();
       await model.close();
     }
+  });
+
+  await test('١٣١. سؤالين مستنيين في نفس الشات: الرد بيروح لأقدمهم، والتاني بيتقال عليه بالاسم', async () => {
+    // مفتاح السؤال كان بالشات، فسؤالين كانوا بيدوسوا على بعض وسؤال صاحبك
+    // يضيع. المفتاح بقى فيه رقم المهمة، والاختيار هنا هو اللي بيتختبر.
+    const human = require('../src/bot/human');
+    const { pickPendingAsk } = require('../src/bot/handler');
+    const p1 = human.waitFor('ask:111:7', 5000);
+    const p2 = human.waitFor('ask:111:9', 5000);
+    assert.deepStrictEqual(human.keysWithPrefix('ask:111:').sort(), ['ask:111:7', 'ask:111:9'], 'سؤالين مستنيين مستقلين');
+    const picked = pickPendingAsk(human, '111', 'ده جواب الأول');
+    assert.strictEqual(picked.taskId, 7, 'الرد بيروح لأقدم سؤال: ' + JSON.stringify(picked));
+    assert.deepStrictEqual(picked.rest, ['ask:111:9'], 'التاني بيتقال عليه: ' + JSON.stringify(picked));
+    const r1 = await p1;
+    assert.ok(r1.ok && r1.value === 'ده جواب الأول', 'الأول اخد رده: ' + JSON.stringify(r1));
+    assert.strictEqual(human.has('ask:111:9'), true, 'التاني لسه مستني — ماضاعش');
+    const second = pickPendingAsk(human, '111', 'وده جواب التاني');
+    assert.strictEqual(second.taskId, 9);
+    assert.deepStrictEqual(second.rest, []);
+    const r2 = await p2;
+    assert.ok(r2.ok && r2.value === 'وده جواب التاني', 'التاني اخد رده: ' + JSON.stringify(r2));
+    assert.strictEqual(human.has('ask:111:7') || human.has('ask:111:9'), false, 'مفيش سؤال فاضل معلق');
+    // شات تاني مالوش علاقة
+    const other = human.waitFor('ask:222:3', 2000);
+    assert.strictEqual(pickPendingAsk(human, '111', 'رسالة'), null, 'شات تاني مش بياخد سؤال شات غيره');
+    human.resolve('ask:222:3', 'متجاهل');
+    await other;
   });
 
   // ------------------------------------------------------------ التقرير

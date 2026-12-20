@@ -188,13 +188,16 @@ function makeReplyHarness({ reactionsSupported = true, failReaction = false, pro
   const agent = { run: async () => ({ text: 'رد كلام من الوكيل' }) };
   const costRows = [];
   const cost = { record: (row) => costRows.push(row) };
+  // /resume هو مسار الاستكمال الموجود؛ بنسجّل إنه اتنده بدل ما نعمل مسار تاني.
+  const resumeCalls = [];
+  const commandsStub = { handle: async (cmd) => { resumeCalls.push(cmd); return cmd === '/resume' ? 'تمام، كملت من حيث وقفت.' : null; } };
   const handler = createHandler({
     config, logger: quiet, db: store.db, tasks: store.tasks, conversations: store.conversations,
     facts: store.facts, cost, registry: {}, recovery: store.recovery, approvals, agent,
-    channels, commands: { handle: async () => null }, progress, human, provider
+    channels, commands: commandsStub, progress, human, provider
   });
   const audits = () => store.db.all('SELECT action, detail FROM audit_log ORDER BY id');
-  return { handler, store, texts, reactions, audits, channels, costRows, logs };
+  return { handler, store, texts, reactions, audits, channels, costRows, logs, resumeCalls };
 }
 
 async function main() {
@@ -4386,6 +4389,40 @@ module.exports = {
 
     // والطلب العادي لسه طلب.
     assert.strictEqual(floor({ text: 'اعمل تقرير عن السوق' }).intent, 'request');
+  });
+
+  await test('١٣٤. «استمر»: مع مهمة واقفة بيكمّل من مكانها، ومن غير حاجة واقفة مبيخترعش مهمة', async () => {
+    const h = makeReplyHarness();
+    try {
+      // ١) مفيش مهمة واقفة: كلام بيقول الحقيقة، ومفيش مهمة جديدة.
+      const before = h.store.db.get('SELECT count(*) AS n FROM tasks').n;
+      const a = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'اوكي استمر', isOwner: true, messageId: 300 });
+      assert.strictEqual(a.handled, 'say', JSON.stringify(a));
+      assert.ok(String(h.texts[0] && h.texts[0].text).includes('مفيش حاجة واقفة'), JSON.stringify(h.texts));
+      assert.strictEqual(h.resumeCalls.length, 0, 'استكمال من غير مهمة واقفة: ' + JSON.stringify(h.resumeCalls));
+      assert.strictEqual(h.store.db.get('SELECT count(*) AS n FROM tasks').n, before, 'اتعملت مهمة جديدة من «استمر»');
+
+      // ٢) فيه مهمة واقفة فعلاً: بيكمّل من نفس المكان (نفس مسار /resume).
+      const task = h.store.tasks.create({ chatId: '111', objective: 'تقرير عن السوق', grantLevel: 1 });
+      h.store.tasks.setStatus(task.id, 'paused');
+      const b = await h.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'كمّل', isOwner: true, messageId: 301 });
+      assert.ok(['resumed', 'continue_resume'].includes(b.handled), 'المهمة الواقفة متكملتش: ' + JSON.stringify(b));
+      assert.deepStrictEqual(h.resumeCalls, ['/resume'], JSON.stringify(h.resumeCalls));
+      assert.ok(h.texts.some((t) => t.text.includes('كملت')), JSON.stringify(h.texts));
+      assert.strictEqual(h.store.db.get('SELECT count(*) AS n FROM tasks').n, before + 1, 'اتعملت مهمة زيادة بدل الاستكمال');
+    } finally { h.store.db.close(); }
+
+    // ٣) ونفس الحكم على مسار الموديل: لو قال سكوت والمهمة واقفة، لازم يتكلم ويكمّل.
+    const m = makeReplyHarness({
+      provider: { modelName: 'stub', chat: async () => ({ message: { role: 'assistant', content: '{"intent":"continue","answer":"silent"}' } }) }
+    });
+    try {
+      const t2 = m.store.tasks.create({ chatId: '111', objective: 'تقرير تاني', grantLevel: 1 });
+      m.store.tasks.setStatus(t2.id, 'blocked');
+      const c = await m.handler.handleInbound({ chatKey: '111', fromId: '111', text: 'كمّل', isOwner: true, messageId: 302 });
+      assert.ok(['resumed', 'continue_resume'].includes(c.handled), 'الموديل قال سكوت والمهمة واقفة: ' + JSON.stringify(c));
+      assert.deepStrictEqual(m.resumeCalls, ['/resume'], JSON.stringify(m.resumeCalls));
+    } finally { m.store.db.close(); }
   });
 
   // ------------------------------------------------------------ التقرير

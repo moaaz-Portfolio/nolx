@@ -17,7 +17,7 @@ const CANCEL_PHRASE = /(لأ\s*خلاص|لا\s*خلاص|مش\s*عايز(ه)?(\s*
 // "كمّل" بعد توقف = استكمال، مش كلام عادي.
 const CONTINUE_WORD = /^(كمّل|كمل|كمّل\s*كده|كمل\s*كده|continue|resume)$/i;
 const { isCasual, isMistake } = require('../ai/guards');
-const { decideReply } = require('./reply-mode');
+const { decideReply, RESUMABLE_STATUSES } = require('./reply-mode');
 
 // كلمات الموافقة ضيقة بالقصد: "تمام" و"ok" كلام حشو، ومينفعش يبقوا موافقة
 // على فلوس أو إرسال باسمه أو حذف. الموافقة كلمة واحدة صريحة + رقم الطلب.
@@ -219,11 +219,17 @@ function createHandler({
       }
     }
 
-    // "كمّل" بعد توقف = استكمال الشغل، مش كلام عادي ياخد رد اجتماعي
+    // "كمّل" بعد توقف = استكمال الشغل، مش كلام عادي ياخد رد اجتماعي.
+    // والقرار بنيوي مش على الكلمة: لو مفيش مهمة واقفة فعلاً، الرسالة بتكمل
+    // للقرار العادي (الموديل أو الأرضية) اللي بيقول الحقيقة — بدل ما «كمّل»
+    // من غير حاجة تتكمل تدّي انطباع إن فيه شغل رجع.
     if (CONTINUE_WORD.test(text)) {
-      const out = await commands.handle('/resume', { chatId, db, userId: user.id });
-      if (out) await channels.sendMessage(chatId, out);
-      return { handled: 'resumed' };
+      const parkedTask = tasks.current(chatId);
+      if (parkedTask && RESUMABLE_STATUSES.includes(String(parkedTask.status))) {
+        const out = await commands.handle('/resume', { chatId, db, userId: user.id });
+        if (out) await channels.sendMessage(chatId, out);
+        return { handled: 'resumed' };
+      }
     }
 
     // مفتاح الطوارئ بالكلام العادي كمان، مش بس الأمر
@@ -316,7 +322,11 @@ function createHandler({
     // قرار الرد: كلام، رياكت، ولا سكوت — قبل أي مهمة وقبل أي جملة.
     // الموديل هو اللي بيقرر، والأرضية الحتمية بتمسك لو الموديل وقع أو اتأخر.
     // القرار بيشوف الشات مش الرسالة لوحدها، ووقته محدود.
-    const busy = busyState(chatId, tasks.current(chatId));
+    const currentTask = tasks.current(chatId);
+    const busy = busyState(chatId, currentTask);
+    // الحقيقة اللي بتخلي «استمر» قرار: فيه مهمة موجودة وواقفة (اتوقفت أو
+    // اتقطعت)، ولا مفيش حاجة تتكمل أصلاً.
+    const parked = !!currentTask && RESUMABLE_STATUSES.includes(String(currentTask.status));
     const decision = await decideReply({
       text,
       provider,
@@ -326,6 +336,7 @@ function createHandler({
       state: {
         waiting: busy === 'approval' ? 'approval' : null,
         running: busy === 'running' || activeReporters.has(chatId),
+        parked,
         reactions: typeof channels.supportsReactions === 'function' ? channels.supportsReactions(chatId) : false,
         lastReaction: lastReaction(chatId)
       }
@@ -351,7 +362,17 @@ function createHandler({
       }
     }
 
-    // كلام جاهز من القرار نفسه: فشل القرار، أو «استمر» ومفيش شغل واقف.
+    // «استمر» وفيه مهمة واقفة فعلاً: بنكمّل من نفس المكان اللي وقفنا فيه،
+    // بنفس مسار /resume — مش بنرد بكلمة ونبني مهمة جديدة.
+    if (decision.kind === 'continue_resume') {
+      let out = null;
+      try { out = await commands.handle('/resume', { chatId, db, userId: user.id }); }
+      catch (err) { logger.error('resume failed', err.message); }
+      await channels.sendMessage(chatId, out || copy.chat.continueNothing);
+      return { handled: 'continue_resume', resumed: !!out };
+    }
+
+    // كلام جاهز من القرار نفسه: فشل القرار، أو «استمر» ومفيش حاجة واقفة.
     if (decision.say) {
       await channels.sendMessage(chatId, decision.say);
       return { handled: 'say', kind: decision.kind, source: decision.source };

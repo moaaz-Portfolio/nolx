@@ -115,6 +115,10 @@ function isWithdraw(text) {
   return isMistake(t) || CANCEL_VERB.test(t);
 }
 
+// المهمة اللي «استمر» معناها كمّلها: موجودة، ومش شغالة، ومش خلصت ولا اتلغت.
+// دي الحقيقة البنيوية اللي القرار بيتاخد منها — مش الكلمة.
+const RESUMABLE_STATUSES = ['paused', 'interrupted', 'blocked', 'waiting', 'waiting_on_user', 'failed', 'queued'];
+
 // «استمر» أو «كمل» لوحدهم: كلام عن الشغل الحالي، مش طلب جديد.
 function isContinueDirective(text) {
   const s = signals(text);
@@ -128,6 +132,9 @@ function floor({ text, state = {} } = {}) {
   const s = signals(text);
   const waiting = state.waiting || null;
   const running = !!state.running;
+  // مهمة موجودة وواقفة (مش شغالة ومش خلصت): دي الحقيقة اللي بتخلي «استمر»
+  // قرار، مش تخمين على الكلمة.
+  const parked = !!state.parked;
   const last = state.lastReaction || null;
 
   const make = (mode, kind, why, intent = 'chat', extra = {}) => ({
@@ -151,6 +158,9 @@ function floor({ text, state = {} } = {}) {
   if (s.question || s.request) return make('text', 'work', s.question ? 'question' : 'request', 'request');
   if (s.continue) {
     if (running) return reactOnce('continue_running', '👌', null, 'continue');
+    // فيه مهمة واقفة فعلاً (الحقيقة البنيوية): «استمر» معناها كمّل من نفس
+    // المكان. مفيش مهمة واقفة: مفيش حاجة تتكمل، فالحقيقة في سطر.
+    if (parked) return make('text', 'continue_resume', 'continue_resume', 'continue');
     return make('text', 'continue_nothing', 'continue_nothing', 'continue');
   }
   if (s.emojiOnly) return make('silence', 'emoji_only', 'emoji_only', 'chat');
@@ -302,16 +312,19 @@ async function decideReply({ text, state = {}, provider = null, cost = null, log
     return done({ mode: 'text', kind: 'bad_news', why: `guarded:${parsed.mode}`, emoji: null, fallbackText: null }, 'model_guarded');
   }
 
-  // «استمر» ومفيش شغل واقف: لازم كلام يقول الحقيقة، مش رياكت ولا سكوت.
+  // «استمر»: القرار بيتاخد من الحقيقة البنيوية، مش من الكلمة.
+  // فيه مهمة واقفة = كمّل. مفيش = مفيش حاجة تتكمل، فكلام. وفي الحالتين
+  // رياكت أو سكوت بيسيبوا المهمة واقفة، فبيتحولوا كلام.
   if (isContinueDirective(text) && !state.running && parsed.mode !== 'text') {
-    if (logger) logger.warn(`قرار الرد: الموديل قال ${parsed.mode} على «استمر» ومفيش شغل — اتحول لكلام`);
-    return done({ mode: 'text', kind: 'continue_nothing', why: `guarded:${parsed.mode}`, emoji: null, fallbackText: null }, 'model_guarded');
+    const kind = parked ? 'continue_resume' : 'continue_nothing';
+    if (logger) logger.warn(`قرار الرد: الموديل قال ${parsed.mode} على «استمر» — اتحول لكلام (${kind})`);
+    return done({ mode: 'text', kind, why: `guarded:${parsed.mode}`, emoji: null, fallbackText: null }, 'model_guarded');
   }
 
   return done({ ...parsed, kind: parsed.mode === 'react' ? 'model' : parsed.mode, fallbackText: null }, 'model');
 }
 
 module.exports = {
-  decideReply, floor, signals, isContinueDirective, isWithdraw, parseDecision, buildMessages, SYSTEM, INTENTS,
+  decideReply, floor, signals, isContinueDirective, isWithdraw, parseDecision, buildMessages, SYSTEM, INTENTS, RESUMABLE_STATUSES,
   ALLOWED_REACTIONS, SHORTLIST, DUPLICATE_WINDOW_MS
 };

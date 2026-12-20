@@ -5397,6 +5397,56 @@ module.exports = {
     }
   });
 
+  await test('١٦٣. الأدوات بتيجي من القرار مش من تخمين الكلمات: رسالة شكلها كلام عادي والقرار قال طلب بتوصل بأدوات', async () => {
+    // العيب اللي التيست ده بيقفله: handler كان بيحسب casual = isCasual(text)
+    // ويبعته للوكيل، والوكيل بيشيل بيه الأدوات خالص. يعني تخمين كلمات بيقرر
+    // إذا كان الموديل يشوف الأدوات، حتى لو قرار الرد نفسه قال إن الرسالة طلب.
+    const { isCasual } = require('../src/ai/guards');
+    assert.strictEqual(isCasual('صباح الخير'), true, 'التخمين لازم يعتبرها كلام عادي، وإلا التيست مش بيقيس حاجة');
+
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'أهلاً بيك.' }, { role: 'assistant', content: 'تحت أمرك.' }]);
+    // القرار: «صباح الخير» طلب، و«تمام» كلام. نفس التخمين اللي كان بيحكم قبل كده.
+    model.state.decisionReply = async (messages) => {
+      const line = String(((messages || []).find((m) => m.role === 'user') || {}).content || '');
+      if (line.includes('صباح الخير')) return { role: 'assistant', content: '{"mode":"text","intent":"request"}' };
+      return { role: 'assistant', content: '{"mode":"text","intent":"chat"}' };
+    };
+    const dbFile = path.join(tmpdir('tools-from-decision-'), 't.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      // نداءات الوكيل بس: من غير نداء قرار الرد ونداء ملاءمة البحث.
+      const agentCalls = () => model.state.requests.filter((r) => {
+        const first = String(((r.messages || [])[0] || {}).content || '');
+        return !first.includes('بتقرر شكل الرد') && !first.startsWith('SEARCH_RELEVANCE_V1');
+      });
+      const forText = (needle) => agentCalls().filter((r) => JSON.stringify(r.messages || []).includes(needle));
+
+      tg.pushMessage('صباح الخير');
+      await tg.waitForSend((m) => String(m.text || '').includes('أهلاً'), 20000);
+      const asked = forText('صباح الخير');
+      assert.ok(asked.length >= 1, 'الوكيل ما اتناداش خالص');
+      const withTools = asked.filter((r) => JSON.stringify(r.tools || []).includes('web_search'));
+      assert.ok(withTools.length >= 1,
+        'القرار قال طلب والتخمين قال كلام: الموديل لازم يشوف الأدوات. عدد الأدوات في النداءات: ' + JSON.stringify(asked.map((r) => (r.tools || []).length)));
+
+      tg.pushMessage('تمام');
+      await tg.waitForSend((m) => String(m.text || '').includes('تحت أمرك'), 20000);
+      const small = forText('تمام');
+      assert.ok(small.length >= 1, 'الوكيل ما اتناداش على الرسالة التانية');
+      assert.ok(small.every((r) => (r.tools || []).length === 0),
+        'القرار قال كلام: مفيش أدوات. عدد الأدوات: ' + JSON.stringify(small.map((r) => (r.tools || []).length)));
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 80))).slice(0, 800));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

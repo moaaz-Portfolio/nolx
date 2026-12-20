@@ -531,7 +531,13 @@ function createHandler({
     }
 
     // مهمة جديدة: بتشتغل على طول، جنب أي شغل شغال في الشات.
-    const casual = isCasual(text);
+    // «كلام ولا شغل» ده قرار، والقرار اللي أخده فوق هو اللي بيقول: الوكيل بياخد
+    // الأدوات إلا لما القرار يقول إن الرسالة مش محتاجة فعل (intent = chat).
+    // قبل كده كان تخمين كلمات (isCasual) بيشيل الأدوات من تحت الموديل حتى لو
+    // القرار نفسه قال إن الرسالة طلب — الموديل بيشوف والسلاح مش في إيده.
+    // isCasual فضلت أرضية لما القرار يرجع من غير نوع خالص (مسار من غير موديل)،
+    // وهي معلّمة كده في guards.
+    const casual = decision.intent ? decision.intent === 'chat' : isCasual(text);
     runTask({ chatId, text, userId: user.id, conversationId: conversation.id, casual })
       .catch((err) => logger.error('task failed (async)', err.stack || err.message));
     return { handled: 'task' };

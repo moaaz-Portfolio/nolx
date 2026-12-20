@@ -392,3 +392,14 @@ function waInbound({ from, alt = null, text = '', id = null, fromMe = false, pus
 
 module.exports.createFakeWhatsAppSocket = createFakeWhatsAppSocket;
 module.exports.waInbound = waInbound;
+
+// سيرفر محلي بيرجّع ملف PDF زي أي موقع حقيقي (Content-Type: application/pdf)
+async function startFakePdfSite({ pdf }) {
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': pdf.length });
+    res.end(pdf);
+  });
+  const port = await listen(server);
+  return { url: `http://127.0.0.1:${port}/doc.pdf`, close: () => new Promise((r) => server.close(r)) };
+}
+module.exports.startFakePdfSite = startFakePdfSite;

@@ -3560,6 +3560,93 @@ module.exports = {
     assert.deepStrictEqual(fs.readdirSync(dir).filter((f) => /corrupt/.test(f)), [], 'قاعدة سليمة اتنقلت بالغلط');
   });
 
+  // ---------------------------------------------------- 117) قراءة PDF
+  await test('١١٧. read_url بيقرا نص PDF بدل ما يرجّع بايتات الملف', async () => {
+    const zlib = require('zlib');
+    const { pdfToText, isPdfBuffer } = require('../src/utils/pdf');
+    const { startFakePdfSite } = require('./fakes');
+
+    const content = 'BT /F1 12 Tf 72 720 Td (The encoder is composed of a stack of N = 42 identical layers, and each layer has two sub-layers.) Tj ET';
+    const plainPdf = Buffer.from(`%PDF-1.4\n1 0 obj << /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\n%%EOF`);
+    assert.strictEqual(isPdfBuffer(plainPdf), true);
+    assert.ok(pdfToText(plainPdf).includes('42 identical layers'), pdfToText(plainPdf).slice(0, 200));
+
+    const packed = zlib.deflateSync(Buffer.from(content));
+    const flatePdf = Buffer.concat([
+      Buffer.from('%PDF-1.4\n1 0 obj << /Length ' + packed.length + ' /Filter /FlateDecode >>\nstream\n'),
+      packed,
+      Buffer.from('\nendstream\nendobj\n%%EOF')
+    ]);
+    assert.ok(pdfToText(flatePdf).includes('42 identical layers'), 'المضغوط بـFlateDecode لازم يتفك');
+
+    const site = await startFakePdfSite({ pdf: flatePdf });
+    try {
+      const fetchTool = require('../src/tools/fetch');
+      const config = require('../src/config').load();
+      const ctx = { config, logger: { info() {}, warn() {}, error() {}, debug() {} }, task: { id: 1 }, cost: { record() {} }, files: {} };
+      const out = String(await fetchTool.handler({ url: site.url }, ctx));
+      assert.ok(out.includes('42 identical layers'), `النص مش مستخرج: ${out.slice(0, 300)}`);
+      assert.ok(!out.includes('%PDF-'), 'بايتات الـPDF ممنوع توصل للموديل');
+      assert.ok(out.includes('PDF'), 'لازم يقول إن ده ملف PDF');
+    } finally {
+      await site.close();
+    }
+  });
+
+  await test('١١٨. PDF من غير نص (صور ممسوحة): رسالة صريحة بدل بايتات', async () => {
+    const imageOnly = Buffer.from('%PDF-1.4\n1 0 obj << /Subtype /Image /Width 10 /Height 10 /Filter /DCTDecode >>\nstream\n\xFF\xD8\xFF\xE0binary\nendstream\nendobj\n%%EOF');
+    const site = await require('./fakes').startFakePdfSite({ pdf: imageOnly });
+    try {
+      const fetchTool = require('../src/tools/fetch');
+      const config = require('../src/config').load();
+      const ctx = { config, logger: { info() {}, warn() {}, error() {}, debug() {} }, task: { id: 1 }, cost: { record() {} }, files: {} };
+      const out = String(await fetchTool.handler({ url: site.url }, ctx));
+      assert.ok(!out.includes('%PDF-'), 'بايتات الملف ممنوع توصل للموديل');
+      assert.ok(/مفيش نص|صور ممسوحة/.test(out), `لازم يقول إن مفيش نص: ${out.slice(0, 300)}`);
+    } finally {
+      await site.close();
+    }
+  });
+
+  await test('١١٩. الأداة رجعت «مفيش مصادر»: الرد بعدها مينفعش يبقى معلومة من دماغه', async () => {
+    // الأداة بترجع نفس السطر اللي البحث بيرجعه لما مفيش نتايج. الرد اللي بعدها
+    // بيدّعي معلومة — الحاجز لازم يوقفه، لأن "البحث فاضي" مش إذن يخترع.
+    const http = require('http');
+    const server = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('مفيش مصادر: البحث رجع فاضي من كل الطرق اللي جربتها، فمفيش نتايج أقدر أبني عليها رد.');
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${server.address().port}/search`;
+    const tg = await fakes.startFakeTelegram();
+    const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب معهد Gartner.';
+    const model = await fakes.startFakeModel([({ messages }) => {
+      const used = messages.some((m) => m.role === 'tool');
+      if (!used) return fakes.toolCall('s1', 'read_url', { url });
+      return { role: 'assistant', content: invented };
+    }]);
+    const dbFile = path.join(tmpdir('research-empty-'), 'r.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('ابحث عن أحدث اتجاهات الأمن السيبراني وقولي الأرقام');
+      const sent = await tg.waitForSend((m) => String(m.text || '').includes('مصادر'), 30000);
+      const everything = tg.state.sent.map((m) => String(m.text || '')).join('\n');
+      assert.ok(!everything.includes('43%'), 'الرقم المخترع وصل لصاحبك: ' + everything.slice(0, 300));
+      assert.ok(!everything.includes('Gartner'), 'اسم الدراسة المخترع وصل: ' + everything.slice(0, 300));
+      assert.ok(String(sent.text).includes('مش هكتب بحث من دماغي'), 'لازم يقول إنه مش هيكتب بحث من غير مصدر: ' + sent.text);
+      assert.ok(model.state.served >= 2, 'لازم يديله فرصة يبحث تاني قبل ما يقول مش قادر');
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 120))).slice(0, 900));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+      server.close();
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

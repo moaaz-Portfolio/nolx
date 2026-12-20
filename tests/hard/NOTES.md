@@ -94,3 +94,6 @@ ask_user T09 · browser_open T02/T10/R01.. · browser_click T02/T13 · browser_t
 - Model relevance in search.js stays (unique to this branch; fixes short Arabic queries returning "مفيش مصادر").
 - Test ١٢٤ is SKIPPED with a reason pointing at the ledger, not deleted.
 - PERSONA_DRIFT / RESEARCH_ASK: pre-existing word lists that decide meaning; named and waiting for the intent layer, not touched here.
+
+## Merge seam with fix/arabic-intent (per main, 2026-12-20)
+search.js now has one decision point: modelRelevance decides; `fallbackRelevance()` is used only when there is no provider or the call fails, and the result text names who decided (`القرار من model` / `fallback:<name>`). The Arabic branch registers its weighted scorer with `setRelevanceFallback({name:'arabic-weighted', score})` — one line, no edit to the decision. Test ١٢٦ covers the swap and the default. Default fallback is the token filter, labelled `tokens`.

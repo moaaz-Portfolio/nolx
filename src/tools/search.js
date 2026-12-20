@@ -246,9 +246,37 @@ async function modelRelevance({ results, query, ctx }) {
   }
 }
 
+// الفلتر الاحتياطي للملاءمة. القرار للموديل (modelRelevance فوق)؛ ده اللي
+// بيشتغل بس لما مفيش مزود أو النداء فشل. فرع fix/arabic-intent عنده سكورر
+// عربي موزون لنفس الحالة — بيسجّل نفسه هنا بـsetRelevanceFallback، فالسطر
+// اللي بيقرر يفضل واحد ومفيش دمج بالإيد.
+let fallbackScorer = { name: 'tokens', score: null };
+
+function setRelevanceFallback({ name, score }) {
+  if (!name || typeof score !== 'function') throw new Error('fallback محتاج name وscore');
+  fallbackScorer = { name, score };
+}
+
+function resetRelevanceFallback() {
+  fallbackScorer = { name: 'tokens', score: null };
+}
+
+function fallbackRelevance({ results, query, usedQueries }) {
+  if (typeof fallbackScorer.score === 'function') {
+    return { name: fallbackScorer.name, results: fallbackScorer.score({ results, query, usedQueries }) };
+  }
+  return {
+    name: 'tokens',
+    results: (results || []).filter((r) => relevant([r], query) || (usedQueries || []).some((q) => relevant([r], q)))
+  };
+}
+
 module.exports = {
   modelRelevance,
   RELEVANCE_MARKER,
+  setRelevanceFallback,
+  resetRelevanceFallback,
+  fallbackRelevance,
   // بتتصدّر عشان تتختبر لوحدها
   relevant,
   matchCount,
@@ -324,11 +352,11 @@ module.exports = {
     // الفلتر الأخير: الموديل هو اللي يحكم إذا كانت النتيجة ليها علاقة بالطلب.
     // مطابقة الكلمات احتياطي لما النداء يفشل. "صدق في مصدر غلط" أوحش من "مفيش مصادر".
     const judged = await modelRelevance({ results: all, query: args.query, ctx });
-    const onTopic = judged !== null
-      ? judged
-      : all.filter((r) => relevant([r], args.query) || usedQueries.some((q) => relevant([r], q)));
+    const fallback = judged === null ? fallbackRelevance({ results: all, query: args.query, usedQueries }) : null;
+    const onTopic = judged !== null ? judged : fallback.results;
+    const decidedBy = judged !== null ? 'model' : `fallback:${fallback.name}`;
     if (!onTopic.length) {
-      return `مفيش مصادر: كل اللي رجع من البحث مش متعلق بالطلب (${all.length} نتيجة، ولا واحدة فيها كلمة من "${args.query}"). مش هقدّمها كمصادر ومش هكتب من دماغي. جرّب صياغة تانية أو read_url على مصدر انت عارفه.`;
+      return `مفيش مصادر: كل اللي رجع من البحث مش متعلق بالطلب (${all.length} نتيجة، والقرار من ${decidedBy}). مش هقدّمها كمصادر ومش هكتب من دماغي. جرّب صياغة تانية أو read_url على مصدر انت عارفه.`;
     }
     const header = failures.length ? `(فشلت بعض الطرق: ${failures.length})\n\n` : '';
     return header + format(onTopic.slice(0, count * Math.max(1, usedQueries.length)), usedQueries.join(' + '));

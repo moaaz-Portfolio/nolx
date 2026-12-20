@@ -3796,6 +3796,35 @@ module.exports = {
     assert.strictEqual(await search.modelRelevance({ results, query: 'x', ctx: {} }), null);
   });
 
+  await test('١٢٦. القرار في الملاءمة واحد: موديل، والاحتياطي قابل للتبديل باسمه', async () => {
+    // فرع fix/arabic-intent عنده سكورر عربي موزون لنفس الحالة. لازم يبقى
+    // التسجيل هنا سطر واحد، والقرار يفضل واحد وبيقول مين اللي قرر.
+    const search = require('../src/tools/search');
+    const results = [
+      { title: 'Prime Video', url: 'https://primevideo.com', snippet: 'movies' },
+      { title: 'Prime Minister of Italy - Wikipedia', url: 'https://en.wikipedia.org/x', snippet: 'prime minister' }
+    ];
+    // (أ) الافتراضي: مطابقة الكلمات، واسمها tokens
+    const def = search.fallbackRelevance({ results, query: 'prime minister of Italy', usedQueries: [] });
+    assert.strictEqual(def.name, 'tokens');
+
+    // (ب) تبديل السكورر من غير لمس منطق القرار
+    let called = null;
+    search.setRelevanceFallback({ name: 'arabic-weighted', score: ({ results: r }) => { called = r; return [r[1]]; } });
+    const swapped = search.fallbackRelevance({ results, query: 'x', usedQueries: [] });
+    assert.strictEqual(swapped.name, 'arabic-weighted');
+    assert.deepStrictEqual(swapped.results, [results[1]]);
+    assert.ok(called, 'السكورر المبدّل ماتناداش');
+
+    // (ج) الموديل موجود → هو اللي يقرر، والاحتياطي مبيتسألش
+    const provider = { chat: async () => ({ message: { content: '{"relevant":[2]}' } }) };
+    const judged = await search.modelRelevance({ results, query: 'prime minister', ctx: { provider } });
+    assert.strictEqual(judged.length, 1);
+
+    // رجّع الافتراضي عشان باقي الاختبارات
+    search.resetRelevanceFallback();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

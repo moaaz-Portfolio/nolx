@@ -5447,6 +5447,52 @@ module.exports = {
     }
   });
 
+  await test('١٦٤. سقف إعادة تشغيل الشغل: شغل بيقع كل مرة بيقف ويقول، مش بياخد ميزانية وقت جديدة كل مرة', async () => {
+    // قبل كده: worker بيعمل startedAt جديد مع كل عملية، ومفيش سقف لعدد المرات.
+    // شغل بيقع كل مرة كان بياخد ١٨٠ دقيقة جديدة كل مرة — صرف مفتوح على مفتاح
+    // مجاني، ومحدش شايفه غير في اللوج.
+    const database = require(path.join(ROOT, 'src/memory/database'));
+    const { createJobs } = require(path.join(ROOT, 'src/memory/jobs'));
+    const dbFile = path.join(tmpdir('job-spawns-'), 'a.db');
+    const config = { jobs: { maxConcurrent: 1, maxSpawns: 2 }, storage: { db: dbFile } };
+    const logger = { info() {}, warn() {}, error() {} };
+    const db = database.open(dbFile);
+    const jobs = createJobs({ db, config, logger });
+    try {
+      const job = jobs.create({ chatId: OWNER, goal: 'شغل بيقع كل مرة', steps: ['أ'] });
+      assert.strictEqual(jobs.claim(job.id, 'tok-1', process.pid), true, 'التشغيل الأول');
+      assert.strictEqual(Number(jobs.get(job.id).spawns), 1, 'العد بعد أول تشغيل');
+      const firstStarted = jobs.get(job.id).first_started_at;
+      assert.ok(firstStarted, 'أول مرة الشغل بدأ لازم تتسجل');
+
+      db.run("UPDATE jobs SET status = 'queued' WHERE id = ?", [job.id]);
+      assert.strictEqual(jobs.claim(job.id, 'tok-2', process.pid), true, 'التشغيل التاني');
+      assert.strictEqual(Number(jobs.get(job.id).spawns), 2, 'العد بعد تاني تشغيل');
+      assert.strictEqual(jobs.get(job.id).first_started_at, firstStarted, 'أول مرة بدأ مابتتغيرش مع إعادة التشغيل');
+
+      // المرة التالتة عدّت السقف (٢): مفيش عملية جديدة، والصف بيتقفل برسالة لصاحبه
+      db.run("UPDATE jobs SET status = 'queued' WHERE id = ?", [job.id]);
+      assert.strictEqual(jobs.claim(job.id, 'tok-3', process.pid), false, 'السقف بيمنع تشغيل تالت');
+      const after = jobs.get(job.id);
+      assert.strictEqual(after.status, 'failed', 'الشغل لازم يتقفل مش يفضل في الطابور: ' + JSON.stringify(after.status));
+      assert.ok(/2/.test(String(after.last_error)), 'السبب لازم يقول كام مرة: ' + after.last_error);
+      const msgs = jobs.pendingMessages(10).filter((m) => Number(m.job_id) === Number(job.id));
+      assert.ok(msgs.length >= 1, 'صاحبه لازم يوصله إن الشغل وقف، مش يسكت');
+    } finally {
+      db.close();
+    }
+  });
+
+  await test('١٦٥. خطة فيها خطوة فاضية: بتترفض، مش بتتحفظ كخطوة «لسه»', async () => {
+    // قبل كده: الفرع بتاع النص في normalizeSteps مكانش بيتأكد إن النص فيه حاجة،
+    // فخطوة '' كانت بتتحفظ «لسه» وتتحسب في عد الخطوات، والعامل ياخد خطوة فاضية.
+    const { normalizeSteps } = require('../src/memory/plans');
+    const out = normalizeSteps(['', '   ', 'اجمع المصادر', { step: '  ' }, { text: 'اكتب التقرير' }, null, 7]);
+    assert.deepStrictEqual(out.map((x) => x.step), ['اجمع المصادر', 'اكتب التقرير'], 'الخطوات الفاضية لازم تتشال: ' + JSON.stringify(out));
+    assert.strictEqual(out.every((x) => String(x.step).trim().length > 0), true, 'مفيش خطوة فاضية في الخطة');
+    assert.deepStrictEqual(normalizeSteps(['', '  ']), [], 'خطة كلها فاضي = خطة فاضية');
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

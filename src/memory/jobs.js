@@ -2,6 +2,8 @@
 // الشغل اللي بيعدّي حدود التشغيل: جدول jobs هو مصدر الحقيقة. العملية اللي
 // بتشتغل عليه بتكتب الخطوة اللي خلصت قبل ما تبدأ اللي بعدها، فلو اتقطعت في
 // النص، التشغيل اللي بعده بيكمل من الخطوة اللي بعد آخر خطوة مسجلة — مش من الأول.
+const copy = require('../bot/copy');
+
 const now = () => new Date().toISOString();
 
 // سؤال عن الحالة مش إجابة على سؤال الشغل. لو صاحبك بيسأل "بتعمل إيه"،
@@ -91,13 +93,35 @@ function createJobs({ db, config, logger }) {
   // كل شغل ليه مالك: العملية اللي فتحته (owner_pid) وتوكن بتاعها
   // (owner_token). التوكن هو اللي بيمنع عملية تانية — أو عملية قديمة اتقطعت
   // والشغل رجع الطابور — إنها تكتب على الصف وتدوس على شغل حد تاني.
+  // سقف مرات إعادة التشغيل: كل عملية بتاخد ميزانية وقت جديدة، فشغل بيقع كل
+  // مرة كان بياخد ١٨٠ دقيقة كل مرة — صرف مفتوح على مفتاح مجاني، ومحدش شايفه
+  // غير في اللوج. بعد السقف الشغل بيقف ويقول لصاحبه، مش بيعيد نفسه في السكوت.
+  // السقف في القاعدة مش في الذاكرة: كل تشغيل بيفتح عملية جديدة من الصفر.
+  const maxSpawns = Math.max(1, Number(cfg.maxSpawns) || 5);
+
   function claim(id, token, pid) {
     const ts = now();
+    const cur = db.get('SELECT id, chat_id, channel, goal, status, spawns FROM jobs WHERE id = ?', [Number(id)]);
+    if (cur && String(cur.status) === 'queued' && Number(cur.spawns || 0) >= maxSpawns) {
+      const why = `الشغل ده اتعاد تشغيله ${Number(cur.spawns)} مرة (السقف ${maxSpawns}) — وقف خلاص ومش هيعيد نفسه.`;
+      db.run("UPDATE jobs SET status = 'failed', last_error = ?, ended_at = ?, updated_at = ? WHERE id = ? AND status = 'queued'",
+        [why, ts, ts, Number(id)]);
+      try {
+        enqueueMessage({
+          jobId: Number(id), chatId: cur.chat_id, channel: cur.channel || 'telegram',
+          text: copy.jobs.stopped({ goal: cur.goal, reason: why })
+        });
+      } catch (err) {
+        if (logger) logger.error('jobs: مقدرتش أسجل رسالة وقف الشغل — ' + err.message);
+      }
+      return false;
+    }
     const r = db.run(
       `UPDATE jobs SET status = 'running', owner_token = ?, owner_pid = ?, claimed_at = ?,
-              last_heartbeat = ?, started_at = COALESCE(started_at, ?), updated_at = ?
+              last_heartbeat = ?, started_at = COALESCE(started_at, ?),
+              first_started_at = COALESCE(first_started_at, ?), spawns = spawns + 1, updated_at = ?
        WHERE id = ? AND status = 'queued'`,
-      [token ? String(token) : null, Number(pid) || null, ts, ts, ts, ts, Number(id)]
+      [token ? String(token) : null, Number(pid) || null, ts, ts, ts, ts, ts, Number(id)]
     );
     return r.changes > 0;
   }

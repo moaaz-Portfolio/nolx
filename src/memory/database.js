@@ -245,7 +245,9 @@ CREATE TABLE IF NOT EXISTS jobs (
   ended_at TEXT,
   owner_pid INTEGER,
   owner_token TEXT,
-  claimed_at TEXT
+  claimed_at TEXT,
+  spawns INTEGER NOT NULL DEFAULT 0,
+  first_started_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS deploy_checkins (
@@ -354,6 +356,9 @@ function migrate(db) {
   addColumn('jobs', 'owner_pid INTEGER');
   addColumn('jobs', 'owner_token TEXT');
   addColumn('jobs', 'claimed_at TEXT');
+  // كام مرة اتفتح للشغل ده عملية، وأول مرة بدأ امتى: السقف بيربط الصرف
+  addColumn('jobs', 'spawns INTEGER NOT NULL DEFAULT 0');
+  addColumn('jobs', 'first_started_at TEXT');
 }
 
 // فحص سريع للقاعدة قبل ما نشتغل عليها. quick_check بيرجع 'ok' لو كل حاجة

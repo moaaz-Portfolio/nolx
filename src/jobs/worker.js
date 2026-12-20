@@ -107,7 +107,12 @@ async function main() {
   }
   // الحجز: لو عامل تاني شغال عليه، منعملش حاجة. مبنلمسش الصف خالص.
   if (!jobs.claim(job.id, CLAIM_TOKEN, process.pid)) {
-    logLine('حد تاني شغال عليه — بخرج');
+    // الحجز بيترفض لحاجتين: حد تاني ماسك الصف، أو الشغل عدّى سقف إعادة
+    // التشغيل واتقفل. الاتنين مش حاجة واحدة، واللوج لازم يقول أنهي واحدة.
+    const after = jobs.get(job.id) || {};
+    logLine(String(after.status) === 'failed'
+      ? `مش هشتغل: ${after.last_error || 'الشغل اتقفل'}`
+      : 'حد تاني شغال عليه — بخرج');
     db.close();
     process.exit(0);
   }

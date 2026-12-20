@@ -270,6 +270,9 @@ function load() {
       // سقف الخطوات وسقف الوقت لكل شغل
       maxSteps: num(env.JOBS_MAX_STEPS, 12),
       maxMinutes: num(env.JOBS_MAX_MINUTES, 180),
+      // سقف مرات إعادة تشغيل الشغل: شغل بيقع كل مرة كان بياخد ١٨٠ دقيقة جديدة
+      // كل مرة، يعني صرف مفتوح على مفتاح مجاني ومحدش شايفه غير في اللوج.
+      maxSpawns: num(env.JOBS_MAX_SPAWNS, 5),
       // نبضة الشغل: أقل من كده يعني العملية ماتت والتشغيل الجاي بيكمّل
       heartbeatStaleMin: num(env.JOBS_HEARTBEAT_STALE_MIN, 5),
       // كل قد إيه نشوف الطابور

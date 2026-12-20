@@ -37,8 +37,6 @@ function createRunner({ db, config, logger, jobs, channels }) {
   const cfg = config.jobs || {};
   const maxConcurrent = Math.max(1, Number(cfg.maxConcurrent) || 2);
   const children = new Map();
-  // كام مرة اتفتحت عملية للشغل ده — عشان شغل بيقع كل مرة ميفضلش يعيد للأبد
-  const spawns = new Map();
   let timer = null;
   // tick واحد بس في نفس الوقت: نداءين متزامنين (من المجدول ومن start_job)
   // كانوا بيحسبوا الأماكن الفاضية قبل ما حد يفتح عملية، فالسقف بيتعدى.
@@ -62,7 +60,6 @@ function createRunner({ db, config, logger, jobs, channels }) {
       logger.warn(`jobs: شغل #${job.id} ليه عامل شغال بالفعل — مش هفتح عامل تاني`);
       return false;
     }
-    spawns.set(job.id, (spawns.get(job.id) || 0) + 1);
     const out = fs.openSync(logFile(), 'a');
     let child;
     try {

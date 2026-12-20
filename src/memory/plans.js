@@ -12,7 +12,12 @@ function normalizeSteps(input) {
   if (!Array.isArray(input)) return [];
   return input
     .map((s) => {
-      if (typeof s === 'string') return { step: s.trim(), status: 'todo', note: null };
+      if (typeof s === 'string') {
+        const step = s.trim();
+        // خطوة فاضية مش خطوة: كانت بتتحفظ «لسه» وتتحسب في عد الخطوات، فالخطة
+        // تبقى ٤ خطوات وواحدة منهم مفيهاش حاجة، والعامل ياخد خطوة فاضية.
+        return step ? { step, status: 'todo', note: null } : null;
+      }
       if (!s || typeof s !== 'object') return null;
       const step = String(s.step || s.text || '').trim();
       if (!step) return null;

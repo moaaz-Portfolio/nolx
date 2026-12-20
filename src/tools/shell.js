@@ -20,7 +20,7 @@ function isReadOnly(command, list) {
 
 module.exports = {
   name: 'run_command',
-  description: 'تنفيذ أمر. أوامر التشخيص للقراءة بس (free, df, du, ls, nproc, uname, uptime, ps) بتشتغل من غير موافقة. أي أمر تاني محتاج موافقة صاحبك.',
+  description: 'تنفيذ أمر. أوامر التشخيص للقراءة بس (free, df, du, ls, nproc, uname, uptime, ps) بتشتغل من غير موافقة. أي أمر تاني محتاج موافقتك.',
   risk: 3,
   // خطر الاستدعاء: أمر قراءة بحت = صفر، فمفيش طلب موافقة عليه.
   riskFor(args, config) {
@@ -48,7 +48,7 @@ module.exports = {
       approved = Boolean(row && row.status === 'approved' && row.decided_by === 'owner');
     }
     if (!ctx.config.shell.enabled && !approved && !readOnly) {
-      return 'تنفيذ الأوامر مقفول. صاحبك لازم يفتحه من .env (SHELL_ENABLED=1) ويحدد الأوامر المسموحة، أو يوافق على الأمر ده نفسه لما البوت يطلبه.';
+      return 'تنفيذ الأوامر مقفول. لازم تفتحه من .env (SHELL_ENABLED=1) ويحدد الأوامر المسموحة، أو يوافق على الأمر ده نفسه لما البوت يطلبه.';
     }
     if (/[|&;><`$]/.test(command)) return 'الأمر فيه رموز ممنوعة (| & ; > < ` $). ابعته بسيط.';
     if (!approved && !readOnly && !allowed(command, ctx.config.shell.allowlist)) {

@@ -3381,6 +3381,51 @@ module.exports = {
     store.db.close();
   });
 
+  await test('١١٠. تلات رسايل أثناء مهمة شغالة: تأكيد واحد بس، والباقي حالة حقيقية، والأوامر مش بتتحط في الطابور', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([{ __hang: true }]);
+    const dbFile = path.join(tmpdir('busy-ack-'), 'b.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('اعمل بحث عن حاجة');
+      await fakes.waitUntil(() => model.state.served >= 1, 20000);
+      const before = tg.state.sent.length;
+
+      tg.pushMessage('كمل ولا لأ؟');
+      await fakes.waitUntil(() => tg.state.sent.length >= before + 1, 8000);
+      tg.pushMessage('وصلت لفين؟');
+      await fakes.waitUntil(() => tg.state.sent.length >= before + 2, 8000);
+      tg.pushMessage('أي هيا؟');
+      await fakes.waitUntil(() => tg.state.sent.length >= before + 3, 8000);
+
+      const replies = tg.state.sent.slice(before).map((m) => String(m.text || ''));
+      const acks = replies.filter((t) => t.includes('هبدأ فيها أول ما أخلص'));
+      assert.ok(acks.length <= 1, 'التأكيد اتبعت ' + acks.length + ' مرات: ' + JSON.stringify(replies));
+      const statuses = replies.filter((t) => t.includes('شغال دلوقتي على'));
+      assert.ok(statuses.length >= 1, 'سؤال الحالة لازم يتجاوب بحالة حقيقية: ' + JSON.stringify(replies));
+      assert.strictEqual(new Set(replies).size, replies.length, 'مفيش جملة متطابقة مرتين: ' + JSON.stringify(replies));
+
+      // الأوامر بتروح لمسارها، مش للطابور
+      const store = openStore(dbFile);
+      const tasksBefore = store.db.get("SELECT count(*) AS n FROM tasks").n;
+      tg.pushMessage('/resume');
+      await sleep(1500);
+      const resumed = tg.state.sent.slice(-1)[0];
+      assert.ok(!String(resumed.text).includes('هبدأ فيها أول ما أخلص'), '/resume اتحط في الطابور: ' + String(resumed.text));
+      const tasksAfter = store.db.get("SELECT count(*) AS n FROM tasks").n;
+      assert.strictEqual(Number(tasksAfter), Number(tasksBefore), '/resume عمل مهمة جديدة');
+      store.db.close();
+    } finally {
+      debugBag.push('busyAck sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 80))).slice(0, 1200));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

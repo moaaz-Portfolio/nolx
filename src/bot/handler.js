@@ -26,6 +26,19 @@ function createHandler({
   // رسالة الحالة بدل ما يتبعت رد جديد.
   const activeReporters = new Map();
   let taskQueue = Promise.resolve();
+  // أي مهمة اتبعت لها "وصلتني" مرة واحدة بس — التكرار الحرفي أسوأ من السكوت
+  const queuedAcks = new Map();
+  // آخر رد اتبعت في مسار "الشغل شغال": نفس الجملة مرتين ورا بعض ممنوعة
+  const lastBusyReply = new Map();
+  function busyReply(chatId, text) {
+    const key = String(chatId);
+    const prev = lastBusyReply.get(key);
+    const out = text === prev
+      ? 'مفيش جديد من آخر مرة سألت — لسه على نفس الحاجة. هبعتلك أول ما يبقى فيه نتيجة.'
+      : text;
+    lastBusyReply.set(key, out);
+    return out;
+  }
 
   async function handleInbound({ chatKey, fromId, text: rawText, isOwner, channel = 'telegram', displayName = null, username = null }) {
     const chatId = String(chatKey);
@@ -134,10 +147,15 @@ function createHandler({
     if (activeReporters.has(chatId)) {
       const running = tasks.current(chatId);
       if (looksLikeStatusQuestion(text)) {
-        await channels.sendMessage(chatId, statusLine(running));
+        await channels.sendMessage(chatId, busyReply(chatId, statusLine(running)));
         return { handled: 'status', taskId: running ? running.id : null };
       }
-      await channels.sendMessage(chatId, `وصلتني. هبدأ فيها أول ما أخلص اللي في إيدي${running ? ` (${String(running.objective).slice(0, 60)})` : ''}.`);
+      // تأكيد واحد للمهمة الشغالة. أي رسالة تانية بتاخد حالة حقيقية من الشغل
+      // الحالي بدل ما تسمع نفس الجملة تاني — ده اللي كان بيقفل عليه الباب.
+      const queuedAckText = `وصلتني. هبدأ فيها أول ما أخلص اللي في إيدي${running ? ` (${String(running.objective).slice(0, 60)})` : ''}.`;
+      const alreadyAcked = running && queuedAcks.get(chatId) === running.id;
+      if (!alreadyAcked && running) queuedAcks.set(chatId, running.id);
+      await channels.sendMessage(chatId, busyReply(chatId, alreadyAcked ? statusLine(running) : queuedAckText));
     }
 
     // مهمة جديدة: بتتحط في طابور عشان رسايل تانية (وموافقات) تتخدم وهي شغالة
@@ -147,6 +165,11 @@ function createHandler({
   }
 
   // سطر واحد من حالة المهمة: بتعمل إيه دلوقتي، وفين وصلت، وبقالها قد إيه.
+  // خلصت المهمة: العلم بيتشال، فأول رسالة في المهمة الجديدة ليها تأكيدها
+  function clearQueuedAck(chatId) {
+    queuedAcks.delete(String(chatId));
+  }
+
   function statusLine(task) {
     if (!task) return 'مفيش حاجة شغالة دلوقتي.';
     let p = { steps: 0, toolCalls: 0 };
@@ -159,6 +182,8 @@ function createHandler({
   }
 
   async function runTask({ chatId, text, userId, conversationId }) {
+    // كل مهمة جديدة ليها تأكيدها الأول، بغض النظر عن اللي قبلها
+    clearQueuedAck(chatId);
     await channels.sendChatAction(chatId, 'typing');
     // رسالة حالة واحدة للمهمة دي. كل خطوة بتعدّلها، والرد النهائي بيروح لوحده
     // في الآخر، فالمخرج النهائي رسالة واحدة.

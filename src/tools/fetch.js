@@ -117,7 +117,7 @@ module.exports = {
     } catch (err) {
       attempts.push(`fetch عادي: ${err.message}`);
       if (err.blocked) {
-        return `الصفحة محجوبة (${url.toString()}). ${attempts.join(' | ')}\n\nممنوع تحاول تكسر الحماية. استخدم browser_open لو محتاج تشوفها بمتصفح حقيقي، ولو المتصفح برضه اتحجب استخدم ask_user وقول لصاحبك إن الموقع رافض الدخول الآلي.`;
+        return `الصفحة محجوبة (${url.toString()}). ${attempts.join(' | ')}\n\nممنوع تحاول تكسر الحماية. استخدم browser_open لو محتاج تشوفها بمتصفح حقيقي، ولو المتصفح برضه اتحجب استخدم ask_user وقولّي إن الموقع رافض الدخول الآلي.`;
       }
     }
 

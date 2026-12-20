@@ -134,7 +134,7 @@ function createAgent(deps) {
           ? `صاحبك رفض التنفيذ.`
           : `التنفيذ متوقف (${gate.reason}).`;
       tasks.recordToolCall({ taskId: task.id, toolName: tool.name, args, risk, ok: false, error: `approval_${gate.reason}`, errorClass: 'approval', ms: 0 });
-      return { text: `لم يتم تنفيذ ${tool.name}. ${reasonText} متكررهاش، قول لصاحبك إن الأداة اتوقفت وقولي إيه البديل.`, ok: false, blocked: true };
+      return { text: `لم يتم تنفيذ ${tool.name}. ${reasonText} متكررهاش، قولّي إن الأداة اتوقفت وقولي إيه البديل.`, ok: false, blocked: true };
     }
 
     // 5) التنفيذ مع مهلة وإعادة محاولة
@@ -397,7 +397,7 @@ function createAgent(deps) {
               logger.warn('agent: الرد فيه مبلغ ومفيش مصدر فيه مبلغ — طلب تأكيد');
               messages.push({
                 role: 'user',
-                content: 'ردك فيه مبلغ (' + unsourced.slice(0, 3).join(' / ') + ')، ومفيش أي أداة في المهمة دي رجّعت مبلغ ولا صاحبك قاله. مفيش دليل على الرقم ده. يا إما تجيبه من مصدر بـread_url أو browser_open، يا إما تقول لصاحبك بصراحة إنك مش قادر توصل للمعلومة ومش هتخمّن.'
+                content: 'ردك فيه مبلغ (' + unsourced.slice(0, 3).join(' / ') + ')، ومفيش أي أداة في المهمة دي رجّعت مبلغ ولا صاحبك قاله. مفيش دليل على الرقم ده. يا إما تجيبه من مصدر بـread_url أو browser_open، يا إما تقولّي بصراحة إنك مش قادر توصل للمعلومة ومش هتخمّن.'
               });
               tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: مبلغ في الرد من غير مصدر', payload: { draft: draft.slice(0, 200) } });
               continue;

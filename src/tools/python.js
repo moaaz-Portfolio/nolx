@@ -8,7 +8,7 @@ const { runProcess, ensureDir } = require('../security/sandbox');
 
 module.exports = {
   name: 'run_python',
-  description: 'تنفيذ كود Python وحفظ مخرجاته. مقفول افتراضياً، وبيطلب موافقة صاحبك قبل التنفيذ.',
+  description: 'تنفيذ كود Python وحفظ مخرجاته. مقفول افتراضياً، وبيطلب موافقتك قبل التنفيذ.',
   risk: 2,
   parameters: {
     type: 'object',
@@ -20,7 +20,7 @@ module.exports = {
   },
   async handler(args, ctx) {
     if (!ctx.config.python.enabled) {
-      return 'تنفيذ Python مقفول. صاحبك لازم يفتحه من .env (PYTHON_ENABLED=1) قبل الاستخدام.';
+      return 'تنفيذ Python مقفول. لازم تفتحه من .env (PYTHON_ENABLED=1) قبل الاستخدام.';
     }
     const dir = ensureDir(ctx.config.storage.sandbox);
     const file = path.join(dir, `script-${Date.now()}.py`);

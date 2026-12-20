@@ -51,7 +51,7 @@ async function openUrl(args, ctx) {
 
     const block = await nav.detectBlock(page);
     if (!block.blocked && status && status >= 400) {
-      return `المتصفح: ${session.engine}\nالرابط: ${page.url()}\nالحالة: ${status}\n\n⚠️ الموقع رجّع ${status} — دي صفحة رفض/حماية مش محتوى. متبنيش عليها حاجة، قول لصاحبك إن الموقع رفض، أو جرّب رابط تاني.`;
+      return `المتصفح: ${session.engine}\nالرابط: ${page.url()}\nالحالة: ${status}\n\n⚠️ الموقع رجّع ${status} — دي صفحة رفض/حماية مش محتوى. متبنيش عليها حاجة، قولّي إن الموقع رفض، أو جرّب رابط تاني.`;
     }
     const summary = await nav.pageSummary(page);
     const head = [

@@ -261,7 +261,7 @@ module.exports = {
     }
 
     if (!all.length) {
-      return `مفيش مصادر: البحث رجع فاضي من كل الطرق. ${failures.length ? 'التفاصيل: ' + failures.join(' | ') + '\n' : ''}يعني مفيش مصدر تتحقق منه دلوقتي — متكتبش بحث ولا أرقام من دماغك. جرّب read_url على رابط انت عارفه أو browser_open على الموقع مباشرة، ولو لسه مفيش، قول لصاحبك إنك مش لاقي مصادر.`;
+      return `مفيش مصادر: البحث رجع فاضي من كل الطرق. ${failures.length ? 'التفاصيل: ' + failures.join(' | ') + '\n' : ''}يعني مفيش مصدر تتحقق منه دلوقتي — متكتبش بحث ولا أرقام من دماغك. جرّب read_url على رابط انت عارفه أو browser_open على الموقع مباشرة، ولو لسه مفيش، قولّي إنك مش لاقي مصادر.`;
     }
     const header = failures.length ? `(فشلت بعض الطرق: ${failures.length})\n\n` : '';
     return header + format(all.slice(0, count * Math.max(1, usedQueries.length)), usedQueries.join(' + '));

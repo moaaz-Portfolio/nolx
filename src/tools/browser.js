@@ -77,8 +77,13 @@ async function openUrl(args, ctx) {
 // كلمات الفعل والاسم الاتنين: "احذف" و"حذف" و"حذف الحساب" كلهم نفس الفعل.
 // القايمة دي مش الحكم الوحيد — العنصر نفسه بيتقرا وقت الضغط (اسمه ودوره)،
 // عشان أي صياغة مش في القايمة تفضل خطر 3 برضه.
-const PAY_INTENT = /(pay|order|buy|checkout|purchase|confirm|delete|remove|transfer|subscribe|payment|ادفع|دفع|اشتري|اشترى|شراء|أكد|تأكيد|احذف|حذف|امسح|مسح|إلغاء|الغاء|تحويل|اشترك|اشتراك|حظر)/i;
-const RISKY_INTENTS = ['pay', 'order', 'buy', 'checkout', 'purchase', 'confirm', 'delete', 'remove', 'transfer', 'subscribe'];
+// الضغط الخطر مش كلمة واحدة: أي حاجة بتبعت باسمه، بتنشر، بتحجز، بتصرف، أو
+// بتمسح. القايمة دي بروكسي — الحكم الحقيقي هو «الضغط ده بيعمل إيه» — بس
+// البروكسي لازم يغطي الأفعال نفسها، مش كلمة «دفع» بس. قبل كده Send واحجز
+// ونشر ومتابعة كانوا بيعدّوا من غير موافقة: البوت بيبعت باسمه ويحجز من غير
+// ما حد يوافق، والبوابة كانت شغالة ومغطية نص الأفعال.
+const PAY_INTENT = /(pay|order|buy|checkout|purchase|confirm|delete|remove|transfer|subscribe|payment|send|submit|post|publish|share|follow|reserve|book|request|invite|apply|accept|ادفع|دفع|اشتري|اشترى|شراء|أكد|تأكيد|احذف|حذف|امسح|مسح|إلغاء|الغاء|تحويل|اشترك|اشتراك|حظر|ابعت|إرسال|ارسال|أرسل|ارسل|انشر|نشر|شارك|مشاركة|متابعة|تابع|اتابع|أتابع|احجز|حجز|اطلب|طلب|سجل|تسجيل|قبول|اقبل|وافق)/i;
+const RISKY_INTENTS = ['pay', 'order', 'buy', 'checkout', 'purchase', 'confirm', 'delete', 'remove', 'transfer', 'subscribe', 'send', 'submit', 'publish', 'post', 'share', 'follow', 'book', 'reserve'];
 
 function clickRisk(args = {}) {
   const intent = String(args.intent || '').toLowerCase();

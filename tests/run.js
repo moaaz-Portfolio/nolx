@@ -4555,6 +4555,21 @@ module.exports = {
     }
   });
 
+  await test('١٣٦. الضغط الخطر بيتحدد بالفعل مش بالكلمة اللي في القايمة: بعت/انشر/احجز/تابع كلهم خطر 3', async () => {
+    const tools = require('../src/tools/browser');
+    const click = tools.find((t) => t.name === 'browser_click');
+    assert.ok(click && typeof click.riskFor === 'function', 'browser_click لازم يكون له riskFor');
+    const verbs = ['Send', 'ارسل', 'ابعت', 'نشر', 'انشر', 'احجز', 'حجز', 'تابع', 'متابعة',
+      'Share', 'Publish', 'Book', 'Reserve', 'Follow', 'Submit', 'Delete', 'حذف', 'ادفع', 'اشتري'];
+    for (const label of verbs) {
+      assert.strictEqual(click.riskFor({ text: label }), 3, `«${label}» عدّى من غير موافقة`);
+    }
+    for (const label of ['التالي', 'المزيد', 'إغلاق', 'Next', 'More']) {
+      assert.ok(click.riskFor({ text: label }) < 3, `«${label}» بقى خطر 3 بالغلط`);
+    }
+    assert.strictEqual(typeof click.riskFor({}), 'number');
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

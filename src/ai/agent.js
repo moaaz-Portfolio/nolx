@@ -16,9 +16,30 @@ const STOPPED_TEXT = 'وقفت زي ما طلبت.';
 function withTimeout(promise, ms, label) {
   let timer;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label}: تعدى الوقت المسموح (${ms}ms)`)), ms);
+    timer = setTimeout(() => {
+      // الرسالة بالعربي زي ما هي، والكود هو اللي التصنيف بيتقرا منه. قبل كده
+      // classifyError كان بيدور على كلمة إنجليزية والرسالة عربية، فالمهلة كانت
+      // بتتحسب "فشل عادي" — والفرق بين الاتنين هو دفعة تانية.
+      const err = new Error(`${label}: تعدى الوقت المسموح (${ms}ms)`);
+      err.code = 'ETIMEDOUT';
+      err.timeout = true;
+      reject(err);
+    }, ms);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+// الفعل اللي اتقتل في النص: مش عارفين حصل ولا لأ. أي حاجة غير "معروف" هنا
+// بتتعامل على إنها مجهولة، مش فاشلة.
+function isUnknownOutcome(err, cls) {
+  if (!err) return false;
+  const msg = String(err.message || err || '');
+  if (err.code === 'ETIMEDOUT' || err.timeout === true) return true;
+  if (cls === 'timeout') return true;
+  if (/\baborted\b|\btimeout\b|ETIMEDOUT/i.test(msg)) return true;
+  // نص المهلة اللي إحنا بنرميه بنفسنا، وأي نسخة عربية منه
+  if (/تعدى\s*الوقت|الوقت\s*المسموح/.test(msg)) return true;
+  return false;
 }
 
 // صورة واحدة في الجولة الواحدة. أكتر من كده = توكنات على الفاضي.
@@ -116,6 +137,18 @@ function createAgent(deps) {
     // 2.5) فعل خطير بدأ ومخلصش: صف النيّة بيفضل مفتوح لو العملية ماتت في النص.
     // مينفعش ننفذ تاني من غير قراره — ده الفرق بين محاولة تانية ودفعة تانية.
     if (risk >= 2) {
+      // صاحبه قال «اعتبره خلص»: الفعل ده متساب ومش بيتنفذ تاني في المهمة دي —
+      // الخطوة بتتعدى، والمهمة تكمّل من غيرها. قبل كده الصف كان بيتقفل بـ
+      // intent_resolved_done والتنفيذ كان بيعيد، يعني «خلص» كانت بتدفع تاني.
+      const settled = db.get(
+        `SELECT id FROM tool_calls WHERE task_id = ? AND tool_name = ? AND args_json = ? AND ok = 0 AND error = 'intent_resolved_done' ORDER BY id DESC LIMIT 1`,
+        [task.id, tool.name, JSON.stringify(args)]
+      );
+      if (settled) {
+        const text = `الفعل ده (${tool.name}) بدأ قبل كده وما اتأكدش إنه خلص، وصاحبه اعتبره خلص (سجل #${settled.id}). مش هينفذ تاني. كمّل من غيره وقول له إيه اللي مشيت فيه.`;
+        tasks.recordToolCall({ taskId: task.id, toolName: tool.name, args, risk, ok: false, error: 'settled_by_owner', errorClass: 'approval', ms: 0 });
+        return { text, ok: false, blocked: true, blockedReason: 'settled_done', settledIntent: settled.id };
+      }
       const dangling = db.get(
         `SELECT id FROM tool_calls WHERE task_id = ? AND tool_name = ? AND args_json = ? AND ok = 0 AND error = 'intent' ORDER BY id DESC LIMIT 1`,
         [task.id, tool.name, JSON.stringify(args)]
@@ -215,7 +248,7 @@ function createAgent(deps) {
       const cls = classifyError(lastError);
       // مهلة أو قتل في النص = النتيجة مش معروفة، مش فشل. لو سجلناها فشل، المحاولة
       // الجاية هتعدي وتعمل العملية مرتين.
-      const unknownOutcome = cls === 'timeout' || /timeout|aborted/i.test(String(lastError.message || ''));
+      const unknownOutcome = isUnknownOutcome(lastError, cls);
       const intentState = unknownOutcome ? 'intent' : null;
       // نفس صف النيّة بيبقى هو سجل المحاولة: صف واحد لكل استدعاء، مش اتنين
       if (intentId) {
@@ -597,4 +630,4 @@ function createAgent(deps) {
   return { run, executeTool };
 }
 
-module.exports = { createAgent, withTimeout, buildToolContent, storableMessage, pruneImages, MAX_IMAGES_PER_TURN, IMAGE_PLACEHOLDER };
+module.exports = { createAgent, withTimeout, isUnknownOutcome, buildToolContent, storableMessage, pruneImages, MAX_IMAGES_PER_TURN, IMAGE_PLACEHOLDER };

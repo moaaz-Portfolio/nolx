@@ -32,6 +32,8 @@ function classifyError(err) {
   const msg = String((err && err.message) || err || '').toLowerCase();
   if (err && err.code === 'ETIMEDOUT') return 'timeout';
   if (msg.includes('aborted') || msg.includes('timeout')) return 'timeout';
+  // رسالة المهلة اللي withTimeout بيرميها بالعربي — قبل كده كانت بتتصنف "مش معروف"
+  if (msg.includes('تعدى الوقت') || msg.includes('الوقت المسموح')) return 'timeout';
   if (msg.includes('401') || msg.includes('403') || msg.includes('unauthorized') || msg.includes('api key')) return 'auth';
   if (msg.includes('429') || msg.includes('rate limit')) return 'rate_limit';
   if (msg.includes('enotfound') || msg.includes('econnrefused') || msg.includes('fetch failed') || msg.includes('network')) return 'network';

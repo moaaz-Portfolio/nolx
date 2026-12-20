@@ -3819,10 +3819,19 @@ module.exports = {
     const copy = require('../src/bot/copy');
     assert.ok(!/مردتش على طلب الموافقة/.test(copy.agent.blockedApproval({ reason: res.blockedReason })), 'مفيش طلب موافقة اتبعت أصلاً');
 
-    // مخرج من الحلقة: لما يقول «اعتبره خلص» الصف بيتقفل، والمرة الجاية بتعدي
+    // «اعتبره خلص» معناها ميتنفذش. الصف بيتقفل، والاستدعاء اللي بعده بيترفض —
+    // قبل كده كان بيعدي وينفذ، فكلمة «خلص» كانت بتدفع تاني.
     store.db.run("UPDATE tool_calls SET error = 'intent_resolved_done' WHERE task_id = ? AND error = 'intent'", [task.id]);
+    const settled = await agent.executeTool({ task, tool, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(ran, 0, '«اعتبره خلص» نفّذت الفعل — ده بالظبط اللي كان بيحصل غلط');
+    assert.strictEqual(settled.blocked, true, 'لازم يترفض مش يتنفذ');
+    assert.strictEqual(settled.blockedReason, 'settled_done', String(settled.text).slice(0, 160));
+    assert.ok(!String(settled.text).includes('دفعت'), 'مفيش تنفيذ: ' + String(settled.text).slice(0, 160));
+
+    // «أعيده» هو الفرع الوحيد اللي بينفذ — مرة واحدة بس
+    store.db.run("UPDATE tool_calls SET error = 'intent_resolved_retry' WHERE task_id = ? AND error = 'intent_resolved_done'", [task.id]);
     const after = await agent.executeTool({ task, tool, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
-    assert.strictEqual(ran, 1, 'بعد القرار لازم الفعل يتنفذ مرة واحدة');
+    assert.strictEqual(ran, 1, 'بعد «أعيده» لازم الفعل يتنفذ مرة واحدة');
     assert.ok(String(after.text).includes('دفعت'), String(after.text).slice(0, 120));
 
     // والنجاح بيقفل صف النيّة: مفيش نيّة مفتوحة تفضل وراه
@@ -3831,6 +3840,34 @@ module.exports = {
     const done = store.db.get("SELECT count(*) AS n FROM tool_calls WHERE task_id = ? AND tool_name = 'pay_invoice' AND ok = 1", [task.id]);
     assert.strictEqual(Number(done.n), 1, 'سجل واحد ناجح لكل استدعاء');
 
+    // ٢) مهلة البوت نفسه (withTimeout) = نتيجة مش معروفة، مش فشل. ده المسار
+    // اللي كان بيسمح بمحاولة تانية تدفع تاني، لأن الرسالة عربية والتصنيف كان
+    // بيدور على كلمة إنجليزية.
+    const slowRan = [];
+    const slowTool = {
+      name: 'slow_pay', risk: 3, description: 'دفع بطيء',
+      schema: { type: 'object', properties: {}, additionalProperties: false },
+      handler: () => new Promise((resolve) => setTimeout(() => { slowRan.push(1); resolve({ text: 'دفعت' }); }, 4000))
+    };
+    const agent2 = createAgent({
+      config: {
+        limits: { toolTimeoutMs: 80, maxSameCallRepeats: 5, maxRetriesPerMethod: 2, maxSteps: 5 },
+        storage: { output: outDir, sandbox: path.join(outDir, 'sandbox') }
+      },
+      logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+      provider: null, registry: { get: () => slowTool }, approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+      tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} },
+      ask: async () => ({ ok: false })
+    });
+    const task2 = store.tasks.create({ chatId: '111', objective: 'ادفع الفاتورة ببطء' });
+    const first = await agent2.executeTool({ task: task2, tool: slowTool, args: { n: 1 }, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(first.ok, false, 'المهلة مش نجاح');
+    const intentRow = store.db.get("SELECT id, error, error_class FROM tool_calls WHERE task_id = ? AND error = 'intent' ORDER BY id DESC LIMIT 1", [task2.id]);
+    assert.ok(intentRow, 'المهلة قفلت صف النيّة كفشل — ده اللي بيسمح بدفعة تانية');
+    const second = await agent2.executeTool({ task: task2, tool: slowTool, args: { n: 1 }, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(second.blocked, true, 'محاولة تانية بعد مهلة لازم تترفض: ' + String(second.text).slice(0, 160));
+    assert.strictEqual(second.blockedReason, 'unknown_outcome', String(second.blockedReason));
+    assert.strictEqual(slowRan.length, 0, 'الفعل اتنفذ رغم إننا مش عارفين نتيجته');
     store.db.close();
   });
 

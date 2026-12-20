@@ -29,17 +29,24 @@ function withTimeout(promise, ms, label) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-// الفعل اللي اتقتل في النص: مش عارفين حصل ولا لأ. أي حاجة غير "معروف" هنا
-// بتتعامل على إنها مجهولة، مش فاشلة.
+// هل نقدر نجزم إن الفعل محصلش؟ الفئات الوحيدة اللي بتقول كده هي اللي بتمنع
+// التنفيذ قبل ما يبدأ: التحقق من الوسائط، رفض الصلاحية، رفض الموقع، مش موجود،
+// حد المعدل، ورفض الموافقة. أي خطأ تاني — مهلة، شبكة، أو أي رسالة أداة رمتها
+// بنفسها — معناه إننا مش عارفين، والفعل الخطير افتراضه «مش معروف» مش «فشل».
+//
+// مش قايمة كلمات: أي استثناء من أداة خطيرة = مفيش نتيجة رجعت = مش معروف، إلا
+// لو الأداة نفسها قالت noEffect:true (يعني اتأكدت إنها ما عملتش حاجة).
+const NO_EFFECT_CLASSES = ['validation', 'auth', 'blocked', 'not_found', 'rate_limit', 'approval'];
+
+function outcomeIsKnown(err, cls) {
+  if (!err) return true;
+  if (err.noEffect === true) return true;
+  return NO_EFFECT_CLASSES.includes(cls);
+}
+
+// للتوافق: أي حاجة مش معروفة بتتعامل على إنها مجهولة.
 function isUnknownOutcome(err, cls) {
-  if (!err) return false;
-  const msg = String(err.message || err || '');
-  if (err.code === 'ETIMEDOUT' || err.timeout === true) return true;
-  if (cls === 'timeout') return true;
-  if (/\baborted\b|\btimeout\b|ETIMEDOUT/i.test(msg)) return true;
-  // نص المهلة اللي إحنا بنرميه بنفسنا، وأي نسخة عربية منه
-  if (/تعدى\s*الوقت|الوقت\s*المسموح/.test(msg)) return true;
-  return false;
+  return !outcomeIsKnown(err, cls);
 }
 
 // صورة واحدة في الجولة الواحدة. أكتر من كده = توكنات على الفاضي.
@@ -248,7 +255,8 @@ function createAgent(deps) {
       const cls = classifyError(lastError);
       // مهلة أو قتل في النص = النتيجة مش معروفة، مش فشل. لو سجلناها فشل، المحاولة
       // الجاية هتعدي وتعمل العملية مرتين.
-      const unknownOutcome = isUnknownOutcome(lastError, cls);
+      // فعل خطير من غير نتيجة = مش معروف. الأفعال المقروءة مش محتاجة الحاجز ده.
+      const unknownOutcome = risk >= 2 && isUnknownOutcome(lastError, cls);
       const intentState = unknownOutcome ? 'intent' : null;
       // نفس صف النيّة بيبقى هو سجل المحاولة: صف واحد لكل استدعاء، مش اتنين
       if (intentId) {
@@ -630,4 +638,4 @@ function createAgent(deps) {
   return { run, executeTool };
 }
 
-module.exports = { createAgent, withTimeout, isUnknownOutcome, buildToolContent, storableMessage, pruneImages, MAX_IMAGES_PER_TURN, IMAGE_PLACEHOLDER };
+module.exports = { createAgent, withTimeout, isUnknownOutcome, outcomeIsKnown, buildToolContent, storableMessage, pruneImages, MAX_IMAGES_PER_TURN, IMAGE_PLACEHOLDER };

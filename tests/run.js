@@ -3844,10 +3844,12 @@ module.exports = {
     // اللي كان بيسمح بمحاولة تانية تدفع تاني، لأن الرسالة عربية والتصنيف كان
     // بيدور على كلمة إنجليزية.
     const slowRan = [];
+    const slowStarts = [];
     const slowTool = {
       name: 'slow_pay', risk: 3, description: 'دفع بطيء',
       schema: { type: 'object', properties: {}, additionalProperties: false },
-      handler: () => new Promise((resolve) => setTimeout(() => { slowRan.push(1); resolve({ text: 'دفعت' }); }, 4000))
+      // بنعد الدخول مش الخروج: «مابدأش» هي اللي مطلوبة، مش «ماكملش»
+      handler: () => { slowStarts.push(1); return new Promise((resolve) => setTimeout(() => { slowRan.push(1); resolve({ text: 'دفعت' }); }, 4000)); }
     };
     const agent2 = createAgent({
       config: {
@@ -3867,11 +3869,70 @@ module.exports = {
     const second = await agent2.executeTool({ task: task2, tool: slowTool, args: { n: 1 }, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
     assert.strictEqual(second.blocked, true, 'محاولة تانية بعد مهلة لازم تترفض: ' + String(second.text).slice(0, 160));
     assert.strictEqual(second.blockedReason, 'unknown_outcome', String(second.blockedReason));
-    assert.strictEqual(slowRan.length, 0, 'الفعل اتنفذ رغم إننا مش عارفين نتيجته');
+    assert.strictEqual(slowStarts.length, 1, 'الأداة اتدخلت أكتر من مرة رغم إننا مش عارفين نتيجتها: ' + slowStarts.length);
+
+    // ٣) أداة بترمي مهلة بكلامها هي، مش من withTimeout. مش قايمة كلمات: أي
+    // استثناء من فعل خطير = مفيش نتيجة = مش معروف، إلا لو قال noEffect.
+    const ownStarts = [];
+    const ownTimeout = {
+      name: 'own_timeout', risk: 3, description: 'مهلة من الأداة نفسها',
+      schema: { type: 'object', properties: {}, additionalProperties: false },
+      handler: () => {
+        ownStarts.push(1);
+        if (ownStarts.length === 1) throw new Error('المتصفح استنى على الصفحة كتير ومردش');
+        return { text: 'دفعت' };
+      }
+    };
+    const agent3 = createAgent({
+      config: {
+        limits: { toolTimeoutMs: 5000, maxSameCallRepeats: 5, maxRetriesPerMethod: 2, maxSteps: 5 },
+        storage: { output: outDir, sandbox: path.join(outDir, 'sandbox') }
+      },
+      logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+      provider: null, registry: { get: () => ownTimeout }, approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+      tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} },
+      ask: async () => ({ ok: false })
+    });
+    const task3 = store.tasks.create({ chatId: '111', objective: 'مهلة الأداة' });
+    const of = await agent3.executeTool({ task: task3, tool: ownTimeout, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(of.ok, false, 'الأداة رمت، مش نجاح');
+    const row3 = store.db.get("SELECT error FROM tool_calls WHERE task_id = ? AND error = 'intent' ORDER BY id DESC LIMIT 1", [task3.id]);
+    assert.ok(row3, 'خطأ الأداة قفل صف النيّة كفشل — المهلة بكلام الأداة لازم تبقى مجهولة');
+    const os2 = await agent3.executeTool({ task: task3, tool: ownTimeout, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(os2.blocked, true, 'محاولة تانية بعد خطأ مش معروف لازم تترفض: ' + String(os2.text).slice(0, 160));
+    assert.strictEqual(ownStarts.length, 1, 'الأداة اتنفذت تاني بعد خطأ مش معروف: ' + ownStarts.length);
+
+    // وأداة بتقول إنها ما عملتش حاجة (noEffect) مسموح تتعاد — التصنيف بالفئة مش بالكلام
+    const safeStarts = [];
+    const noEffectTool = {
+      name: 'no_effect', risk: 3, description: 'اتأكدت إنها ما عملتش حاجة',
+      schema: { type: 'object', properties: {}, additionalProperties: false },
+      handler: () => {
+        safeStarts.push(1);
+        if (safeStarts.length === 1) { const e = new Error('الوسائط ناقصة'); e.noEffect = true; throw e; }
+        return { text: 'دفعت' };
+      }
+    };
+    const agent4 = createAgent({
+      config: {
+        limits: { toolTimeoutMs: 5000, maxSameCallRepeats: 5, maxRetriesPerMethod: 1, maxSteps: 5 },
+        storage: { output: outDir, sandbox: path.join(outDir, 'sandbox') }
+      },
+      logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+      provider: null, registry: { get: () => noEffectTool }, approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+      tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} },
+      ask: async () => ({ ok: false })
+    });
+    const task4 = store.tasks.create({ chatId: '111', objective: 'noEffect' });
+    await agent4.executeTool({ task: task4, tool: noEffectTool, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    const openRow = store.db.get("SELECT count(*) AS n FROM tool_calls WHERE task_id = ? AND error = 'intent'", [task4.id]);
+    assert.strictEqual(Number(openRow.n), 0, 'noEffect كان المفروض يتسجل فشل معروف مش نيّة مفتوحة');
+    const again4 = await agent4.executeTool({ task: task4, tool: noEffectTool, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.ok(!again4.blocked, 'noEffect المفروض يسمح بمحاولة تانية: ' + String(again4.text).slice(0, 120));
     store.db.close();
   });
 
-  await test('١٢٥. سر اتكتب في الشات مبيتخزنش ومبيتبعتش للموديل، وصاحبه بيتبلغ مرة واحدة', async () => {
+  await test('١٢٥. سر اتكتب في الشات مبيتخزنش ومبيتبعتش للموديل، وصاحبه بيتبلغ كل مرة', async () => {
     const { redact } = require('../src/security/secrets');
     const copy = require('../src/bot/copy');
 
@@ -3947,10 +4008,11 @@ module.exports = {
     assert.strictEqual(notices.length, 1, 'إشعار واحد بس: ' + JSON.stringify(sent));
     assert.ok(!notices[0].includes(TOKEN), 'الإشعار نفسه فيه التوكن');
 
-    // ٣) رسالة تانية فيها سر تاني: مفيش إشعار تاني، بس سجل التدقيق بيزيد
-    await handler.handleInbound({ chatKey: chatId, fromId: '111', text: 'والجيت هاب ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 برضه', isOwner: true });
+    // ٣) رسالة تانية فيها سر تاني: إشعار تاني برضه — السكوت عن التانية معناه إنه
+    // بيسرب من غير ما يعرف
+    await handler.handleInbound({ chatKey: chatId, fromId: '111', text: 'ابحث عن الجيت هاب ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 برضه', isOwner: true });
     await sleep(80);
-    assert.strictEqual(sent.filter((t) => t.includes('شيلت من رسالتك')).length, 1, 'الإشعار اتكرر');
+    assert.strictEqual(sent.filter((t) => t.includes('شيلت من رسالتك')).length, 2, 'التانية عدت في سكوت: ' + JSON.stringify(sent.filter((t) => t.includes('شيلت'))));
     const audits = store.db.all("SELECT detail FROM audit_log WHERE action = 'secret.redacted'");
     assert.strictEqual(audits.length, 2, 'كل مرة لازم تتسجل: ' + audits.length);
     for (const a of audits) assert.ok(!String(a.detail).includes(TOKEN) && !String(a.detail).includes('ghp_'), 'السجل فيه قيمة: ' + a.detail);

@@ -93,13 +93,9 @@ function createHandler({
         db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
           [null, 'owner', 'secret.redacted', `أنواع: ${scan.kinds.join('، ')} — القيمة مش مسجلة`, now()]);
       } catch (_) {}
-      const onceKey = `secret_notice:${chatId}`;
-      let told = null;
-      try { told = conversations.getSession(onceKey); } catch (_) {}
-      if (!told) {
-        try { conversations.setSession(onceKey, now()); } catch (_) {}
-        try { await channels.sendMessage(chatId, copy.chat.secretRemoved(scan.kinds)); } catch (_) {}
-      }
+      // كل مرة بيكتب سر بنقوله — مش مرة واحدة في عمر القاعدة. السكوت عن التانية
+      // كان معناه إنه بيسرب تاني من غير ما يعرف.
+      try { await channels.sendMessage(chatId, copy.chat.secretRemoved(scan.kinds)); } catch (_) {}
     }
 
     // صاحبك كتب = أي سؤال كان مستني رد منه بقى اتجاوب.
@@ -110,13 +106,21 @@ function createHandler({
     // نفس الخطوة اللي وقف عندها (نفس مسار المتابعة الموجود).
     // رد على سؤال «أعيد الفعل ولا نعتبره خلص؟» — من غير كده مفيش مخرج من الحلقة
     if (/^(أعيده|عيده|اعيده|أعمله تاني|اعمله تاني|اعمله تانى|خلص|اتعمل|اعتبره خلص|متعملهوش|متعملهاش)$/i.test(text)) {
-      const cur = tasks.current(chatId);
-      const row = cur && db.get("SELECT id FROM tool_calls WHERE task_id = ? AND error = 'intent' ORDER BY id DESC LIMIT 1", [cur.id]);
+      // القرار بيدور على صف النيّة المفتوح في الشات كله، مش على المهمة الحالية
+      // بس: لو المهمة خلصت أو اتقفلت، الكلمة كانت بتقع للتعامل العادي ومفيش
+      // قرار بيتسجل — والحلقة تفضل مفتوحة.
+      let row = null;
+      try {
+        row = db.get(
+          `SELECT tc.id AS id, tc.task_id AS task_id FROM tool_calls tc JOIN tasks t ON t.id = tc.task_id
+           WHERE t.chat_id = ? AND tc.error = 'intent' ORDER BY tc.id DESC LIMIT 1`, [String(chatId)]
+        );
+      } catch (_) {}
       if (row) {
         const again = /^(أعيده|عيده|اعيده|أعمله تاني|اعمله تاني|اعمله تانى)$/i.test(text);
         db.run('UPDATE tool_calls SET error = ? WHERE id = ?', [again ? 'intent_resolved_retry' : 'intent_resolved_done', row.id]);
         await channels.sendMessage(chatId, again ? 'تمام، هعيده مرة واحدة بس.' : 'تمام، اعتبرته خلص ومش هعيده.');
-        return { handled: 'intent_resolved', retry: again, taskId: cur.id };
+        return { handled: 'intent_resolved', retry: again, taskId: row.task_id };
       }
     }
 

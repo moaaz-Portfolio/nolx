@@ -213,6 +213,11 @@ function createAgent(deps) {
       // نتيجة بوابة الموافقة. الأدوات اللي مقفولة افتراضياً (زي run_command)
       // بتقراها عشان موافقة صاحبك على الاستدعاء ده تفتحه، من غير ما تفتح الشل كله.
       approval: { allowed: gate.allowed, reason: gate.reason, approvalId: gate.approvalId || null },
+      // المخاطرة اللي البوابة سمحت بيها فعلاً. الأدوات اللي بتقرر عند التنفيذ
+      // (زي browser_click اللي بيبص على اسم العنصر نفسه) بتقرا الحقل ده.
+      // قبل كده كان مفيش حد بيكتبه، فكل ضغطة خطر 3 كانت بتترفض حتى بعد
+      // الموافقة — يعني الموافقة كانت بتتاخد وبتترمي.
+      approvedRisk: gate.allowed ? Number(risk) || 0 : 0,
       loops: loops || null,
       resume: resume || null,
       asks: asks || null,

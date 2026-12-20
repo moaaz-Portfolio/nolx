@@ -4570,6 +4570,56 @@ module.exports = {
     assert.strictEqual(typeof click.riskFor({}), 'number');
   });
 
+  await test('١٣٧. الموافقة بتوصل للضغطة فعلًا، و/stop بيوقف كل الشغل مش مهمة واحدة', async () => {
+    const { createAgent } = require('../src/ai/agent');
+    const store = openStore(path.join(tmpdir('approve-ctx-'), 'a.db'));
+    const quiet2 = { info() {}, warn() {}, error() {}, debug() {} };
+    let seen = null;
+    const tool = {
+      name: 'clicky', risk: 3, parameters: { type: 'object', properties: {} },
+      handler: (args, ctx) => { seen = ctx; return { text: 'ضغطت' }; }
+    };
+    const out = tmpdir('approve-out-');
+    const mkAgent = (gate) => createAgent({
+      config: { limits: { toolTimeoutMs: 5000, maxSameCallRepeats: 3, maxRetriesPerMethod: 1, maxSteps: 3 }, storage: { output: out, sandbox: path.join(out, 'sb') } },
+      logger: quiet2, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+      provider: null, registry: { get: () => tool }, approvals: { gate: async () => gate },
+      tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} }, ask: async () => ({ ok: false })
+    });
+    const task = store.tasks.create({ chatId: '111', objective: 'ضغطة' });
+    const ok = mkAgent({ allowed: true, reason: 'within_grant', approvalId: 9 });
+    const res = await ok.executeTool({ task, tool, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(res.ok, true, 'الضغطة المفروض تنفذ: ' + String(res.text).slice(0, 120));
+    assert.ok(seen, 'الأداة ما اتنفذتش');
+    assert.strictEqual(Number(seen.approvedRisk), 3, 'الموافقة مش واصلة للأداة: approvedRisk=' + seen.approvedRisk);
+
+    seen = null;
+    const no = mkAgent({ allowed: false, reason: 'denied' });
+    await no.executeTool({ task, tool, args: {}, chatId: '111', risk: 3, counters: { calls: new Map(), toolCalls: 0 } });
+    assert.strictEqual(seen, null, 'أداة اتنفذت والبواية رفضت');
+
+    const store2 = openStore(path.join(tmpdir('stop-all-'), 's.db'));
+    const { createCommands } = require('../src/bot/commands');
+    const commands = createCommands({
+      config: { permissions: {}, limits: {} }, tasks: store2.tasks, facts: store2.facts,
+      conversations: store2.conversations, cost: {}, registry: { list: () => [], get: () => null },
+      recovery: store2.recovery, approvals: { audit() {} }, agent: {}, tg: null, logger: quiet2, progress: null
+    });
+    const t1 = store2.tasks.create({ chatId: '111', objective: 'شغل أول' });
+    const t2 = store2.tasks.create({ chatId: '111', objective: 'شغل تاني' });
+    store2.db.run("INSERT INTO jobs (chat_id, goal, status, created_at, updated_at) VALUES (?,?,?,?,?)",
+      ['111', 'شغل في الخلفية', 'running', new Date().toISOString(), new Date().toISOString()]);
+    const said = await commands.handle('/stop', { chatId: '111', db: store2.db, userId: 1 });
+    assert.ok(String(said).includes('وقفت'), String(said));
+    for (const t of [t1, t2]) {
+      const row = store2.tasks.get(t.id);
+      assert.strictEqual(row.status, 'cancelled', `مهمة ${t.id} لسه ${row.status} — /stop قال وقفتها`);
+    }
+    const job = store2.db.get("SELECT status FROM jobs WHERE chat_id = ? ORDER BY id DESC LIMIT 1", ['111']);
+    assert.strictEqual(job.status, 'cancelled', 'شغل الخلفية فضل شغال بعد /stop');
+    store.db.close(); store2.db.close();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

@@ -82,13 +82,31 @@ function createCommands({ config, tasks, facts, conversations, cost, registry, r
         return copy.commands.newPage;
 
       case '/stop': {
-        const task = tasks.current(chatId);
-        if (!task) return copy.commands.stopNone;
-        // العلم ده هو اللي الحلقة بتقراه. من غيره المهمة كانت بتكمّل شغل
-        // والحالة في قاعدة البيانات بس هي اللي بتتغير.
-        control.cancel(task.id);
-        tasks.setStatus(task.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' });
-        approvals.audit(task.id, 'task.stopped', 'by owner', 'owner');
+        // /stop كان بيوقف «أحدث مهمة» بس، والباقي بيكمّل ويبعت نتايجه — يعني
+        // كان بيقول «وقفتها» وفيه شغل لسه شغال. الكلمة «بس» كانت بتوقف الكل من
+        // زمان؛ هنا نفس الحاجة: كل المهام الشغالة في الشات وكل صفوف الشغل.
+        const running = ctx.db.all(
+          "SELECT id FROM tasks WHERE chat_id = ? AND status IN ('running','waiting','interrupted','paused','blocked')",
+          [String(chatId)]
+        );
+        let jobsStopped = 0;
+        try {
+          const rows = ctx.db.all("SELECT id, task_id FROM jobs WHERE chat_id = ? AND status IN ('queued','running','waiting_on_user','blocked')", [String(chatId)]);
+          for (const j of rows) {
+            ctx.db.run("UPDATE jobs SET status = 'cancelled', last_error = ?, ended_at = ?, updated_at = ? WHERE id = ?",
+              ['اتوقف بأمر من صاحبه', new Date().toISOString(), new Date().toISOString(), j.id]);
+            if (j.task_id) { try { control.cancel(Number(j.task_id)); } catch (_) {} }
+            jobsStopped++;
+          }
+        } catch (_) {}
+        if (!running.length && !jobsStopped) return copy.commands.stopNone;
+        for (const t of running) {
+          // العلم ده هو اللي الحلقة بتقراه. من غيره المهمة كانت بتكمّل شغل
+          // والحالة في قاعدة البيانات بس هي اللي بتتغير.
+          try { control.cancel(t.id); } catch (_) {}
+          tasks.setStatus(t.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' });
+          approvals.audit(t.id, 'task.stopped', 'by owner', 'owner');
+        }
         return copy.commands.stopDone;
       }
 

@@ -375,6 +375,32 @@ function createHandler({
     });
     approvals.audit(null, `reply.${decision.mode}`, `${decision.source} | ${decision.intent} | ${decision.why || ''} | ${decision.ms}ms | ${text.slice(0, 60)}`, 'system');
 
+    // سحب الطلب بيلغي طلب الموافقة نفسه. قبل كده هو يقول «لأ مش عايز أشغل
+    // حاجة» والبوت يرد «واقف مستني موافقتك»، والزرار القديم يفضل شغال وينفذ
+    // الأمر لما يدوسه — يعني الشغل اللي اتلغى بيتنفذ بضغطة على زرار قديم.
+    if (decision.intent === 'withdraw' || (busy === 'approval' && CANCEL_PHRASE.test(text))) {
+      let closed = 0;
+      try {
+        const rows = db.all("SELECT id FROM approvals WHERE chat_id = ? AND status = 'pending'", [String(chatId)]);
+        for (const a of rows) {
+          db.run("UPDATE approvals SET status = 'cancelled' WHERE id = ? AND status = 'pending'", [a.id]);
+          approvals.audit(null, 'approval.withdrawn', `طلب #${a.id} اتقفل بسحب صاحبه`, 'owner');
+          closed++;
+        }
+      } catch (_) {}
+      try {
+        const running = db.all("SELECT id FROM tasks WHERE chat_id = ? AND status IN ('running','waiting','paused','blocked','interrupted')", [String(chatId)]);
+        for (const t of running) {
+          try { control.cancel(t.id); } catch (_) {}
+          tasks.setStatus(t.id, 'cancelled', { last_error: 'اتسحب الطلب' });
+        }
+      } catch (_) {}
+      if (closed) {
+        await channels.sendMessage(chatId, copy.chat.approvalWithdrawn);
+        return { handled: 'approval_withdrawn', closed };
+      }
+    }
+
     if (decision.mode === 'silence') {
       logger.debug(`سكوت (${decision.source}/${decision.why}): ${text.slice(0, 60)}`);
       return { handled: 'silent', why: decision.why, source: decision.source };

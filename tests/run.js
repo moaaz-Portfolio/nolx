@@ -3663,6 +3663,181 @@ module.exports = {
     store.db.close();
   });
 
+  // ------------------------------------------- 99) Helium: التفكير والسعر والمستندات
+  await test('٩٩. Helium: reasoning_effort هو الحقل اللي بيتبعت، والقيمة من اختيار المهمة', async () => {
+    const { createProvider } = require('../src/ai/provider');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'تمام' }]);
+    try {
+      const cfg = {
+        model: {
+          baseUrl: model.baseUrl, apiKey: 'test', name: 'gemini-helium', fallbacks: [],
+          thinking: { level: 'high' }, temperature: 0.3, maxTokens: null, timeoutMs: 8000, extraBody: {}
+        }
+      };
+      const provider = createProvider(cfg, quiet);
+      await provider.chat({ messages: [{ role: 'user', content: 'قول أهلاً' }], thinkingLevel: 'xhigh' });
+      const body = model.state.requests[0].body;
+      assert.strictEqual(body.reasoning_effort, 'xhigh', 'المستوى لازم يتبعت في reasoning_effort');
+      assert.ok(!('temperature' in body), 'Gemini 4 بيتجاهل temperature — مش بنبعته أصلاً');
+      assert.ok(!('thinking_config' in body), 'ممنوع نبعت reasoning_effort وthinking_config مع بعض');
+    } finally {
+      await model.close();
+    }
+  });
+
+  await test('١٠٠. موديل مش بيقبل المستوى: بننزل لأقرب مستوى مدعوم بدل ما ناخد 400', async () => {
+    const { createProvider } = require('../src/ai/provider');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'تمام' }]);
+    try {
+      const cfg = {
+        model: {
+          baseUrl: model.baseUrl, apiKey: 'test', name: 'gemini-4-carbon', fallbacks: [],
+          thinking: { level: 'high' }, temperature: 0.3, maxTokens: null, timeoutMs: 8000, extraBody: {}
+        }
+      };
+      const provider = createProvider(cfg, quiet);
+      // كاربون مبيقبلش xhigh ولا minimal.
+      await provider.chat({ messages: [{ role: 'user', content: 'x' }], thinkingLevel: 'xhigh' });
+      await provider.chat({ messages: [{ role: 'user', content: 'y' }], thinkingLevel: 'minimal' });
+      const [a, b] = model.state.requests.map((r) => r.body.reasoning_effort);
+      assert.strictEqual(a, 'high', 'xhigh على كاربون لازم ينزل high');
+      assert.strictEqual(b, 'low', 'minimal على كاربون لازم ينزل low');
+    } finally {
+      await model.close();
+    }
+  });
+
+  await test('١٠١. مزود مش Gemini: مفيش reasoning_effort ومفيش تدخل في اسم الموديل', async () => {
+    const { createProvider } = require('../src/ai/provider');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'تمام' }]);
+    try {
+      const cfg = {
+        model: {
+          baseUrl: model.baseUrl, apiKey: 'test', name: 'deepseek-flash', fallbacks: [],
+          thinking: { level: 'high' }, temperature: 0.3, maxTokens: null, timeoutMs: 8000, extraBody: {}
+        }
+      };
+      const provider = createProvider(cfg, quiet);
+      const res = await provider.chat({ messages: [{ role: 'user', content: 'x' }] });
+      const body = model.state.requests[0].body;
+      assert.ok(!('reasoning_effort' in body), 'DeepSeek مش بيقبل reasoning_effort');
+      assert.strictEqual(body.temperature, 0.3, 'المزود القديم لسه بياخد temperature');
+      assert.strictEqual(res.model, 'deepseek-flash', 'الرد لازم يقول الموديل اللي اشتغل');
+    } finally {
+      await model.close();
+    }
+  });
+
+  await test('١٠٢. مستوى مش معروف (زي none) مبيتبعتش خالص', async () => {
+    const gemini = require('../src/ai/gemini');
+    assert.strictEqual(gemini.resolveLevel('gemini-helium', 'none').send, false);
+    assert.strictEqual(gemini.resolveLevel('gemini-helium', '').send, false);
+    assert.strictEqual(gemini.resolveLevel('gemini-helium', 'HIGH').level, 'high');
+  });
+
+  await test('١٠٣. اختيار المستوى: أرضية high لأي مهمة فيها أدوات، وminimal مش بتتختار لوحدها', async () => {
+    const gemini = require('../src/ai/gemini');
+    assert.strictEqual(gemini.chooseLevel({ kind: 'agent', hasTools: true }), 'high');
+    assert.strictEqual(gemini.chooseLevel({ kind: 'research', hasTools: true }), 'high');
+    assert.strictEqual(gemini.chooseLevel({ kind: 'casual', hasTools: false }), 'low');
+    assert.strictEqual(gemini.chooseLevel({ kind: 'extract', hasTools: false }), 'medium');
+    // إعداد المستخدم بياخد أولوية، بس الأرضية بتمنع النزول.
+    assert.strictEqual(gemini.chooseLevel({ kind: 'agent', hasTools: true, base: 'low' }), 'high');
+    assert.strictEqual(gemini.chooseLevel({ kind: 'agent', hasTools: true, base: 'xhigh' }), 'xhigh');
+    const chosen = ['casual', 'extract', 'lookup', 'research', 'document', 'agent']
+      .map((k) => gemini.chooseLevel({ kind: k, hasTools: true }));
+    assert.ok(!chosen.includes('minimal'), 'minimal مش بتتختار تلقائي');
+  });
+
+  await test('١٠٤. السعر: المجاني صفر مدفوع + سعر ظل بالأسعار الرسمية، والحد بيعد عليه', async () => {
+    const { createCostTracker } = require('../src/services/cost_tracker');
+    const dir = tmpdir();
+    const store = openStore(path.join(dir, 'agent.db'));
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    try {
+      const baseConfig = {
+        model: { name: 'gemini-helium', tier: 'free', serviceTier: 'standard', thinking: { level: 'high' } },
+        pricing: require('../src/config').PRICING,
+        budget: { dailyUsd: 1, monthlyUsd: 10, alertAt: 0.8, shadowDailyUsd: 1, shadowMonthlyUsd: 10, dailyTokens: 0, dailyRequests: 0 },
+        isPeak: () => false
+      };
+      const free = createCostTracker({ db: store.db, config: baseConfig, logger: quiet });
+      const usage = { prompt_tokens: 1000000, completion_tokens: 1000000, cached_tokens: 0 };
+      const billed = free.record({ model: 'gemini-helium', usage });
+      assert.strictEqual(billed, 0, 'المجاني مش بيدفع');
+      const totals = free.totals(new Date(Date.now() - 86400000).toISOString());
+      // 1M دخل × 1.50 + 1M خرج × 7.50 = 9.00
+      assert.ok(Math.abs(totals.shadow - 9) < 0.0001, `سعر الظل لازم 9$ مش ${totals.shadow}`);
+      const status = free.budgetStatus();
+      assert.strictEqual(status.basis, 'shadow', 'الحد على المجاني بيعد على سعر الظل');
+      assert.ok(status.exceeded, '9$ ظل تعدي حد 1$ — لازم الحد يقف');
+
+      const paidConfig = { ...baseConfig, model: { ...baseConfig.model, tier: 'paid' }, budget: { ...baseConfig.budget, dailyUsd: 100, shadowDailyUsd: 100 } };
+      const dir2 = tmpdir();
+      const store2 = openStore(path.join(dir2, 'agent.db'));
+      try {
+        const paid = createCostTracker({ db: store2.db, config: paidConfig, logger: quiet });
+        const cost = paid.record({ model: 'gemini-helium', usage: { prompt_tokens: 1000000, completion_tokens: 1000000, cached_tokens: 0 } });
+        assert.ok(Math.abs(cost - 9) < 0.0001, `المدفوع 1M+1M لازم 9$ مش ${cost}`);
+        // الكاش بيتسعّر 0.075$ للمليون دخل.
+        const cached = paid.record({ model: 'gemini-helium', usage: { prompt_tokens: 1000000, completion_tokens: 0, cached_tokens: 1000000 } });
+        assert.ok(Math.abs(cached - 0.075) < 0.0001, `الكاش المخزّن لازم 0.075$ مش ${cached}`);
+        // خدمة priority بتضرب السعر (2.70 دخل / 13.50 خرج).
+        const prio = createCostTracker({ db: store2.db, config: { ...paidConfig, model: { ...paidConfig.model, serviceTier: 'priority' } }, logger: quiet });
+        const prioCost = prio.record({ model: 'gemini-helium', usage: { prompt_tokens: 1000000, completion_tokens: 0, cached_tokens: 0 } });
+        assert.ok(Math.abs(prioCost - 2.7) < 0.0001, `priority لازم 2.70$ مش ${prioCost}`);
+      } finally {
+        store2.db.close();
+      }
+    } finally {
+      store.db.close();
+    }
+  });
+
+  await test('١٠٥. المستندات: PDF نصي بيرجع النص المستخرج، مش صور صفحات', async () => {
+    const outDir = tmpdir('dsa-out-');
+    const tools = require('../src/tools/documents');
+    const tool = tools.find((t) => t.name === 'read_document');
+    const config = require('../src/config').load();
+    const ctx = { config: { ...config, storage: { ...config.storage, output: outDir } }, logger: { info() {}, warn() {}, error() {}, debug() {} }, task: { id: 1 }, cost: { record() {} } };
+    const text = 'Invoice 1250 EGP for December services in Cairo.';
+    fs.writeFileSync(path.join(outDir, 'invoice.pdf'), fakes.makePdf([text]));
+    const out = await tool.handler({ filename: 'invoice.pdf' }, ctx);
+    assert.ok(out.includes('Invoice 1250 EGP'), `النص المستخرج مش ظاهر: ${out.slice(0, 200)}`);
+    assert.ok(/توكن/.test(out), 'لازم يقول التكلفة التقريبية بالتوكن');
+    assert.ok(!/صفحات مصوّرة/.test(out), 'ملف فيه نص مش المفروض يتعامل كسكان');
+  });
+
+  await test('١٠٦. المستندات: PDF من غير طبقة نص بيقول الحقيقة وبيقارن تكلفة الصور', async () => {
+    const outDir = tmpdir('dsa-out-');
+    const tool = require('../src/tools/documents').find((t) => t.name === 'read_document');
+    const config = require('../src/config').load();
+    const ctx = { config: { ...config, storage: { ...config.storage, output: outDir } }, logger: { info() {}, warn() {}, error() {}, debug() {} }, task: { id: 1 }, cost: { record() {} } };
+    fs.writeFileSync(path.join(outDir, 'scan.pdf'), fakes.makePdf(['']));
+    const out = await tool.handler({ filename: 'scan.pdf' }, ctx);
+    assert.ok(/مصوّرة/.test(out), `لازم يقول إنها مصوّرة: ${out.slice(0, 300)}`);
+    assert.ok(/560/.test(out), 'لازم يوضح إن الصفحة بتتحسب ~560 توكن');
+  });
+
+  await test('١٠٧. المستندات: نطاق صفحات بيتقرا لوحده والباقي بيتقال', async () => {
+    const outDir = tmpdir('dsa-out-');
+    const tool = require('../src/tools/documents').find((t) => t.name === 'read_document');
+    const config = require('../src/config').load();
+    const ctx = { config: { ...config, storage: { ...config.storage, output: outDir } }, logger: { info() {}, warn() {}, error() {}, debug() {} }, task: { id: 1 }, cost: { record() {} } };
+    fs.writeFileSync(path.join(outDir, 'multi.pdf'), fakes.makePdf([
+      'page one about the first quarter numbers and the Cairo office',
+      'page two about the second quarter numbers and the Alexandria office',
+      'page three about the third quarter numbers and the Giza office'
+    ]));
+    const out = await tool.handler({ filename: 'multi.pdf', from_page: 2, to_page: 2 }, ctx);
+    assert.ok(out.includes('page two'), 'لازم يقرا الصفحة المطلوبة');
+    assert.ok(!out.includes('page one'), 'مش المفروض يقرا اللي قبلها');
+    assert.ok(/الباقي/.test(out), 'لازم يقول إن فيه صفحات ما اتقريتش');
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

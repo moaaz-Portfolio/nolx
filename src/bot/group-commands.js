@@ -35,9 +35,15 @@ function parseJsonObject(text) {
 }
 
 const ORDER_SYSTEM = [
+  'أي طلب من صاحب البوت عن حد في الجروب هو أمر على الجروب، مهما كانت صياغته. شغلتك تحدد الفعل ومين بالظبط، مش تقرر إذا كان الكلام ده أمر ولا لأ.',
+  'نفس الفعل ليه ألفاظ كتير في كلامه، وكلها نفس الأمر: اكرش، اطرده، شيله، طلّعه، مش عايزه هنا، قفل عليه، متعملش له حساب، افرمه. الكلام ده أمثلة على المعنى، مش قايمة تطابق عليها: لو جه لفظ تاني بنفس المعنى، افهمه بنفس الطريقة.',
+  'ونفس الحكاية في الباقي: تحذير (حذره، خد بالك منه، نبهه)، وحظر (احظره، امنعه يكلمني، اقفل حسابه)، وإعدادات الجروب (غير الاسم، غير الوصف، اقفل الكتابة، افتحها، اقبل الطلب، ارفضه، ضيفه).',
+  'الفرق اللي لازم تمسكه: الكلام عن شخص مش أمر. «علي ده راجل محترم» و«محمد اتكلم امبارح» كلام عادي، ترجع {"actions":[]}. الأمر فيه طلب يتعمل حاجة.',
+  'لو مش متأكد بين فعلين (طرد ولا حظر؟)، متختارش لوحدك: رجع {"ask":"السؤال لصاحب البوت"}. طرد غلط مش زي رسالة غلط، مفيش رجوع فيه.',
+  'لو الرسالة فيها منشن لحد غير البوت، ده هو المقصود بالفعل، حتى لو فيه واحد تاني بنفس الاسم في الأعضاء.',
   'بتقرا رسالة مكتوبة في جروب واتساب، ومهمتك تحوّلها لأمر إداري.',
   'الأوامر المتاحة: kick (طرد)، ban (طرد وحظر مع بعض)، block (حظر الرقم)، unblock (فك الحظر)، restrict (تقييد)، revoke (تصفير لينك الدعوة)، mention (منشن)، delete (مسح رسالة)، pin (تثبيت رسالة)، warn (تحذير)، warnings (اعرض التحذيرات)، reset_warn (صفّر تحذيرات)، subject (غيّر اسم الجروب)، description (غيّر وصف الجروب)، photo (غيّر صورة الجروب)، announce (اقفل الكتابة للأدمن)، open_group (افتح الكتابة للكل)، approve_join (اقبل طلب انضمام)، reject_join (ارفض طلب انضمام)، add (ضيف عضو)، invite_link (لينك الدعوة)، join_requests (طلبات الانضمام).',
-  'رجّع JSON بس، بالشكل ده: {"actions":[{"action":"kick","target":"اسم أو رقم"}]}',
+  'رجّع JSON بس، بالشكل ده: {"actions":[{"action":"kick","target":"اسم أو رقم"}]} أو {"ask":"سؤال"} لو محتاج توضيح.',
   'لو الرسالة فيها أكتر من أمر (مثال: "اطرده واعمله منشن") رجّعهم كلهم في نفس المصفوفة.',
   'لو الرسالة مش أمر إداري، رجّع {"actions":[]}.',
   'مهم: target لازم يكون موجود في قايمة الأعضاء اللي تحت. لو مش موجود أو مش واضح، سيب target فاضي — متخمنش اسم.',
@@ -123,17 +129,29 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
     }).join('\n');
   }
 
-  async function parseOrder({ groupJid, text }) {
+  async function parseOrder({ groupJid, text, mentions = [] }) {
+    // الجمل اللي صاحب البوت حدد معناها بنفسه («اطرده» / «احظره» /
+    // «اطرد واحظر») بتتحول لأمر هنا من غير موديل: نفس المعنى كل مرة، ومن غير
+    // ما تستهلك نداء. أي صياغة تانية بتروح للموديل زي الأول.
+    const fixed = parseFixedOrder(text, { tokenize });
+    if (fixed) {
+      log('wa.group.fixed_order', `${fixed.fixed}: ${fixed.actions.map((a) => a.action).join('+')}`);
+      return fixed.actions;
+    }
+
     let list = [];
     try { list = await groups.participants(groupJid); } catch (err) {
       logger.warn('جروب: مش قادر أقرا الأعضاء —', err.message);
     }
     const user = [
       `الأعضاء:\n${memberLines(list) || '(مش قادر أقراهم)'}`,
+      mentions.length ? `المذكور في الرسالة: ${mentions.join('، ')}` : '',
       `الرسالة: ${String(text || '').slice(0, 500)}`
-    ].join('\n\n');
+    ].filter(Boolean).join('\n\n');
     const parsed = await ask(ORDER_SYSTEM, user);
+    if (parsed && parsed.ask) return { ask: String(parsed.ask).slice(0, 200) };
     if (!parsed || !Array.isArray(parsed.actions)) return [];
+    const personActions = new Set(['kick', 'ban', 'block', 'warn', 'add', 'approve_join', 'reject_join']);
     return parsed.actions
       .filter((a) => a && typeof a.action === 'string')
       .map((a) => ({
@@ -141,6 +159,9 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
         target: a.target == null ? '' : String(a.target).trim(),
         text: a.text == null ? '' : String(a.text).trim()
       }))
+      // المنشن هو اللي بيحدد الشخص، مش الاسم: لو فيه منشن واحد غير البوت،
+      // ده المقصود حتى لو فيه واحد تاني بنفس الاسم في الأعضاء.
+      .map((a) => (personActions.has(a.action) && mentions.length === 1 ? { ...a, target: mentions[0] } : a))
       .filter((a) => ACTIONS[a.action] || a.action === 'none')
       .filter((a) => a.action !== 'none');
   }
@@ -267,8 +288,40 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
     return copy.services.groupFailure({ code: bad.code, action: bad.action });
   }
 
-  async function runActions({ groupJid, senderNumber, actions, messageId, quoted }) {
+  // الرد على اللي اتنفذ بيتكتب من الموديل، والحقائق بتروحله كبيانات مش كجملة.
+  // لو الموديل مش موجود، بنرجع للنص الثابت (احتياطي معلّم). ومفيش رد بيقول
+  // نجاح لحاجة فشلت: لو فيه فشل والرد قال "اتنفذ"، بنرمي رد الموديل.
+  async function reportLine({ done, groupName: gname }) {
+    const copy = require('../bot/copy');
+    const facts = done.map((d) => ({
+      action: d.action,
+      ok: d.ok === true,
+      code: d.code || null,
+      target: (d.result && d.result.target && (d.result.target.name || d.result.target.number)) || null
+    }));
+    try {
+      if (!provider || typeof provider.chat !== 'function') throw new Error('no model');
+      const out = await provider.chat({
+        messages: [
+          { role: 'system', content: 'عندك نتيجة عملية اتعملت في جروب واتساب، كبيانات. اكتب سطر واحد بالمصري يقول اللي حصل فعلًا: إيه، ومين، والنتيجة. لو حاجة فشلت قول إنها فشلت ومتقولش إنها تمت. من غير مبالغة ومن غير تنسيق.' },
+          { role: 'user', content: JSON.stringify({ group: gname || '', results: facts }) }
+        ],
+        temperature: 0.4
+      });
+      const text = out && out.message && typeof out.message.content === 'string' ? out.message.content.trim() : '';
+      if (!text) throw new Error('empty');
+      const anyFailed = facts.some((f) => !f.ok);
+      if (anyFailed && /اتنفذ|تم بنجاح|عملتها/.test(text)) throw new Error('claims success');
+      return text.slice(0, 400);
+    } catch (err) {
+      logger.warn('جروب: رد الموديل على النتيجة مش متاح —', err.message);
+      return copy.services.groupDoneFallback({ actions: done.filter((d) => d.ok).map((d) => d.action) });
+    }
+  }
+
+  async function runActions({ groupJid, senderNumber, actions, messageId, quoted, groupName: gname }) {
     const done = await execute({ groupJid, actions, messageId, quoted, senderNumber });
+    const name = gname || '';
     const failure = replyFor(done);
     if (failure) await send(groupJid, failure);
     else {
@@ -305,13 +358,13 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
           lines.push(copy.services.groupWarnReset({ name: t.name || t.number || '' }));
         }
       }
-      if (!lines.length) lines.push(copy.services.groupDone({ actions: done.map((d) => d.action) }));
+      if (!lines.length) lines.push(await reportLine({ done, groupName: name }));
       await send(groupJid, lines.join('\n'));
     }
     return done;
   }
 
-  async function handle({ groupJid, groupName = '', senderJid, senderNumber, senderName, text, quoted, messageId, mentioned = false, replyToBot = false, wakeWord = false }) {
+  async function handle({ groupJid, groupName = '', senderJid, senderNumber, senderName, text, quoted, messageId, mentioned = false, replyToBot = false, wakeWord = false, mentionedJids = [] }) {
     const copy = require('../bot/copy');
     if (!g.enabled) return { ignored: 'disabled' };
     if (!groups.isGroup(groupJid)) return { ignored: 'not_group' };
@@ -359,7 +412,7 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
       }
       if (decision === 'approve') {
         const actions = JSON.parse(pending.payload_json || '[]');
-        const done = await runActions({ groupJid, senderNumber, actions, messageId, quoted });
+        const done = await runActions({ groupJid, senderNumber, actions, messageId, quoted, groupName });
         finish(pending, done.every((d) => d.ok) ? 'done' : 'failed', done);
         return { handled: 'approved', id: pending.id, done };
       }
@@ -368,13 +421,24 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
     }
 
     // 3) تحويل الرسالة لأمر
+    // أرقام اللي اتعمل لهم منشن في الرسالة (غير البوت): بتحدد الشخص المستهدف.
+    let mentionedNumbers = [];
+    if (Array.isArray(mentionedJids) && mentionedJids.length) {
+      let botNumber = '';
+      try { botNumber = groups.numberIn(await groups.botJid()); } catch (_) {}
+      mentionedNumbers = mentionedJids.map((j) => groups.numberIn(j)).filter((n) => n && n !== botNumber);
+    }
     let actions = [];
     try {
-      actions = await parseOrder({ groupJid, text: body });
+      actions = await parseOrder({ groupJid, text: body, mentions: mentionedNumbers || [] });
     } catch (err) {
       logger.warn('جروب: مش قادر أفهم الأمر —', err.message);
       await send(groupJid, copy.services.groupCantRead());
       return { handled: 'unreadable' };
+    }
+    if (actions && actions.ask) {
+      await send(groupJid, copy.services.groupNeedClarify({ question: actions.ask }));
+      return { handled: 'clarify', question: actions.ask };
     }
     if (!actions.length) {
       audit(senderNumber, 'wa.group.not_an_order', body.slice(0, 120));
@@ -402,7 +466,7 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
       return { handled: 'confirm_requested', id, actions };
     }
 
-    const done = await runActions({ groupJid, senderNumber, actions, messageId, quoted });
+    const done = await runActions({ groupJid, senderNumber, actions, messageId, quoted, groupName });
     return { handled: 'done', done };
   }
 

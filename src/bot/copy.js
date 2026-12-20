@@ -465,6 +465,11 @@ const services = {
     const lines = rows.map((r) => `• ${r.name || r.number || 'عضو'} — ${r.count}`);
     return ['التحذيرات في الجروب:', ...lines].join('\n');
   },
+  groupNeedClarify: ({ question = '' } = {}) => `محتاج توضيح قبل ما أعمل حاجة: ${question}`,
+  // الاحتياطي لما الموديل ما يردش: نفس المعلومات بصيغة ثابتة، ومعلّم إنه احتياطي.
+  groupDoneFallback: ({ actions = [] } = {}) => (actions.length
+    ? `اتنفذ: ${actions.map((a) => GROUP_VERBS[a] || a).join('، ')}.`
+    : 'مفيش حاجة اتنفذت.'),
   groupDone: ({ actions = [] } = {}) => `اتنفذ: ${actions.map((a) => GROUP_VERBS[a] || a).join('، ')}.`,
   groupFailure: ({ code = '', candidates = null } = {}) => {
     const base = GROUP_FAILURES[String(code || '')] || 'مش قادر أنفذ الطلب ده، ومفيش حاجة اتعملت.';
@@ -528,6 +533,8 @@ const SAMPLES = {
   'services.scheduledDone': { text: 'خلصت' },
   'services.groupConfirmRequest': { actions: [{ action: 'kick', target: 'محمد' }], minutes: 2 },
   'services.groupDone': { actions: ['kick', 'mention'] },
+  'services.groupDoneFallback': { actions: ['kick'] },
+  'services.groupNeedClarify': { question: 'أطرده ولا أحظره؟' },
   'services.groupInviteLink': { link: 'https://chat.whatsapp.com/XXXX' },
   'services.groupInviteSent': { hasLink: true },
   'services.groupInviteNotSent': {},

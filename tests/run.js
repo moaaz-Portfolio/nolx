@@ -5857,6 +5857,12 @@ module.exports = {
         modelCalls.push(messages);
         const sys = String(((messages || [])[0] || {}).content || '');
         if (sys.includes('مستني تأكيد')) return { message: { content: '{"decision":"approve"}' } };
+        // رد على نتيجة العملية: الموديل بيكتبه، والاختبار بيقدر يغيّره.
+        if (sys.includes('عندك نتيجة عملية')) {
+          const facts = JSON.parse(messages[1].content);
+          const text = h.reportReply ? h.reportReply(facts) : 'اتنفذ اللي طلبته في الجروب.';
+          return { message: { content: text } };
+        }
         return { message: { content: h.reply(messages) } };
       }
     };
@@ -6368,6 +6374,52 @@ module.exports = {
     h.reply = () => JSON.stringify({ actions: [{ action: 'join_requests' }] });
     await order('فيه طلبات انضمام؟', 'AD4');
     assert.ok(h.sent.some((x) => x.text.includes('201000000007')), 'طلبات الانضمام مش ظاهرة: ' + JSON.stringify(h.sent.slice(-2)));
+    h.store.db.close();
+    h.wa.stop();
+  });
+
+  await test('١٨٣. الأمر بيتفهم من معناه: المنشن هو الهدف، والرد على النتيجة بيتكتب من الحقائق', async () => {
+    const { ORDER_SYSTEM } = require('../src/bot/group-commands');
+    for (const w of ['اكرش', 'اطرده', 'شيله', 'مش عايزه هنا', 'قفل عليه', 'متعملش له حساب']) {
+      assert.ok(ORDER_SYSTEM.includes(w), 'مثال ناقص في البرومبت: ' + w);
+    }
+    assert.ok(ORDER_SYSTEM.includes('راجل محترم'), 'مفيش مثال سلبي (كلام عن شخص مش أمر)');
+    assert.ok(ORDER_SYSTEM.includes('"ask"'), 'مفيش مسار سؤال لو مش متأكد');
+
+    const h = groupFixture({
+      members: [
+        { id: `${WA_BOT}@s.whatsapp.net`, admin: 'admin', name: 'NOLX' },
+        { id: `${WA_OWNER}@s.whatsapp.net`, admin: null, name: 'أنا' },
+        { id: '201000000002@s.whatsapp.net', admin: null, name: 'محمد' },
+        { id: '201000000005@s.whatsapp.net', admin: null, name: 'محمد' }
+      ]
+    });
+    await h.wa.start();
+    h.reply = () => JSON.stringify({ actions: [{ action: 'kick', target: 'محمد' }] });
+    h.reportReply = () => 'شلت محمد اللي انت قصدته من الجروب.';
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({
+      from: WA_GROUP, text: 'اكرش محمد', id: 'MK1', participant: `${WA_OWNER}@s.whatsapp.net`,
+      mentions: [`${WA_BOT}@s.whatsapp.net`, '201000000005@s.whatsapp.net']
+    })] });
+    await sleep(300);
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({
+      from: WA_GROUP, text: 'أيوه', id: 'MK2', participant: `${WA_OWNER}@s.whatsapp.net`,
+      quotedId: 'BOT-MSG-21', quotedParticipant: `${WA_BOT}@s.whatsapp.net`
+    })] });
+    await sleep(400);
+    const removed = h.fake.state.groupOps.filter((o) => o.action === 'remove');
+    assert.strictEqual(removed.length, 1, 'الطرد ما اتنفذش: ' + JSON.stringify(h.fake.state.groupOps));
+    assert.deepStrictEqual(removed[0].ids, ['201000000005@s.whatsapp.net'], 'الهدف جه من الاسم مش من المنشن');
+    assert.ok(h.sent.some((x) => x.text.includes('شلت محمد اللي انت قصدته')), 'الرد مش متولّد من الحقائق: ' + JSON.stringify(h.sent.slice(-2)));
+
+    h.reply = () => JSON.stringify({ actions: [{ action: 'kick', target: 'أدمن تاني' }] });
+    h.reportReply = () => 'اتنفذ طرد أدمن تاني.';
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'اطرد أدمن تاني', id: 'MK3', participant: `${WA_OWNER}@s.whatsapp.net`, mentions: [`${WA_BOT}@s.whatsapp.net`] })] });
+    await sleep(300);
+    h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text: 'أيوه', id: 'MK4', participant: `${WA_OWNER}@s.whatsapp.net`, quotedId: 'BOT-MSG-22', quotedParticipant: `${WA_BOT}@s.whatsapp.net` })] });
+    await sleep(400);
+    const last = h.sent[h.sent.length - 1];
+    assert.ok(!last.text.includes('اتنفذ'), 'الرد ادّعى نجاح على فشل: ' + last.text);
     h.store.db.close();
     h.wa.stop();
   });

@@ -295,7 +295,9 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
               messageId: key.id || null,
               quoted: quotedOf(msg),
               mentioned: addressed.mentioned,
-              replyToBot: addressed.replyToBot
+              replyToBot: addressed.replyToBot,
+              mentionedJids: (contextOf(msg).mentionedJid || []).map((j) => normalize(j)),
+              wakeWord
             });
           }
           continue;

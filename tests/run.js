@@ -3229,6 +3229,10 @@ module.exports = {
   });
 
   await test('٩٨. بحث بمصدر: الرد بيوصل ومعاه الرابط اللي من الأداة', async () => {
+    // التيست ده بيفتح صفحة حقيقية. من غير درايفر الأداة بتفشل، ومفيش نتيجة
+    // أداة، فحارس الادعاء بيرفض الرد صح — والمفروض يتخطى بسبب المتصفح مش
+    // يفشل كأن الكود بايظ (وده اللي حصل في جوب الـtests في الـCI).
+    requireBrowser();
     const site = await fakes.startTestSite();
     const tg = await fakes.startFakeTelegram();
     const model = await fakes.startFakeModel([({ messages }) => {

@@ -11162,6 +11162,53 @@ module.exports = {
     assert.ok(!fs.existsSync(path.join(dir, 'out', 'sites', 'x')), 'عضو الجروب عمل مشروع');
   });
 
+  // ------------------------- ٣١٤) صورة الصفحة بترجع للموديل كصورة
+  await test('٣١٤. project_screenshot: الصفحة اللي بناها بترجع للموديل صورة يشوفها، وبالعرض اللي طلبه', async () => {
+    const manager = require('../src/browser/manager');
+    const projectTools = require('../src/tools/project');
+    const byName = Object.fromEntries(projectTools.map((t) => [t.name, t]));
+    const dir = tmpdir('shot-');
+    const h = captureHarness({
+      tools: projectTools,
+      script: [callMsg('c1', 'project_screenshot', { project: 'shot', width: 375 }), sayMsg('شوفت الصورة.')],
+      dir
+    });
+    const ctx = { config: h.config, chatId: '111', channel: 'telegram', role: 'owner', task: { id: 1 }, logger: { debug() {} } };
+    await byName.project_create.handler({ name: 'shot' }, ctx);
+    await byName.project_write.handler({ project: 'shot', files: [{ path: 'index.html', content: '<h1>سوق النيل</h1>' }] }, ctx);
+
+    // صفحة وهمية: بنسجل العرض والرابط، وبترجّع بايتات صورة
+    const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489', 'hex');
+    const viewports = [];
+    let visited = null;
+    const orig = manager.getSession;
+    manager.getSession = async () => ({
+      context: null,
+      page: {
+        setViewportSize: async (v) => { viewports.push(v); },
+        goto: async (u) => { visited = u; },
+        screenshot: async () => png
+      }
+    });
+    try {
+      const task = h.store.tasks.create({ chatId: '111', objective: 'بص على الصفحة', grantLevel: 3 });
+      await h.agent.run({ task, chatId: '111', userText: 'بص على الصفحة' });
+    } finally {
+      manager.getSession = orig;
+    }
+    assert.deepStrictEqual(viewports[0], { width: 375, height: 900 }, 'العرض اللي طلبه ماتظبطش: ' + JSON.stringify(viewports));
+    assert.ok(visited && /^http:\/\/127\.0\.0\.1:\d+\/index\.html$/.test(visited), 'مفتحش صفحة المعاينة: ' + visited);
+    const toolMessages = (h.seen[1] || []).filter((m) => m.role === 'tool').map((m) => m.content);
+    assert.ok(toolMessages.length, 'مفيش نتيجة أداة وصلت للموديل');
+    assert.ok(toolMessages.some((c) => c.includes('data:image/png;base64')), 'الصورة ماوصلتش للموديل كصورة: ' + toolMessages.join(' ').slice(0, 300));
+    const shots = fs.readdirSync(h.config.storage.output).filter((f) => /^project-shot-.*\.png$/.test(f));
+    assert.strictEqual(shots.length, 1, 'الصورة مااتحفظتش على القرص');
+    // والملف نفسه صورة حقيقية اتحفظت للموديل
+    const saved = fs.readFileSync(path.join(h.config.storage.output, shots[0]));
+    assert.ok(saved.equals(png), 'الملف المحفوظ مش الصورة اللي اتاخدت');
+    require('../src/sites/preview').stopAll();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

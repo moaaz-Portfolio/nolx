@@ -19,6 +19,9 @@ const { runProcess } = require('../security/sandbox');
 const { truncate } = require('../utils/text');
 const store = require('../sites/store');
 const preview = require('../sites/preview');
+const manager = require('../browser/manager');
+const imageLib = require('../browser/image');
+const { scopeOf } = require('../state/chat-state');
 
 const RUNTIMES = ['node', 'python'];
 const MAX_RUN_MS = 60000;
@@ -37,6 +40,22 @@ function bytesLabel(n) {
   if (!Number.isFinite(v)) return '';
   if (v < 1024) return `${v} بايت`;
   return `${Math.round(v / 102.4) / 10} كيلو`;
+}
+
+// صورة الصفحة للموديل: اللقطة بترجع له كصورة هو بيشوفها، مش وصف ليها.
+// من غير كده الموديل بيحكم على شغله من النص اللي كتبه هو — وده اللي بيخلي
+// التصميم يطلع ضعيف ومحدش شايفه.
+async function shotForModel(session, buffer, ctx) {
+  const vision = (ctx.config && ctx.config.vision) || {};
+  if (vision.enabled === false) return null;
+  try {
+    if (session && session.context) {
+      const shot = await imageLib.toModelDataUri(session.context, buffer, vision);
+      if (shot) return { dataUri: shot.uri, mediaType: 'image/jpeg', width: shot.width, height: shot.height };
+    }
+  } catch (_) { /* بنكمل بالصورة الخام */ }
+  if (buffer.length > 1.5 * 1024 * 1024) return null;
+  return { dataUri: `data:image/png;base64,${buffer.toString('base64')}`, mediaType: 'image/png' };
 }
 
 module.exports = [
@@ -217,6 +236,51 @@ module.exports = [
         if (text) return `مرفوض: ${text}`;
         throw err;
       }
+    }
+  },
+  {
+    name: 'project_screenshot',
+    description: 'ياخد صورة للصفحة اللي بناها في المشروع ويرجّعها لك كصورة تشوفها بعينك. استخدمها بعد كل تعديل وقبل ما تقول إن الصفحة خلصت — وبالعرض التلاتة (٣٧٥ و٧٦٨ و١٤٤٠) عشان تشوف الموبايل مع الديسك.',
+    risk: 1,
+    parameters: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', minLength: 1, maxLength: 40, description: 'اسم المشروع' },
+        path: { type: 'string', maxLength: 200, description: 'مسار الصفحة جوه المشروع (افتراضي index.html)' },
+        width: { type: 'integer', minimum: 320, maximum: 1920, description: 'عرض الشاشة بالبكسل (٣٧٥ موبايل، ٧٦٨ تابلت، ١٤٤٠ ديسك)' },
+        height: { type: 'integer', minimum: 400, maximum: 4000, description: 'ارتفاع الشاشة بالبكسل (افتراضي ٩٠٠)' },
+        full_page: { type: 'boolean', description: 'الصفحة كلها في لقطة واحدة بدل الشاشة الأولى' }
+      },
+      required: ['project']
+    },
+    async handler(args, ctx) {
+      let dir;
+      try {
+        dir = store.requireProject(ctx.config, args.project);
+      } catch (err) {
+        const text = refusal(err);
+        if (text) return `مرفوض: ${text}`;
+        throw err;
+      }
+      const { url } = await preview.start(dir);
+      const target = url.replace(/\/$/, '') + '/' + String(args.path || 'index.html').replace(/^\/+/, '');
+      const session = await manager.getSession(ctx.config, ctx.logger, scopeOf({ chatId: ctx.chatId, channel: ctx.channel }));
+      const page = session.page;
+      if (args.width || args.height) {
+        await page.setViewportSize({ width: Number(args.width) || 1440, height: Number(args.height) || 900 });
+      }
+      await page.goto(target, { waitUntil: 'load', timeout: Number((ctx.config.browser && ctx.config.browser.timeoutMs) || 30000) });
+      const buffer = await page.screenshot({ fullPage: args.full_page !== false });
+      const file = path.join(ctx.config.storage.output, `project-${path.basename(dir)}-${Date.now()}.png`);
+      fs.writeFileSync(file, buffer);
+      const img = await shotForModel(session, buffer, ctx);
+      const out = {
+        text: `صورة ${args.project}${args.width ? ` بعرض ${args.width}` : ''}: ${target}\nالصورة جاية لك تحت — بص عليها: المقاسات، المسافات، والمحتوى باين ولا لأ.`
+      };
+      out.photos = [file];
+      if (img) out.images = [img];
+      else out.text += '\n(الصورة اتحفظت بس مش هتوصل لك كصورة — قول لصاحبه يفتحها.)';
+      return out;
     }
   }
 ];

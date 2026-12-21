@@ -23,12 +23,21 @@ module.exports = [
       required: ['filename', 'content']
     },
     async handler(args, ctx) {
-      const safeName = String(args.filename).replace(/[\\/:*?"<>|]/g, '_');
+      // المسارات المتداخلة بتفضل متداخلة: assets/css/site.css ملف جوه فولدر،
+      // مش assets_css_site.css. قبل كده الشرطة المايلة كانت بتتحول لـ«_»،
+      // فالموقع بيتبني بروابط لملفات مش موجودة، والأداة تقول «كتبت».
+      const raw = String(args.filename).replace(/\\/g, '/').trim();
+      const parts = raw.split('/')
+        .filter((p) => p && p !== '.' && p !== '..')
+        .map((p) => p.replace(/[:*?"<>|]/g, '_'));
+      if (!parts.length) return { error: 'اسم ملف مش صالح' };
+      const safeName = parts.join('/');
       const target = resolveSafe(ctx.config.storage.output, safeName);
       ensureDir(path.dirname(target));
       fs.writeFileSync(target, args.content, 'utf8');
       const size = Buffer.byteLength(args.content, 'utf8');
-      const out = { text: `كتبت الملف: ${path.basename(target)} (${size} بايت) في ${ctx.config.storage.output}` };
+      const changed = safeName !== raw;
+      const out = { text: `كتبت الملف: ${safeName} (${size} بايت) في ${ctx.config.storage.output}${changed ? ` — الاسم اتظبط من «${raw}» عشان الحروف الممنوعة` : ''}` };
       if (args.send_to_telegram) out.documents = [target];
       return out;
     }

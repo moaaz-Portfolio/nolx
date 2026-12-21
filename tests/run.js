@@ -3913,6 +3913,23 @@ module.exports = {
     assert.ok(r.unverified.some((u) => u.kind === 'transfer'), 'المبلغ من كلامه اتقري كدليل تحويل: ' + JSON.stringify(r));
   });
 
+  await test('٣٠٩. write_file بيسيب المسارات متداخلة، ومبيقولش «كتبت» على مسار غيّره', async () => {
+    const files = require('../src/tools/files');
+    const writeTool = files.find((t) => t.name === 'write_file');
+    assert.ok(writeTool, 'أداة write_file مش موجودة');
+    const dir = tmpdir('nested-write-');
+    const ctx = { config: { storage: { output: dir } }, task: { id: 1 } };
+    const res = await writeTool.handler({ filename: 'assets/css/site.css', content: 'body{color:red}' }, ctx);
+    const fs = require('fs');
+    const p = require('path');
+    assert.ok(fs.existsSync(p.join(dir, 'assets/css/site.css')), 'المسار المتداخل اتحول: ' + JSON.stringify(res));
+    assert.ok(!fs.existsSync(p.join(dir, 'assets_css_site.css')), 'الملف اتسطّح برضه');
+    assert.ok(String(res.text).includes('assets/css/site.css'), 'الرد مش بيقول المسار الحقيقي: ' + res.text);
+    // اسم فيه حرف ممنوع: الرد بيقول إن الاسم اتغيّر
+    const res2 = await writeTool.handler({ filename: 'a:b.txt', content: 'x' }, ctx);
+    assert.ok(/اتظبط|اتغير|غيّر/.test(String(res2.text)), 'الاسم اتغيّر في السكوت: ' + res2.text);
+  });
+
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';

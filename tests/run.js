@@ -11745,6 +11745,47 @@ process.exit(1);
   for (const r of results) {
     if (r.status !== 'PASS') console.log(`${r.status}: ${r.name} — ${r.note || ''}`);
   }
+  await test('٣٣٦. الفحص البصري: موديل تاني بيبص على الصورة، ولو مش متاح بيقول كده', async () => {
+    const vision = require('../src/ai/vision');
+    const dir = tmpdir('vision-');
+    const png = path.join(dir, 'shot.png');
+    fs.writeFileSync(png, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.alloc(3000, 7)]));
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'الشكل سليم. العنوان كبير شوية.' }]);
+    const cfg = (visionBits) => ({
+      model: { baseUrl: model.baseUrl, apiKey: 'k', name: 'main-model', temperature: 0.1, timeoutMs: 8000 },
+      vision: visionBits
+    });
+    try {
+      // الفحص بيشتغل بموديل نظر منفصل، والنص بيرجع
+      const out = await vision.review({ file: png, brief: 'صفحة سوق', config: cfg({ model: 'vision-test', baseUrl: model.baseUrl, apiKey: 'k' }), logger: quiet });
+      assert.strictEqual(out.ok, true, 'الفحص مارجعش نص: ' + JSON.stringify(out));
+      assert.ok(String(out.text).includes('الشكل سليم'), 'نص الفحص مش راجع: ' + out.text);
+      assert.strictEqual(out.model, 'vision-test', 'الفحص مشي على موديل تاني: ' + out.model);
+
+      // مفيش موديل نظر → بيقول كده، مش بيسكت ومش بيدّعي إنه بص
+      const none = await vision.review({ file: png, brief: 'x', config: cfg({}), logger: quiet });
+      assert.strictEqual(none.ok, false, 'من غير موديل نظر الفحص قال إنه نجح');
+      assert.ok(String(none.reason).includes('موديل نظر'), 'السبب مش واضح: ' + none.reason);
+
+      // صورة فاضية → بيقول فاضية، مش «تمام»
+      const blank = path.join(dir, 'blank.png');
+      fs.writeFileSync(blank, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      const b = await vision.review({ file: blank, brief: 'x', config: cfg({ model: 'vision-test', baseUrl: model.baseUrl, apiKey: 'k' }), logger: quiet });
+      assert.strictEqual(b.ok, false, 'الصورة الفاضية عدّت كأنها اتفحصت');
+      assert.ok(String(b.reason).includes('فاضية'), 'الصورة الفاضية مش مسمّاة: ' + b.reason);
+
+      // مزوّد واقع → فشل واضح، مش نجاح صامت
+      const deadCfg = cfg({ model: 'vision-test', baseUrl: 'http://127.0.0.1:1', apiKey: 'k' });
+      deadCfg.model.timeoutMs = 1200;
+      const dead = await vision.review({ file: png, brief: 'x', config: deadCfg, logger: quiet });
+      assert.strictEqual(dead.ok, false, 'المزوّد الواقع عدّى');
+      assert.ok(/فشل|مش متاح/.test(String(dead.reason)), 'سبب الفشل مش مفهوم: ' + dead.reason);
+    } finally {
+      await model.close();
+    }
+  });
+
   // في الـCI: SKIP مش أخضر. اختبار ماقاسش حاجة ماينفعش يعدّي البوابة.
   // الوضع الصارم: كل SKIP فشل، إلا skip المتصفح في جوب مالوش متصفح — ده
   // بيغطيه جوب الـbrowser-tests. أي skip تاني معناه اختبار ماقاسش حاجة.

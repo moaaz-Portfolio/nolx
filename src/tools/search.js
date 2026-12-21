@@ -190,6 +190,37 @@ function queryVariants(q) {
 
 // حكم الملاءمة من الموديل: هو اللي يقرا الطلب والنتايج ويقول أنهي واحدة ليها
 // علاقة. مطابقة الكلمات بقت احتياطي لما النداء يفشل (أو مفيش مزود).
+// إعادة صياغة الاستعلام قبل البحث: طلب صاحبه بالعربي بيوصل للمحرك زي ما هو،
+// والكلام الزايد بيغرق الكلمة التقنية، والاستعلام العربي بيتقفل على منطقة عربية.
+// التحويل بيحصل قبل البحث، مرة واحدة، وبلغة المصادر.
+const QUERY_REWRITE_MARKER = 'SEARCH_QUERY_V1';
+
+async function rewriteQueries({ query, ctx }) {
+  const text = String(query || '');
+  if (!ctx || !ctx.provider || !/[\u0600-\u06FF]/.test(text)) return null;
+  try {
+    const res = await ctx.provider.chat({
+      tools: [],
+      messages: [
+        { role: 'system', content: `${QUERY_REWRITE_MARKER}\nإنت بتحوّل طلب صاحبه لاستعلامات بحث. طلبه بالعربي، والمصادر اللي هو عايزها غالبًا مش عربية. رجّع من ١ لـ٣ استعلامات قصيرة باللغة اللي المصادر بها — الأسماء والمصطلحات التقنية بتفضل زي ما هي بالحروف اللاتينية، والكلام الزايد بيتشال. لو الطلب هاتلي ريبوهات او مشاريع او كود، ضيف تلميح الموقع github.com. ممنوع تخترع اسم أو معلومة مش في طلبه. رد بـJSON بس: {"queries":["...","..."]}` },
+        { role: 'user', content: `الطلب: ${text}` }
+      ]
+    });
+    const raw = String((res && res.message && res.message.content) || '');
+    const m = /\{[\s\S]*\}/.exec(raw);
+    if (!m) return null;
+    const obj = JSON.parse(m[0]);
+    if (!Array.isArray(obj.queries)) return null;
+    const out = obj.queries
+      .map((q) => String(q == null ? '' : q).trim())
+      .filter((q) => q.length >= 2 && q.length <= 400)
+      .slice(0, 3);
+    return out.length ? out : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 const RELEVANCE_MARKER = 'SEARCH_RELEVANCE_V1';
 
 async function modelRelevance({ results, query, ctx }) {
@@ -244,6 +275,8 @@ function fallbackRelevance({ results, query, usedQueries }) {
 
 module.exports = {
   modelRelevance,
+  rewriteQueries,
+  QUERY_REWRITE_MARKER,
   RELEVANCE_MARKER,
   setRelevanceFallback,
   resetRelevanceFallback,
@@ -269,7 +302,12 @@ module.exports = {
   },
   async handler(args, ctx) {
     const count = Math.min(10, Math.max(1, args.count || ctx.config.search.count || 5));
-    const queries = [args.query, ...(args.extra_queries || [])].filter(Boolean).slice(0, 4);
+    // طلب عربي: بيتحوّل لاستعلامات بلغة المصادر قبل البحث. الأصل بيفضل آخر
+    // بديل، فلو التحويل وقع أو رجع فاضي البحث بيكمل زي ما كان.
+    const rewritten = await rewriteQueries({ query: args.query, ctx });
+    const queries = (rewritten
+      ? [...rewritten, args.query, ...(args.extra_queries || [])]
+      : [args.query, ...(args.extra_queries || [])]).filter(Boolean).slice(0, 4);
     const all = [];
     const seen = new Set();
     const failures = [];

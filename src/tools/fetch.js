@@ -165,13 +165,38 @@ async function saveFromNetwork({ url, filename, allowedHosts = [], outputDir, ma
     }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const type = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    const buf = Buffer.from(await res.arrayBuffer());
-    // السقف بيتقاس على اللي وصل فعلًا، وبنرفض صريح بدل ما نقصّ الملف في السكوت.
-    if (buf.length > maxBytes) {
-      const err = new Error(`الملف أكبر من السقف: ${buf.length} بايت (الحد ${maxBytes})`);
+    const tooBig = (size) => {
+      const err = new Error(`الملف أكبر من السقف: ${size} بايت (الحد ${maxBytes})`);
       err.tooBig = true;
-      throw err;
+      return err;
+    };
+    // السقف على طول، قبل ما البايتات تتحمّل في الذاكرة: content-length لو
+    // السيرفر باعته، وبعده عدّاد على القراءة المتدفقة (سيرفرات كتير مابتـبعتش
+    // الطول)، وآخر سطر بعد التجميع. الفحص بعد التجميع لوحده بيحمّل ملف بحجم
+    // جيجا في الرام قبل ما يرفضه — يعني العملية بتموت بدل ما ترفض.
+    const declared = Number(res.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > maxBytes) throw tooBig(declared);
+    let buf;
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const chunks = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value && value.length ? value.length : 0;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch (_) {}
+          throw tooBig(total);
+        }
+        chunks.push(Buffer.from(value));
+      }
+      buf = Buffer.concat(chunks, total);
+    } else {
+      buf = Buffer.from(await res.arrayBuffer());
     }
+    // آخر سطر: لو مصدر مش متدفق عدّى من فوق.
+    if (buf.length > maxBytes) throw tooBig(buf.length);
     if (!buf.length) {
       const err = new Error('الرد فاضي — مفيش بايتات تنزل');
       err.empty = true;

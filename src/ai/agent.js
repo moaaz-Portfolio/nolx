@@ -305,6 +305,10 @@ function createAgent(deps) {
     while (attempt < maxAttempts) {
       attempt++;
       try {
+        // كل نداء أداة لازم يكون معاه دور اللي طالبها. الأدوات اللي بتقرا
+        // الدور (زي تنزيل بيكتب ملف) بتفشل مفتوحة لو الدور غاب، فبنقفلها من
+        // نقطة واحدة: النداء نفسه مايعديش من غير دور.
+        if (!ctx.role) throw new Error('نداء أداة من غير دور: مين اللي طالبها مش معروف');
         const raw = await withTimeout(Promise.resolve(tool.handler(args, ctx)), config.limits.toolTimeoutMs, tool.name);
         rawResult = raw;
         result = normalizeResult(raw);

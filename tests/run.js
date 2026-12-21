@@ -9789,6 +9789,45 @@ module.exports = {
       }
     } finally { global.fetch = realFetch; }
 
+    // ٢د) السقف قبل الذاكرة: content-length فوق الحد بيترفض قبل قراءة الجسم،
+    // والعدّاد المتدفق بيمسك اللي مابيبعتش طول.
+    let bodyRead = 0;
+    const streamOf = (n) => new ReadableStream({
+      pull(ctrl) {
+        if (bodyRead >= n) { ctrl.close(); return; }
+        bodyRead += 1024;
+        ctrl.enqueue(new Uint8Array(1024));
+      }
+    });
+    global.fetch = async () => new Response(streamOf(10 * 1024 * 1024), {
+      status: 200, headers: { 'content-type': 'application/octet-stream', 'content-length': String(10 * 1024 * 1024) }
+    });
+    try {
+      const dir = tmpdir('dl-cap-');
+      const out = await tool.handler({ url: 'https://example.com/huge.bin', save: true }, ctx({ maxDownloadBytes: 1024 * 1024 }, dir));
+      assert.strictEqual(typeof out, 'string', 'ملف ١٠ ميجا عدّى سقف ١ ميجا: ' + JSON.stringify(out));
+      assert.ok(/أكبر من السقف/.test(out), 'الرفض مابيقولش السبب: ' + out);
+      // مش بنطلب صفر: undici بيسحب دفعة واحدة عند بناء الـResponse. المهم إن
+      // الرفض جاي من content-length مش بعد تحميل ١٠ ميجا.
+      assert.ok(/10485760/.test(out), 'الرفض مش مبني على الطول المعلن: ' + out);
+      assert.ok(bodyRead <= 64 * 1024, 'اتقرأ من الجسم ' + bodyRead + ' بايت قبل الرفض — السقف اتقاس بعد التحميل');
+      assert.strictEqual(fs.readdirSync(dir).length, 0, 'اتحفظ ملف فوق السقف');
+    } finally { global.fetch = realFetch; }
+
+    // بدون content-length: العدّاد المتدفق بيوقف عند السقف بدل ما يكمّل للآخر
+    bodyRead = 0;
+    global.fetch = async () => new Response(streamOf(10 * 1024 * 1024), {
+      status: 200, headers: { 'content-type': 'application/octet-stream' }
+    });
+    try {
+      const dir = tmpdir('dl-cap2-');
+      const out = await tool.handler({ url: 'https://example.com/huge2.bin', save: true }, ctx({ maxDownloadBytes: 64 * 1024 }, dir));
+      assert.strictEqual(typeof out, 'string', 'ملف بلا طول عدّى السقف: ' + JSON.stringify(out));
+      assert.ok(/أكبر من السقف/.test(out), 'الرفض مابيقولش السبب: ' + out);
+      assert.ok(bodyRead <= 2 * 1024 * 1024, 'القراءة كمّلت ' + bodyRead + ' بايت بعد السقف');
+      assert.strictEqual(fs.readdirSync(dir).length, 0, 'اتحفظ ملف فوق السقف');
+    } finally { global.fetch = realFetch; }
+
     // ٣) رد فاضي: مفيش ملف خمس بايت بيتحفظ ويتبعت
     global.fetch = async () => new Response(Buffer.alloc(0), { status: 200, headers: { 'content-type': 'application/pdf' } });
     try {

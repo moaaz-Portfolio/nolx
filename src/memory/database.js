@@ -251,6 +251,9 @@ CREATE TABLE IF NOT EXISTS api_usage (
   cached_tokens INTEGER DEFAULT 0,
   requests INTEGER DEFAULT 1,
   cost_usd REAL DEFAULT 0,
+  -- وضع التفكير اللي الطلب اتعمل بيه: enabled / disabled / NULL (مش معروف).
+  -- من غير العمود ده /cost بيجمع تفكير ومش-تفكير في رقم واحد ومحدش يفهمه.
+  thinking TEXT,
   created_at TEXT NOT NULL
 );
 
@@ -467,6 +470,9 @@ function migrate(db) {
   // سجل الملفات: الهجرة بتضيف الأعمدة الناقصة لو الجدول اتوجد من نسخة أقدم
   // أو من فرع تاني بنفس الاسم وأعمدة أقل.
   addColumn('task_artifacts', 'tool_call_id INTEGER');
+  // وضع التفكير لكل طلب: قاعدة شغالة من نسخة أقدم ماعندهاش العمود ده،
+  // ومن غير الهجرة كل تسجيل جديد هيفشل.
+  addColumn('api_usage', 'thinking TEXT');
   addColumn('task_artifacts', 'tool_name TEXT');
   addColumn('task_artifacts', 'kind TEXT NOT NULL DEFAULT \'document\'');
   addColumn('task_artifacts', 'bytes INTEGER');

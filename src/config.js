@@ -250,7 +250,19 @@ function load() {
       temperature: num(env.MODEL_TEMPERATURE, 0.3),
       maxTokens: env.MODEL_MAX_TOKENS ? num(env.MODEL_MAX_TOKENS, null) : null,
       timeoutMs: num(env.MODEL_TIMEOUT_MS, 120000),
-      extraBody: {}
+      extraBody: {},
+      // وضع التفكير في DeepSeek بيتفعّل لكل طلب. الافتراضي مفتوح عندهم،
+      // وكل رد بيتشحن بتوكنز تفكير بسعر المخرجات — أغلى حاجة في المحادثة
+      // القصيرة. القرار هنا حسب المسار مش مفتاح واحد:
+      // - قرار الرد ومحادثة عادية: مقفول. الرد مش محتاج تفكير.
+      // - مهمة: الخطة والخطوة اللي بتعيد المحاولة بطريقة تانية: مفتوح.
+      // - الخطوات الميكانيكية (قراية، كتابة، لقطة): مقفول.
+      thinking: {
+        chat: false,
+        plan: true,
+        step: false,
+        retry: true
+      }
     },
     replyMode: {
       // سقف وقت قرار الرد. القرار لفة موديل صغيرة قبل كل رسالة؛ لو اتأخر عن

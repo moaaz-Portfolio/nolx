@@ -389,7 +389,7 @@ async function decideReply({ text, state = {}, provider = null, cost = null, log
     }
     let res = null;
     try {
-      res = await withTimeout(provider.chat({ messages: withdrawMessages(text), maxTokens: 128, temperature: 0 }), timeoutMs);
+      res = await withTimeout(provider.chat({ messages: withdrawMessages(text), maxTokens: 128, temperature: 0, thinking: false }), timeoutMs);
     } catch (err) {
       if (logger) logger.warn(`سؤال السحب وقع (${err.message}) — الأرضية قررت`);
       return base.intent === 'withdraw' ? withdraw('floor:withdraw+error', 'structural') : answer();
@@ -413,7 +413,7 @@ async function decideReply({ text, state = {}, provider = null, cost = null, log
     // فالموديل بيرجع نص فاضي بـfinish_reason=length، والقرار بيقع للأرضية من
     // غير ما حد ياخد باله. ٥١٢ بتسيب مساحة للتفكير + الـJSON الصغير (حوالي
     // ٣٠ توكن). الرد الفاضي ليه سبب لوحده تحت، مش «كلام مش مفهوم».
-    res = await withTimeout(provider.chat({ messages: buildMessages(text, state), maxTokens: 512, temperature: 0 }), timeoutMs);
+    res = await withTimeout(provider.chat({ messages: buildMessages(text, state), maxTokens: 512, temperature: 0, thinking: false }), timeoutMs);
   } catch (err) {
     return failed(err && /اتأخر/.test(String(err.message)) ? 'timeout' : 'error', err);
   }

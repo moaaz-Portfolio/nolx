@@ -59,6 +59,35 @@ jobs:
           fi
           echo "المفتاح بيقفل كل الطرق"
 
+      - name: every env key in bot.yml is referenced in the code
+        # اللي بيمسكه: اسم مفتاح مكتوب غلط في bot.yml (WA_GROUP_ALLOWLSIT بدل
+        # WA_GROUP_BLOCKLIST). الكود بياخد الافتراضي في السكوت، والإعداد اللي
+        # صاحبه فاكره شغال مش شغال، والسويت بيفضل أخضر.
+        # اللي مش بيمسكه: اسم صح بقيمة غلط — زي WA_GROUPS_ENABLED: 'true' والكود
+        # بيقارن بـ'1'. ده فحص على الاسم بس.
+        run: |
+          set -uo pipefail
+          # الاستثناء الوحيد: GH_TOKEN بيتقرا من git/gh جوه الـworkflow نفسه،
+          # مش من كود التطبيق.
+          EXCEPTIONS=(GH_TOKEN)
+          keys=$(grep -oE '^[[:space:]]+[A-Z][A-Z0-9_]*:' .github/workflows/bot.yml | tr -d ' :' | sort -u)
+          n=0
+          miss=""
+          for K in $keys; do
+            n=$((n + 1))
+            skip=0
+            for E in "${EXCEPTIONS[@]}"; do [ "$K" = "$E" ] && skip=1; done
+            [ "$skip" = "1" ] && continue
+            git grep -wq -- "$K" -- ':!.github' || miss="$miss $K"
+          done
+          if [ -n "$miss" ]; then
+            for K in $miss; do
+              echo "::error::$K in bot.yml is not referenced anywhere in the code"
+            done
+            exit 1
+          fi
+          echo "$n keys in bot.yml, all referenced"
+
   tests:
     # السويت لازم يشتغل على main وعلى أي PR. قبل كده كان أي دمج مكسور يبان أخضر.
     runs-on: ubuntu-latest

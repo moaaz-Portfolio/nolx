@@ -773,16 +773,16 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
       stableTimer = setTimeout(() => { stableTimer = null; announce().catch(() => {}); }, READY_STABLE_MS);
       if (stableTimer.unref) stableTimer.unref();
 
-      // أسماء الجروبات في القايمة بتتحول لـjid من ميتاداتا الجروبات اللي البوت
-      // عضو فيها — من غير قراءة أي رسالة. الاسم اللي مش موجود أو متكرر بيفضل
-      // مرفوض، والقناة بتكمل من غيره.
+      // ميتاداتا الجروبات اللي البوت عضو فيها: بتتقرا مرة عند الاتصال، من غير
+      // قراءة أي رسالة. منها أسماء الجروبات لأوامر الجروب، ومنها تحويل أسماء
+      // المنع لـjid. فشلها مش بيمنع القناة، بس بيسيب الأسماء من غير تحويل.
       try {
-        if (chatScope.pendingNames.length && typeof sock.groupFetchAllParticipating === 'function') {
+        if (typeof sock.groupFetchAllParticipating === 'function') {
           const out = await chatScope.resolveNames(() => sock.groupFetchAllParticipating());
-          logger.info(`واتساب: أسماء جروبات اتحولت ${out.resolved}، و${out.unresolved.length} لسه مش معروفة`);
+          logger.info(`واتساب: ${out.resolved} جروب معروف، و${out.unresolved.length} اسم منع مش لاقي جروب`);
         }
       } catch (err) {
-        logger.warn('واتساب: تحويل أسماء الجروبات فشل —', err.message);
+        logger.warn('واتساب: قراءة ميتاداتا الجروبات فشلت —', err.message);
       }
       return;
     }

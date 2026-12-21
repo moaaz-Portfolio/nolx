@@ -6,8 +6,13 @@
 // شايف كل حاجة على الرقم ده.
 //
 // القاعدة هنا بنيوية ومقفولة عند الفشل:
-//   المسموح = الجروبات اللي في القايمة + محادثة صاحبه مع نفسه (رقمه هو).
+//   المسموح = أي جروب (@g.us) مش في قايمة المنع + محادثة صاحبه مع نفسه (رقمه هو).
 //   أي شات تاني: مفيش قراءة، مفيش كتابة، مفيش رد — حتى لو الأمر جاي منه.
+//
+// الجروبات مفتوحة بالقصد: قرار صاحبه إن البوت يشتغل في أي جروب هو فيه، مش في
+// جروب مسمّى. المنع هو الاستثناء: WA_GROUP_BLOCKLIST فيها jid أو اسم جروب،
+// والفاضي معناه مفيش منع. الجروب الممنوع بيترفض هنا قبل أي قراءة أو رد — وده
+// اللي بيسكّت جروب واحد من غير ما يتلمس الباقي.
 //
 // ده مش تعليمة في البرومبت. البرومبت الموديل بيقراه؛ الحاجز ده بيتنفذ قبل ما
 // الرسالة توصل للموديل أصلاً، وقبل أي readMessages، وقبل أي sendMessage.
@@ -31,83 +36,88 @@ function normName(s) {
 function createChatScope({ config, logger, note }) {
   const wa = (config && config.whatsapp) || {};
   const owners = new Set((wa.ownerNumbers || []).map((n) => String(n).replace(/[^0-9]/g, '')).filter(Boolean));
-  const groups = new Set();   // jids مسموحة
-  const subjects = new Map(); // jid -> اسم الجروب (لو معروف)
-  const wanted = new Set();   // أسماء جروبات لسه محتاجة تتحول لـjid
-  const unresolved = new Map(); // اسم -> سبب (للّوج)
+  const blocked = new Set();       // jids ممنوعة
+  const blockedNames = new Set();  // أسماء جروبات ممنوعة (بتتحول لـjid من الميتاداتا)
+  const known = new Map();         // jid -> اسم الجروب (من ميتاداتا الجروبات)
+  const unresolved = new Map();    // اسم منع -> سبب (للّوج)
 
-  for (const raw of ((wa.groups && wa.groups.allowlist) || [])) {
+  for (const raw of ((wa.groups && wa.groups.blocklist) || [])) {
     const v = String(raw || '').trim();
     if (!v) continue;
-    if (v.endsWith(GROUP_SUFFIX)) groups.add(v);
-    else wanted.add(v);
+    if (v.endsWith(GROUP_SUFFIX)) blocked.add(v);
+    else blockedNames.add(normName(v));
   }
 
   const say = (action, detail) => {
     try { if (note) note(action, detail); } catch (_) {}
   };
 
-  // الأسماء بتتحول لـjid من ميتاداتا الجروبات اللي البوت عضو فيها — من غير
-  // قراءة أي رسالة. اللي مش موجود أو متكرر بيفضل مرفوض وبيتسجل سببه.
+  // ميتاداتا الجروبات: بتتقرا مرة عند الاتصال، من غير قراءة أي رسالة. منها
+  // بنعرف اسم كل جروب (للاختيار في الأداة) وبنحوّل أسماء المنع لـjid.
   async function resolveNames(fetchAll) {
-    if (!wanted.size || typeof fetchAll !== 'function') return { resolved: 0, unresolved: [...wanted] };
+    if (typeof fetchAll !== 'function') return { resolved: 0, unresolved: [...blockedNames] };
     let all = {};
     try {
       all = (await fetchAll()) || {};
     } catch (err) {
       say('wa.scope_lookup_failed', String(err.message || err).slice(0, 200));
-      return { resolved: 0, unresolved: [...wanted] };
+      return { resolved: 0, unresolved: [...blockedNames] };
     }
-    const byName = new Map();
+    let seen = 0;
     for (const [jid, meta] of Object.entries(all)) {
-      const key = normName(meta && meta.subject);
-      if (!key) continue;
-      if (!byName.has(key)) byName.set(key, []);
-      byName.get(key).push(jid);
-    }
-    let resolved = 0;
-    for (const name of [...wanted]) {
-      const hits = byName.get(normName(name)) || [];
-      if (hits.length === 1) {
-        groups.add(hits[0]);
-        const subject = String((all[hits[0]] && all[hits[0]].subject) || name || '');
-        if (subject) subjects.set(hits[0], subject);
-        wanted.delete(name);
-        unresolved.delete(name);
-        resolved++;
-      } else {
-        unresolved.set(name, hits.length ? 'متكرر' : 'مش لاقيه');
-        say('wa.scope_name_unresolved', `${name}: ${hits.length ? 'أكتر من جروب بنفس الاسم' : 'مفيش جروب بالاسم ده'}`);
+      const v = String(jid || '');
+      if (!v.endsWith(GROUP_SUFFIX)) continue;
+      seen++;
+      const subject = String((meta && meta.subject) || '');
+      known.set(v, subject);
+      if (subject && blockedNames.has(normName(subject))) {
+        blocked.add(v);
+        unresolved.delete(normName(subject));
       }
     }
-    return { resolved, unresolved: [...wanted] };
+    // اسم منع مالوش جروب مطابق: بيفضل ممنوع بالاسم لو الأسماء بتوصل مع الرسالة.
+    for (const name of blockedNames) {
+      const matched = [...blocked].some((j) => normName(known.get(j)) === name);
+      if (!matched && !unresolved.has(name)) {
+        unresolved.set(name, 'مش لاقيه');
+        say('wa.scope_block_unresolved', `${name}: مفيش جروب بالاسم ده`);
+      }
+    }
+    return { resolved: seen, unresolved: [...unresolved.keys()] };
   }
 
-  // صاحب البوت ممكن يضيف جروب من غير ما يعيد تشغيل: الاسم بيتحول لما الجروب
-  // يبقى معروف. جروب مش في القايمة بيترفض على طول.
+  // فك منع جروب واحد وانت شغال، من غير إعادة تشغيل، وتسجيل اسمه.
   function allowGroup(jid, subject) {
     const v = String(jid || '');
     if (!v.endsWith(GROUP_SUFFIX)) return false;
-    groups.add(v);
-    if (subject) { subjects.set(v, String(subject)); wanted.delete(subject); unresolved.delete(subject); }
+    blocked.delete(v);
+    known.set(v, String(subject || known.get(v) || ''));
     return true;
   }
 
   // اسم الجروب للعرض والاختيار. اللي مالوش اسم معروف بيرجع فاضي، ومش بنخترع اسم.
   function subjectOf(jid) {
-    return subjects.get(String(jid || '')) || '';
+    return known.get(String(jid || '')) || '';
   }
 
-  // الجروبات المسموحة بالاسم والـjid. الأداة اللي بتتنفذ من شات صاحبه بتقرأ
-  // من هنا عشان تعرف تشتغل على أنهي جروب — مش من كلام الموديل.
+  // الجروبات اللي البوت عضو فيها ومش ممنوعة. الأداة اللي بتتنفذ من شات صاحبه
+  // بتقرأ من هنا عشان تعرف تشتغل على أنهي جروب — مش من كلام الموديل.
   function groupList() {
-    return [...groups].map((jid) => ({ jid, subject: subjectOf(jid) }));
+    return [...known.keys()].filter((jid) => !isBlocked(jid)).map((jid) => ({ jid, subject: subjectOf(jid) }));
+  }
+
+  // الجروب ممنوع بالjid أو باسمه. الاسم بيغطي الجروب حتى قبل ما الميتاداتا توصل.
+  function isBlocked(jid) {
+    const j = String(jid || '');
+    if (blocked.has(j)) return true;
+    const subject = known.get(j);
+    return !!subject && blockedNames.has(normName(subject));
   }
 
   function isAllowedJid(jid) {
     const j = String(jid || '').trim();
     if (!j) return false;
-    if (j.endsWith(GROUP_SUFFIX)) return groups.has(j);
+    if (j.endsWith(GROUP_SUFFIX)) return !isBlocked(j);
     // الشات الخاص الوحيد المسموح هو شات صاحبه مع نفسه: الرقم بتاعه هو رقم البوت.
     if (j.endsWith(PN_SUFFIX)) {
       const n = bareNumber(j);
@@ -136,8 +146,9 @@ function createChatScope({ config, logger, note }) {
     normName,
     subjectOf,
     groupList,
-    get allowedGroups() { return [...groups]; },
-    get pendingNames() { return [...wanted]; },
+    isBlocked,
+    get allowedGroups() { return [...known.keys()].filter((jid) => !isBlocked(jid)); },
+    get pendingNames() { return []; },
     get unresolved() { return [...unresolved.entries()]; },
     get ownerNumbers() { return [...owners]; }
   };

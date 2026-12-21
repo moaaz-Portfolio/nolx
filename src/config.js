@@ -192,14 +192,15 @@ function load() {
       maxReconnects: num(env.WA_MAX_RECONNECTS, 4),
       connectTimeoutMs: num(env.WA_CONNECT_TIMEOUT_MS, 60000),
       // ---------------- أوامر الجروب ----------------
-      // كل ده مقفول افتراضيًا: من غير WA_GROUPS_ENABLED=1 و WA_GROUP_ALLOWLIST
-      // مفيش جروب مسموح، فالقناة مش بتقرا ولا بتبعت في أي جروب، ومفيش أمر
-      // بيتنفذ. الافتراضي هو الرفض، مش السماح.
+      // النطاق: كل جروب (@g.us) مسموح إلا اللي في WA_GROUP_BLOCKLIST. القايمة
+      // فاضية افتراضيًا = مفيش منع. المفتاح WA_GROUPS_ENABLED بيفصل أوامر
+      // الجروب كلها لو صاحبه عايز يقفلها؛ المنع بيرفض الجروب قبل أي قراءة.
       groups: {
         enabled: env.WA_GROUPS_ENABLED === '1',
-        // الجروبات المسموحة: jid، أو اسم جروب بيتحول لـjid من ميتاداتا
-        // الجروبات اللي البوت عضو فيها. الاسم المتكرر أو اللي مش موجود = مرفوض.
-        allowlist: parseList(env.WA_GROUP_ALLOWLIST),
+        // الجروبات الممنوعة: jid، أو اسم جروب بيتحول لـjid من ميتاداتا
+        // الجروبات اللي البوت عضو فيها. الاسم اللي مش موجود بيتسجل ومش بيمنع
+        // حاجة؛ المنع بالjid دايماً شغال.
+        blocklist: parseList(env.WA_GROUP_BLOCKLIST),
         // مين يحق له يأمر بأمر إداري. صاحب البوت داخل دايمًا من ownerNumbers،
         // والقايمة دي بتضيف حد تاني بالاسم. فاضية = صاحب البوت بس.
         commanders: parseNumbers(env.WA_GROUP_COMMANDERS),

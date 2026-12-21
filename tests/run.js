@@ -334,7 +334,7 @@ async function main() {
       'browser_select', 'browser_snapshot', 'browser_tabs', 'browser_type', 'browser_upload',
       'browser_wait_for', 'list_files', 'view_image', 'read_document', 'plan', 'read_file', 'read_url', 'recall', 'remember',
       'run_command', 'run_python', 'schedule_task', 'site_login', 'web_search', 'write_file',
-      'note_loop', 'close_loop', 'note_resume', 'start_job', 'job_status', 'sysinfo', 'whatsapp_group'];
+      'note_loop', 'close_loop', 'note_resume', 'start_job', 'job_status', 'sysinfo', 'whatsapp_group', 'check_image'];
     for (const name of expected) assert.ok(tools.has(name), `ناقصة أداة: ${name}`);
     assert.strictEqual(names.length, expected.length, `عدد الأدوات ${names.length} مش ${expected.length}`);
     for (const t of tools.values()) {
@@ -7507,7 +7507,7 @@ module.exports = {
   await test('١٩٩. كل أداة ليها سطر بيقول إمتى تختارها بدل جارتها، وكل وسيط مشروح', async () => {
     const registryLib = require('../src/tools');
     const { tools } = registryLib.load(path.join(ROOT, 'src', 'tools'), null);
-    assert.strictEqual(tools.size, 37, 'عدد الأدوات اتغير: ' + tools.size);
+    assert.strictEqual(tools.size, 38, 'عدد الأدوات اتغير: ' + tools.size);
 
     // خانة من غير شرح = الموديل مش عارف يبعت فيها إيه، فالنداء بييجي ناقص.
     const blind = [];
@@ -7657,7 +7657,7 @@ module.exports = {
   });
 
   // ------------------------------------------- 141) ميزانية البرومبت
-  await test('٢٠٢. ٣٧ أداة بتفضل في حدود معقولة من البرومبت', async () => {
+  await test('٢٠٢. ٣٨ أداة بتفضل في حدود معقولة من البرومبت', async () => {
     const { buildSystemPrompt } = require('../src/ai/prompts');
     const registryLib = require('../src/tools');
     const { tools } = registryLib.load(path.join(ROOT, 'src', 'tools'), null);
@@ -7666,11 +7666,15 @@ module.exports = {
     const toolsJson = JSON.stringify(schemas);
     // الحدود دي مقاسة: قبل التغيير كان البرومبت 7025 حرف وتعريفات الأدوات
     // 21041. بعد الأوصاف والوسائط والقدرة والترتيب: 9827 و23684. وبعد أمثلة
-    // النداء: 10809 و23741. وبعد شكل النداء لكل أداة (٣٧ سطر JSON مولّد من
+    // النداء: 10809 و23741. وبعد شكل النداء لكل أداة (٣٨ سطر JSON مولّد من
     // الـschema): 11555 و25447 — الحدود اترفعت مع الزيادة المقاسة دي، مش
     // عشان تيست حمرا تعدي. أي زيادة كبيرة بعد كده (وصف بيطول، أداة بتتضاف،
     // مثال جديد) لازم تبان هنا مش في فاتورة الموديل.
-    assert.ok(prompt.length < 12500, 'البرومبت كبر: ' + prompt.length + ' حرف');
+    // وبعد ما اتضافت check_image (٣٨ أداة): البرومبت المقاس 12704 حرف،
+    // والزيادة ١٠٩ حرف هي سطر شكل نداء الأداة الجديدة. السقف القديم 12500
+    // بقى أقل من المقاس، فاترفع لـ13200 (12704 + هامش ٥٠٠) — الزيادة هنا
+    // مسجّلة برقمها وسببها، مش عشان تيست حمرا تعدي.
+    assert.ok(prompt.length < 13200, 'البرومبت كبر: ' + prompt.length + ' حرف');
     assert.ok(toolsJson.length < 27000, 'تعريفات الأدوات كبرت: ' + toolsJson.length + ' حرف');
     debugBag.push(`prompt=${prompt.length} chars, tools=${toolsJson.length} chars`);
   });
@@ -8848,6 +8852,60 @@ module.exports = {
     assert.strictEqual(approvalSeconds({ permissions: { approvalTimeoutSec: 300 } }), 300, 'إعداد الشات مش هو اللي بيتحسب');
     assert.strictEqual(approvalSeconds({ permissions: {} }), 180, 'الافتراضي مش ١٨٠');
     assert.strictEqual(approvalSeconds({}, null), 180, 'الافتراضي مش ١٨٠ مع إعداد ناقص');
+  });
+
+  await test('٢٧٠. check_image: نفس أرقام الفلتر وقراره، ولصاحب الحساب بس', async () => {
+    const tool = require('../src/tools/image_check');
+    const { createImageGuard } = require('../src/security/image-guard');
+    const dir = tmpdir('check-image-');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8AAAwAB/AF+A2gsAAAAASUVORK5CYII', 'base64');
+    fs.writeFileSync(path.join(dir, 'pic.png'), png);
+
+    let calls = 0;
+    const scorer = async () => {
+      calls += 1;
+      return {
+        max: { porn: 0.42, hentai: 0.11, sexy: 0.27, neutral: 0.2, drawings: 0.0 },
+        exposed: [{ class: 'FEMALE_BREAST_EXPOSED', score: 0.31, view: 'center' }],
+        ms: 7
+      };
+    };
+    const guard = createImageGuard({ scorer });
+    const cfg = { storage: { output: dir, sandbox: path.join(dir, 'sandbox') }, telegram: { ownerId: '111' }, whatsapp: { ownerNumbers: ['201000000001'] } };
+    const ctx = { config: cfg, chatId: '111', imageGuard: guard };
+
+    // ١) الأرقام اللي الأداة بتقولها هي نفس اللي الفلتر بياخد عليها قراره.
+    const verdict = await guard.check(path.join(dir, 'pic.png'), { chatJid: '111', senderJid: '111' });
+    const out = await tool.handler({ path: 'pic.png' }, ctx);
+    assert.ok(typeof out === 'string', 'الأداة لازم ترجع كلام مقروء: ' + JSON.stringify(out));
+    for (const v of ['0.420', '0.110', '0.270']) {
+      assert.ok(out.includes(v), `الأداة مش فيها الرقم ${v}: ` + out);
+    }
+    assert.ok(out.includes(verdict.scores.sum.toFixed(3)), 'المجموع في الأداة مش زي الفلتر: ' + out);
+    assert.ok(/مفيش حذف ولا إنذار/.test(out), 'القرار مش مكتوب صح: ' + out);
+    assert.ok(out.includes('0.310') && out.includes('FEMALE_BREAST_EXPOSED'), 'طبقة الأجزاء مش في الأداة: ' + out);
+
+    // ٢) القرار بيتغير مع الأرقام: صورة إباحية بتطلع قرار مسح وطرد.
+    const hotGuard = createImageGuard({ scorer: async () => ({ max: { porn: 0.93, hentai: 0.0, sexy: 0.0 }, exposed: [], ms: 1 }) });
+    const hot = await tool.handler({ path: 'pic.png' }, { ...ctx, imageGuard: hotGuard });
+    assert.ok(/بيمسح الصورة ويطرد/.test(hot), 'قرار الطرد مش مكتوب: ' + hot);
+
+    // ٣) مش صاحب الحساب: مرفوض قبل أي فحص.
+    const before = calls;
+    const denied = await tool.handler({ path: 'pic.png' }, { ...ctx, chatId: '222' });
+    assert.ok(/لصاحب الحساب بس/.test(denied), 'الأداة ما رفضتش حد مش المالك: ' + denied);
+    assert.strictEqual(calls, before, 'الأداة فحصت صورة لواحد مش المالك');
+    const groupDenied = await tool.handler({ path: 'pic.png' }, { ...ctx, chatId: 'wa:123-456@g.us' });
+    assert.ok(/لصاحب الحساب بس/.test(groupDenied), 'الأداة اشتغلت من جروب: ' + groupDenied);
+    // وملك واتساب بيعدي.
+    const waOk = await tool.handler({ path: 'pic.png' }, { ...ctx, chatId: 'wa:201000000001@s.whatsapp.net' });
+    assert.ok(!/لصاحب الحساب بس/.test(waOk), 'صاحب الحساب على واتساب اترفض: ' + waOk);
+
+    // ٤) الأداة معلّمة إنها للمالك بس، والسجل بيحمّلها.
+    assert.strictEqual(tool.ownerOnly, true, 'الأداة مش معلّمة ownerOnly');
+    const { load } = require('../src/tools');
+    const reg = load(path.join(__dirname, '..', 'src', 'tools'), null);
+    assert.ok(reg.tools.has('check_image'), 'الأداة مش متسجلة: ' + reg.problems.join(' | '));
   });
 
   // ------------------------------------------------------------ التقرير

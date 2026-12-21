@@ -156,7 +156,7 @@ function storableMessage(msg) {
 }
 
 function createAgent(deps) {
-  const { config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg, cost, loops, resume, asks, jobs, jobsRunner, whatsappGroups } = deps;
+  const { config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg, cost, loops, resume, asks, jobs, jobsRunner, whatsappGroups, imageGuard } = deps;
 
   function sameCallKey(name, args) {
     return `${name}|${JSON.stringify(args || {})}`;
@@ -284,7 +284,10 @@ function createAgent(deps) {
       jobsRunner: jobsRunner || null,
       // أدوات جروب واتساب: البوابة بتبعت عمليات الجروب الحقيقية، ومين يحق له
       // يأمر. اللي مش متظبط في التشغيل بيرجع null والأداة بترفض العملية.
-      whatsappGroups: whatsappGroups || null
+      whatsappGroups: whatsappGroups || null,
+      // نفس حارس الصور اللي الفلتر بيستخدمه: أداة check_image بتقرا منه،
+      // فأرقامها هي أرقام الفلتر مش حساب تاني.
+      imageGuard: imageGuard || null
     };
 
     let lastError = null;

@@ -329,7 +329,9 @@ async function main() {
   const agent = createAgent({
     config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg: channels, cost, ask, loops, resume, asks, jobs, jobsRunner,
     // أدوات الجروب بتاخد العمليات الحقيقية والحاجز من هنا، مش من كلام الموديل.
-    whatsappGroups: { api: groupApi, scope: chatScope, authority: groupAuthority, commands: groupCommands, warnings: groupWarnings, settings: groupSettings }
+    whatsappGroups: { api: groupApi, scope: chatScope, authority: groupAuthority, commands: groupCommands, warnings: groupWarnings, settings: groupSettings },
+    // أداة check_image بتقرا من نفس الحارس، فالأرقام هي أرقام الفلتر.
+    imageGuard: imageGuard()
   });
 
   const scheduler = createScheduler({ db, config, agent, tasks, tg: channels, logger });

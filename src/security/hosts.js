@@ -51,8 +51,23 @@ function checkUrl(url, { allowedHosts = [] } = {}) {
 // metadata بتاعة السحابة 169.254.169.254)، وأي اسم بيلفّ على البيت.
 const PRIVATE_RE = /^(localhost|.*\.localhost|.*\.internal|.*\.local)$/i;
 
+// عناوين IPv6 اللي بتلف عنوان IPv4: ::ffff:127.0.0.1 و ::127.0.0.1 لازم
+// يتحولوا لشكلهم IPv4 قبل الفحص، وإلا بوابة العناوين الداخلية بتتلف.
+function unmapV4(h) {
+  const s = String(h || '').toLowerCase();
+  const m = /^::(?:ffff:)?(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(s);
+  if (m) return m[1];
+  const hex = /^::(?:ffff:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(s);
+  if (hex) {
+    const hi = parseInt(hex[1], 16);
+    const lo = parseInt(hex[2], 16);
+    return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+  }
+  return s;
+}
+
 function isPrivateHost(host) {
-  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+  const h = unmapV4(String(host || '').toLowerCase().replace(/^\[|\]$/g, ''));
   if (!h) return true;
   if (PRIVATE_RE.test(h)) return true;
   if (h === '::1' || h === '0:0:0:0:0:0:0:1' || h === '::') return true;

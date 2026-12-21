@@ -3863,6 +3863,16 @@ module.exports = {
       [1, '111', 'send_email', '{"to":"x@example.com"}', 3, 'pending', 'test', now, new Date(Date.now() + 600000).toISOString()]
     );
     const id = Number(ins.lastInsertRowid);
+    // التلاتة اللي الأوديت قاسها، بأرقام عربية ولاتينية
+    const arId = String(id).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[Number(d)]);
+    for (const form of [`مش موافق ${id}`, `لا مش موافق ${id}`, `مش موافقة ${id}`, `مش موافق ${arId}`]) {
+      const r = await h.inbound(form);
+      const rowF = h.store.db.get('SELECT status FROM approvals WHERE id = ?', [id]);
+      assert.strictEqual(r.handled, 'approval_refused', 'النفي «' + form + '» ماخدش مسار الرفض: ' + JSON.stringify(r));
+      assert.ok(['denied', 'no', 'refused'].includes(String(rowF.status)), 'الطلب اتنفذ على «' + form + '»: ' + JSON.stringify(rowF));
+      // نرجّع الصف مستني عشان الفورم اللي بعده
+      h.store.db.run("UPDATE approvals SET status = 'pending', decided_at = NULL WHERE id = ?", [id]);
+    }
     const out = await h.inbound(`مش موافق ${id}`);
     assert.strictEqual(out.handled, 'approval_refused', 'النفي ماخدش مسار الرفض: ' + JSON.stringify(out));
     const row = h.store.db.get('SELECT status FROM approvals WHERE id = ?', [id]);
@@ -3883,20 +3893,6 @@ module.exports = {
     h.store.db.close();
   });
 
-  await test('٣٠٧. سؤال حالة ومفيش شغل شغال: بيقول مفيش حاجة شغالة، ومبيعملش مهمة هدفها السؤال', async () => {
-    const h = steerHarness({
-      provider: { modelName: 'fake', chat: async () => ({ message: { content: '{"intent":"status","answer":"text","pending":"","why":"asks_status"}' } }) }
-    });
-    const before = h.store.db.get("SELECT count(*) AS n FROM tasks").n;
-    const out = await h.inbound('خلصت؟');
-    assert.strictEqual(out.handled, 'status', 'السؤال اتعامل كمهمة: ' + JSON.stringify(out));
-    const after = h.store.db.get("SELECT count(*) AS n FROM tasks").n;
-    assert.strictEqual(Number(after), Number(before), 'السؤال عمل مهمة جديدة');
-    const said = h.texts.map((t) => String(t.text || '')).join(' | ');
-    assert.ok(/مفيش حاجة شغالة/.test(said), 'الرد مش بيقول الحقيقة: ' + said);
-    assert.strictEqual(h.runs.length, 0, 'السؤال شغّل الوكيل');
-    h.store.db.close();
-  });
 
   await test('٣٠٨. ادعاء تحويل فلوس أو مكالمة أو إيميل من غير أداة: بيترفض، وكلام صاحبه مش دليل', async () => {
     const e = require('../src/ai/evidence');

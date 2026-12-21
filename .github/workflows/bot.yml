@@ -37,14 +37,36 @@ jobs:
           node-version: '22'
       - name: install deps
         run: npm install --omit=dev --no-audit --no-fund
+      - uses: actions/setup-python@v5
+        with:
+          # ٣.١١ مش ٣.١٣: tflite-runtime مالوش wheel لـ3.13 (الرن
+          # 50700900170 وقع بـ«No matching distribution found»)، وnumpy<2
+          # نفسه مطلوب ليه <3.13.
+          python-version: '3.11'
       - name: install image filter
         # فلتر الصور: NudeNet (أجزاء مكشوفة) + موديل nsfw (الصورة كلها).
-        # بايثون موجود على الـrunner، والموديلات محلية بعد الخطوة دي.
         # numpy مثبّت <2 لأن tflite-runtime مبني على 1.x.
+        #
+        # الخطوة دي مش بتوقف التشغيل: البوت محتاج يشتغل أكتر من احتياجه إن
+        # الفلتر يبقى مثالي كل يوم. لو التثبيت فشل، الخطوة اللي بعدها بتقفل
+        # الفلتر ويشتغل البوت من غيره، ومكتوب في اللوج إنه مقفول.
+        continue-on-error: true
         run: |
           python3 -m pip install --quiet --disable-pip-version-check \
             "numpy<2" "opencv-python-headless==4.10.0.84" nudenet onnxruntime pillow tflite-runtime
           bash scripts/fetch-image-model.sh
+      - name: verify image filter
+        # الفحص هنا مش في الخطوة اللي فوق: لو التثبيت ناقص، الفلتر بيتقفل
+        # بصوت عالي بدل ما كل صورة تاخد ٢٠ ثانية فحص فاشل في السكوت.
+        if: always()
+        run: |
+          if python3 -c "import numpy, cv2, nudenet" 2>/dev/null && [ -f models/nsfw_mobilenet_v2_140.tflite ]; then
+            echo "IMAGE_GUARD_READY=1" >> "$GITHUB_ENV"
+            echo "فلتر الصور: جاهز"
+          else
+            echo "IMAGE_GUARD=0" >> "$GITHUB_ENV"
+            echo "::warning::فلتر الصور مش متثبت — البوت هيشتغل من غيره، والصور هتعدي من غير فحص"
+          fi
       - name: install browser
         # النسخة مثبتة على نفس نسخة playwright في package.json: لو patchright
         # نزل كروم أحدث، كل أدوات المتصفح بتتكسر في نفس اليوم

@@ -7101,6 +7101,14 @@ module.exports = {
       scores: moderated[0].scores, reasons: moderated[0].reasons, self: true
     });
     assert.ok(/صورة منك في الجروب/.test(selfReport), 'بلاغ صاحب البوت مش مكتوب بصيغة «منك»: ' + selfReport);
+    // البوابة: مسار الصورة مابيشيلش صاحب الحساب من الجروب. التأكيدين دول
+    // مقصودين هنا لأن ١٧٥ بتغطي البوابة في مسار الأوامر بس؛ من غيرهم، لو
+    // assertMayAct بقت no-op البوت هيطرد صاحب الحساب والتيست هيفضل أخضر.
+    const removedOwner = fake.state.groupOps.filter((o) => o.action === 'remove' && (o.ids || []).includes(`${OWNER}@s.whatsapp.net`));
+    assert.strictEqual(removedOwner.length, 0, 'البوت حاول يشيل صاحب الحساب من الجروب على صورة: ' + JSON.stringify(fake.state.groupOps));
+    assert.strictEqual(fake.state.groupOps.filter((o) => o.action === 'remove').length, 0, 'فيه عملية طرد اتعملت من مسار صورة صاحب الحساب: ' + JSON.stringify(fake.state.groupOps));
+    assert.strictEqual(kicked.length, 0, 'اتسجل طرد لصاحب الحساب من مسار الصورة: ' + JSON.stringify(kicked));
+    assert.strictEqual(moderated[0].removed, false, 'البلاغ بيدّعي إن صاحب الحساب اتشال من الجروب');
     wa.stop();
   });
 

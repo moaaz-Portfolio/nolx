@@ -118,7 +118,10 @@ async function test(name, fn, opts = {}) {
   } catch (err) {
     const note = err.message + (debugBag.length ? ' || ' + debugBag.join(' || ') : '');
     if (process.env.BROWSER_TESTS !== '1' && isBrowserMissing(err)) {
-      results.push({ name, status: 'SKIP', note: 'مفيش متصفح: ' + err.message });
+      // skip متصفح: بيتشال في جوب الـtests (مفيش متصفح هناك) وبيتغطى في جوب
+      // الـbrowser-tests اللي بيشغّل نفس السويت بـBROWSER_TESTS=1. موسوم عشان
+      // الوضع الصارم يعرف يفرّق بين «مستحيل هنا» و«مقاسش».
+      results.push({ name, status: 'SKIP', browser: true, note: 'مفيش متصفح: ' + err.message });
       console.log(`SKIP  ${name} — مفيش متصفح: ${err.message}`);
       return;
     }
@@ -9895,24 +9898,47 @@ module.exports = {
   });
 
   // ------------------- 284) نفس الحالة على الشبكة الحقيقية (بتتخطى لو مفيش نت)
-  await test('٢٨٤. نفس الملف من W3C على الشبكة الحقيقية: ١٣٢٦٤ بايت و%PDF — أو SKIP لو مفيش نت', async () => {
-    const tool = require('../src/tools/fetch');
-    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+  await test('٢٨٤. نفس الملف من W3C في عملية لوحدها: ١٣٢٦٤ بايت و%PDF', async () => {
+    // ٢٨٤ كان بيعدّي لوحده وبس: هارنس المقياس (tests/bench/harness.js) بيلفّ
+    // globalThis.fetch عند التحميل ويرفض كل طلب برّه الجهاز، وأي اختبار في
+    // الملف ده بيحمّل الهارنس بيورّث القفل. فالاختبار كان بيشوف «مفيش نت»
+    // ويتسجل SKIP، والسويت بيفضل أخضر من غير ما حد يقيس حاجة.
+    // الحل: عملية لوحدها (زي ٢٧٤) + فشل صريح لو القفل موجود أصلًا.
+    const { execFileSync } = require('child_process');
     const outDir = tmpdir('dl-live-');
-    const ctx = { chatId: '111', channel: 'telegram', task: { id: 1 }, logger: quiet, config: { security: { allowedHosts: [] }, storage: { output: outDir }, limits: {} } };
-    let out;
+    const script = [
+      // لو الشبكة مقفولة في العملية دي (هارنس المقياس)، ده مش «مفيش نت»: ده
+      // تلوث حالة لازم يبان كفشل صريح.
+      "if (globalThis.__benchNetworkBlocked) { console.log(JSON.stringify({ ok: false, blocked: true, said: 'الشبكة مقفولة في العملية (هارنس المقياس)' })); process.exit(0); }",
+      "const tool = require('./src/tools/fetch');",
+      "const fs = require('fs');",
+      "const out = tool.handler({ url: process.argv[1], save: true }, {",
+      "  chatId: '111', channel: 'telegram', role: 'owner', task: { id: 1 },",
+      "  logger: { info(){}, warn(){}, error(){}, debug(){} },",
+      "  config: { security: { allowedHosts: [] }, storage: { output: process.argv[2] }, limits: {} }",
+      "});",
+      "Promise.resolve(out).then((r) => {",
+      "  if (!r || !r.documents) { console.log(JSON.stringify({ ok: false, said: String(r).slice(0, 200) })); return; }",
+      "  const b = fs.readFileSync(r.documents[0]);",
+      "  console.log(JSON.stringify({ ok: true, bytes: b.length, head: b.subarray(0, 5).toString() }));",
+      "});"
+    ].join('\n');
+    let raw = '';
     try {
-      out = await tool.handler({ url: 'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf', save: true }, ctx);
+      raw = execFileSync(process.execPath, ['-e', script, 'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf', outDir], {
+        cwd: ROOT, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: process.env.HOME }, timeout: 60000
+      });
     } catch (err) {
-      return { skip: true, reason: 'الشبكة مش متاحة: ' + err.message };
+      throw new Error('عملية التنزيل وقعت: ' + ((err && err.message) || err));
     }
-    if (typeof out === 'string') {
-      // فشل شبكة أو حجب من الموقع مش فشل للكود — بنتخطى وبنقول السبب.
-      return { skip: true, reason: 'التنزيل الحقيقي مارجعش ملف: ' + out.slice(0, 120) };
-    }
-    const bytes = fs.readFileSync(out.documents[0]);
-    assert.strictEqual(bytes.length, 13264, 'الحجم الحقيقي ' + bytes.length);
-    assert.strictEqual(bytes.subarray(0, 5).toString(), '%PDF-', 'الملف الحقيقي مش PDF');
+    const line = String(raw).trim().split('\n').pop();
+    let got = null;
+    try { got = JSON.parse(line); } catch (_) { got = null; }
+    assert.ok(got, 'مفيش نتيجة مفهومة من عملية التنزيل: ' + raw.slice(0, 300));
+    assert.ok(!got.blocked, 'العملية اللي بتنزّل شبكتها مقفولة (هارنس المقياس) — الاختبار ده مايقيسش حاجة');
+    assert.ok(got.ok, 'التنزيل الحقيقي مارجعش ملف: ' + (got && got.said));
+    assert.strictEqual(got.bytes, 13264, 'الحجم الحقيقي ' + got.bytes);
+    assert.strictEqual(got.head, '%PDF-', 'الملف الحقيقي مش PDF: ' + got.head);
   });
 
   // ------------------------ 285) نداء أداة من غير دور بيتقفل قبل الأداة
@@ -9943,6 +9969,18 @@ module.exports = {
   for (const r of results) {
     if (r.status !== 'PASS') console.log(`${r.status}: ${r.name} — ${r.note || ''}`);
   }
+  // في الـCI: SKIP مش أخضر. اختبار ماقاسش حاجة ماينفعش يعدّي البوابة.
+  // الوضع الصارم: كل SKIP فشل، إلا skip المتصفح في جوب مالوش متصفح — ده
+  // بيغطيه جوب الـbrowser-tests. أي skip تاني معناه اختبار ماقاسش حاجة.
+  const strict = String(process.env.STRICT_SKIPS || '') === '1';
+  const quietSkips = results.filter((r) => r.status === 'SKIP' && r.browser).length;
+  const badSkips = results.filter((r) => r.status === 'SKIP' && !r.browser);
+  if (strict && badSkips.length) {
+    console.log(`SKIP مش مسموح في الوضع الصارم: ${badSkips.length}`);
+    for (const r of badSkips) console.log(`SKIP غير مبرر: ${r.name} — ${r.note || ''}`);
+    process.exit(1);
+  }
+  if (strict && quietSkips) console.log(`(اتخطى ${quietSkips} اختبار متصفح — بيتغطى في جوب browser-tests)`);
   process.exit(fail ? 1 : 0);
 }
 

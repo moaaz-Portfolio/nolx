@@ -62,7 +62,17 @@ jobs:
           BENCH_MODEL_CHAIN: ${{ inputs.chain && '1' || '0' }}
         run: node tests/bench/record-decisions.js ${{ inputs.corpus && '--corpus' || '' }}
       - name: show what is unscored
-        run: node tests/bench/run.js ${{ inputs.corpus && '--corpus --router' || '' }} || true
+        # `|| true` كان بيبلع exit 3 كمان: «مفيش حاجة تتقاس» (تسجيل فشل) كان
+        # بيطلع وركفلو أخضر من غير رقم. النتيجة الواطية مسموحة، وغياب القياس لأ.
+        run: |
+          set +e
+          node tests/bench/run.js ${{ inputs.corpus && '--corpus --router' || '' }}
+          code=$?
+          if [ "$code" = "3" ]; then
+            echo "::error::مفيش حالات متسجلة — التسجيل فشل، مش رقم صفر"
+            exit 1
+          fi
+          exit 0
       - name: upload the recording
         uses: actions/upload-artifact@v4
         with:

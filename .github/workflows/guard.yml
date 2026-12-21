@@ -120,6 +120,10 @@ jobs:
             exit 1
           fi
       - name: run suite
+        env:
+          # SKIP مش أخضر: اختبار ماقاسش حاجة مايعدّيش البوابة. نفس منطق رفض
+          # TESTS_ONLY — رقم أخضر على جزء من السويت أسوأ من رقم أحمر.
+          STRICT_SKIPS: '1'
         run: node tests/run.js
       - name: red team suite
         # الـ12 اللي في tests/redteam.js مش جزء من run.js، وكانوا بره الـCI خالص:

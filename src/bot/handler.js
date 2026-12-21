@@ -74,23 +74,41 @@ function createHandler({
     const wanted = mode === 'cancel'
       ? ['running', 'queued', 'paused', 'interrupted', 'blocked', 'waiting']
       : ['running'];
-    let stoppedJob = 0;
     // تعليمات وصلت في نفس لحظة الوقف: الحلقة بترجع عند الوقف قبل ما تسحبها،
     // فلو سيبناها في الطابور كانت هتضيع في السكوت. بنسحبها وبنقولها له صريح.
     const dropped = [];
-    // الشغل في الخلفية في عملية تانية: بنقفل صف الشغل كمان، مش بس المهمة
+    // الشغل في الخلفية في عملية تانية: بنعدّه الأول، ومبنلغيهوش قبل ما نقرر.
+    let jobRows = [];
     try {
-      const rows = db.all("SELECT id, task_id FROM jobs WHERE chat_id = ? AND status IN ('queued','running','waiting_on_user','blocked')", [String(chatId)]);
-      for (const j of rows) {
-        db.run("UPDATE jobs SET status = 'cancelled', last_error = ?, ended_at = ?, updated_at = ? WHERE id = ?",
-          ['اتوقف بأمر من صاحبه', new Date().toISOString(), new Date().toISOString(), j.id]);
-        if (j.task_id) { try { control.cancel(Number(j.task_id)); } catch (_) {} }
-        stoppedJob++;
-      }
-    } catch (_) {}
-    // كل المهام اللي عليها الدور بتتوقف، مش آخر واحدة بس.
+      jobRows = db.all("SELECT id, task_id FROM jobs WHERE chat_id = ? AND status IN ('queued','running','waiting_on_user','blocked')", [String(chatId)]);
+    } catch (_) { jobRows = []; }
+    // كل المهام اللي عليها الدور بتتحسب، مش آخر واحدة بس.
     const marks = wanted.map(() => '?').join(',');
-    const rows = db.all(`SELECT id FROM tasks WHERE chat_id = ? AND status IN (${marks}) ORDER BY id`, [String(chatId), ...wanted]);
+    const rows = db.all(`SELECT id, objective FROM tasks WHERE chat_id = ? AND status IN (${marks}) ORDER BY id`, [String(chatId), ...wanted]);
+    const total = rows.length + jobRows.length;
+
+    // أكتر من حاجة شغالة = مفيش إلغاء. «لأ خلاص مش عايزه» مش معناها إنه يلغي
+    // كل حاجة في الشات من غير ما يسمّيها. بنسأله عن أنهي واحدة، بأسماء الشغل
+    // مش بأرقام داخلية.
+    if (mode === 'cancel' && total > 1) {
+      const names = rows.map((r) => `«${String(r.objective || '').slice(0, 60)}»`);
+      if (jobRows.length) names.push(`${jobRows.length} شغل في الخلفية`);
+      await channels.sendMessage(chatId, `فيه ${total} حاجة شغالة، ومش هلغي حاجة منهم من غير ما تقولي أنهي واحدة: ${names.join('، ')}.`);
+      return { handled: 'cancel_which', tasks: rows.length, jobs: jobRows.length };
+    }
+    if (mode === 'stop' && rows.length > 1) {
+      const names = rows.map((r) => `«${String(r.objective || '').slice(0, 60)}»`);
+      await channels.sendMessage(chatId, `فيه ${rows.length} مهام شغالة، ومش هوقف حاجة منهم من غير ما تقولي أنهي واحدة: ${names.join('، ')}.`);
+      return { handled: 'stop_which', tasks: rows.length };
+    }
+
+    let stoppedJob = 0;
+    for (const j of jobRows) {
+      db.run("UPDATE jobs SET status = 'cancelled', last_error = ?, ended_at = ?, updated_at = ? WHERE id = ?",
+        ['اتوقف بأمر من صاحبه', new Date().toISOString(), new Date().toISOString(), j.id]);
+      if (j.task_id) { try { control.cancel(Number(j.task_id)); } catch (_) {} }
+      stoppedJob++;
+    }
     if (rows.length) {
       for (const row of rows) {
         try { const pend = control.takeNotes(row.id); if (pend && pend.length) dropped.push(...pend); } catch (_) {}
@@ -98,10 +116,10 @@ function createHandler({
         tasks.setStatus(row.id, 'cancelled', { last_error: mode === 'cancel' ? 'اتلغى بأمر من صاحبه' : 'اتوقفت بأمر من صاحبها' });
         approvals.audit(row.id, mode === 'cancel' ? 'task.cancelled' : 'task.stopped', 'بالكلام: ' + text.slice(0, 40), 'owner');
       }
-      const names = rows.map((r) => `المهمة #${r.id}`);
+      // بالاسم مش بالرقم: صاحب الحساب مش عارف «المهمة #٨٤» إيه.
+      const names = rows.map((r) => `«${String(r.objective || '').slice(0, 60)}»`);
       if (stoppedJob) names.push(`${stoppedJob} شغل في الخلفية`);
       await channels.sendMessage(chatId, mode === 'cancel' ? `لغيت: ${names.join('، ')}.` : `وقفت: ${names.join('، ')}.`);
-      // الرسالة اللي وصلت مع الوقف ماتنفذتش — بتتقال، مش بتختفي.
       if (dropped.length) await channels.sendMessage(chatId, copy.chat.steerAfterStop(dropped.length));
       return { handled: mode === 'cancel' ? 'cancelled' : 'stopped', taskId: rows[0].id, tasks: rows.length, jobs: stoppedJob };
     }
@@ -137,9 +155,17 @@ function createHandler({
   // إيه اللي بيحصل دلوقتي فعلاً: شغال، واقف مستني موافقة، واقف مش شغال، أو مفيش حاجة.
   function busyState(chatId, task) {
     const pending = db.get(
-      `SELECT id FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [String(chatId)]
+      `SELECT id, expires_at FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [String(chatId)]
     );
-    if (pending) return 'approval';
+    if (pending) {
+      // صف منتهي وقته ولسه 'pending' = مفيش حد مستني، ومفيش حاجة هتحسمه.
+      // قبل كده الشات كان بيفضل يقول «واقف مستني موافقتك» للأبد على صف ميت.
+      if (pending.expires_at && Date.parse(pending.expires_at) < Date.now()) {
+        try { db.run("UPDATE approvals SET status = 'expired', decided_at = ? WHERE id = ? AND status = 'pending'", [new Date().toISOString(), pending.id]); } catch (_) {}
+      } else {
+        return 'approval';
+      }
+    }
     if (task && task.status === 'running') return 'running';
     if (task) return 'paused';
     return 'idle';
@@ -679,7 +705,8 @@ function createHandler({
         if ((!intent || forced) && isCasual(text)) intent = 'chat';
         // تصنيف «كلام» على رسالة مش كلام وهو شغال = تعليمة ضاعت. رسالة في
         // مهمة شغالة ومش كلام عادي بتتحول تعليمة على نفس المهمة، مش رد كلام.
-        if (intent === 'chat' && !isCasual(text)) intent = 'correct';
+        // سؤال بيتسأل (؟) بيفضل كلام وبياخد رد، مش تعليمة على الشغل.
+        if (intent === 'chat' && !isCasual(text) && !/[؟?]/.test(text)) intent = 'correct';
         // سؤال عن الشغل الشغال: بيتجاوب من حالة المهمة نفسها، مش إقرار طابور.
         if (intent === 'status') {
           await channels.sendMessage(chatId, statusLine(running));

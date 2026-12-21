@@ -238,6 +238,22 @@ function createAgent(deps) {
       }
     }
 
+    // 3.7) صاحبه رفض الفعل ده قبل كده في نفس المهمة: مفيش طلب تاني لنفس
+    // الحاجة. الرفض نهاية الطلب، مش سؤال جديد برقم جديد.
+    if (risk >= 2) {
+      const refused = db.get(
+        `SELECT id FROM tool_calls WHERE task_id = ? AND tool_name = ? AND args_json = ? AND ok = 0 AND error IN ('approval_denied','refused_by_owner') ORDER BY id DESC LIMIT 1`,
+        [task.id, tool.name, JSON.stringify(args)]
+      );
+      if (refused) {
+        tasks.recordToolCall({ taskId: task.id, toolName: tool.name, args, risk, ok: false, error: 'refused_by_owner', errorClass: 'approval', ms: 0 });
+        return {
+          text: `صاحبه رفض الفعل ده قبل كده في المهمة دي. مش هطلبه تاني ومش هعيده برقم جديد. قول له إنك مش هتعمله، وكمّل بالبديل أو قول إنك مش قادر تكمّل من غيره.`,
+          ok: false, blocked: true, blockedReason: 'declined'
+        };
+      }
+    }
+
     // 4) بوابة الموافقة
     const gate = await approvals.gate({ task, tool, args, chatId, risk });
     if (!gate.allowed) {
@@ -417,7 +433,15 @@ function createAgent(deps) {
       for (const p of result.documents.slice(0, 3)) {
         let messageId = null;
         try {
-          const sent = await tg.sendDocument(chatId, p, copy.agent.documentCaption);
+          // صورة بتتبعت صورة في المحادثة مش ملف: القناتين فيهم sendPhoto،
+          // والملف بيخلي صاحبه يفتحه بدل ما يشوفه. ولو البعت كصورة فشل،
+          // بنرجع للملف بدل ما الصورة تضيع.
+          const isImage = /\.(jpe?g|png|gif|webp|bmp)$/i.test(String(p));
+          let sent = null;
+          if (isImage && typeof tg.sendPhoto === 'function') {
+            try { sent = await tg.sendPhoto(chatId, p, copy.agent.photoCaption); } catch (_) { sent = null; }
+          }
+          if (!sent) sent = await tg.sendDocument(chatId, p, copy.agent.documentCaption);
           // تليجرام بيرجّع {ok, result:{message_id}}، وواتساب بيرجّع {message_id}.
           const raw = sent || {};
           messageId = raw.message_id || (raw.result && raw.result.message_id) || null;

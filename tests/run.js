@@ -1114,9 +1114,10 @@ module.exports = {
       await fakes.waitUntil(() => model.state.served >= 1, 10000);
       await sleep(700);
       tg.pushMessage('بس');
-      // الصياغة اتغيرت لما /stop بقى يوقف شغل الخلفية كمان: "وقفت: المهمة #N، الشغل #M"
-      const stopped = await tg.waitForSend((m) => /وقفت[:\s]/.test(String(m.text || '')) && String(m.text || '').includes('#1'), 10000);
-      assert.ok(/وقفت/.test(stopped.text) && stopped.text.includes('المهمة #1'));
+      // الصياغة بقت بالاسم مش بالرقم: «وقفت: «مهمة طويلة».» — نفس قاعدة ٢٤.
+      const stopped = await tg.waitForSend((m) => /وقفت[:\s]/.test(String(m.text || '')), 10000);
+      assert.ok(/وقفت/.test(stopped.text), 'مفيش سطر وقف: ' + String(stopped.text || ''));
+      assert.ok(!/#\d+/.test(String(stopped.text || '')), 'سطر الوقف فيه رقم مهمة: ' + String(stopped.text || ''));
       await sleep(1000);
       assert.ok(model.state.served < 5, `الموديل اتنادى ${model.state.served} مرات بعد "بس"`);
 

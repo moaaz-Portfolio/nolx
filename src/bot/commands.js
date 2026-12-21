@@ -86,7 +86,7 @@ function createCommands({ config, tasks, facts, conversations, cost, registry, r
         // /stop بيوقف كل الشغل في الشات، مش «أحدث مهمة» بس: قبل كده كان بيقول
         // «وقفتها» وفيه مهام تانية بتكمّل وتبعت نتايجها.
         const running = ctx.db.all(
-          "SELECT id FROM tasks WHERE chat_id = ? AND status IN ('running','waiting','interrupted','paused','blocked')",
+          "SELECT id, objective FROM tasks WHERE chat_id = ? AND status IN ('running','waiting','interrupted','paused','blocked')",
           [String(chatId)]
         );
         const stopped = [];
@@ -96,7 +96,8 @@ function createCommands({ config, tasks, facts, conversations, cost, registry, r
           try { control.cancel(t.id); } catch (_) {}
           tasks.setStatus(t.id, 'cancelled', { last_error: 'اتوقفت بأمر من صاحبها' });
           approvals.audit(t.id, 'task.stopped', 'by owner', 'owner');
-          stopped.push(`المهمة #${t.id}`);
+          // بالاسم مش بالرقم: صاحب الحساب مش عارف «المهمة #٨٤» إيه (قاعدة ٢ في copy).
+          stopped.push(`«${String(t.objective || '').slice(0, 60)}»`);
         }
         // وشغل الخلفية في الشات ده بيتوقف كمان.
         try {
@@ -109,6 +110,8 @@ function createCommands({ config, tasks, facts, conversations, cost, registry, r
             else ctx.db.run("UPDATE jobs SET status = 'cancelled', last_error = ?, ended_at = ?, updated_at = ? WHERE id = ?",
               ['اتلغى بأمر صاحبه', new Date().toISOString(), new Date().toISOString(), j.id]);
             approvals.audit(j.task_id || null, 'job.cancelled', { jobId: j.id }, 'owner');
+            // رقم الشغل بيفضل زي ما هو: تيست ١٢٨ على main بيثبته، وتغييره
+            // قرار للمالك مش تصليح تلقائي.
             stopped.push(`الشغل #${j.id}`);
           }
         } catch (_) {}

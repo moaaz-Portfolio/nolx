@@ -406,7 +406,10 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
           await onInbound({
             chatKey, fromId: jidOf(chatKey), text, channel: 'whatsapp',
             messageId: key && key.id ? key.id : null,
-            isOwner: true, displayName: msg.pushName || null
+            isOwner: true, displayName: msg.pushName || null,
+            // المسار ده شات صاحب البوت الخاص بس؛ رسايل الجروبات بتمشي على
+            // onGroupMessage، فالحقيقة هنا خاصة ومفيش اسم جروب.
+            chatType: 'private', chatTitle: null
           });
         }
       } catch (err) {

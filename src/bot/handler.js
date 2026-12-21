@@ -16,6 +16,9 @@ const { isCasual, isMistake } = require('../ai/guards');
 const { createPendingQuestions } = require('./pending-questions');
 const { decideReply, RESUMABLE_STATUSES, stopFloor, cancelFloor } = require('./reply-mode');
 const audience = require('../security/audience');
+// برومبت الكلام العادي: الهوية ومكان الشات جواه، مش في نص تاني. الرد على
+// «اسمك إيه» بيمشي من المسار ده، فمن غيره الموديل بيرد بهويته الأصلية.
+const { buildChatPrompt } = require('../ai/prompts');
 
 // كلمات الموافقة ضيقة بالقصد: "تمام" و"ok" كلام حشو، ومينفعش يبقوا موافقة
 // على فلوس أو إرسال باسمه أو حذف. الموافقة كلمة واحدة صريحة + رقم الطلب.
@@ -159,8 +162,11 @@ function createHandler({
     return copy.approvals.actionFor({ name: toolName, args, description: tool && tool.description });
   }
 
-  async function handleInbound({ chatKey, fromId, text: rawText, isOwner, chatType = 'private', channel = 'telegram', displayName = null, username = null, messageId = null }) {
+  async function handleInbound({ chatKey, fromId, text: rawText, isOwner, chatType = 'private', channel = 'telegram', displayName = null, username = null, messageId = null, chatTitle = null }) {
     const chatId = String(chatKey);
+    // مكان الشات: القناة هي اللي عارفة هو خاص ولا جروب واسم الجروب إيه،
+    // فالحقيقة دي بتتبني هنا وبتوصل للموديل مع البرومبت. مفيش تخمين.
+    const chat = chatType ? { type: String(chatType), title: chatTitle == null ? null : String(chatTitle), channel } : null;
     // حاجز الأسرار: توكن أو مفتاح أو كلمة سر في الرسالة بيتشال قبل أي حاجة —
     // قبل التخزين، وقبل ما تتبعت للموديل في أي دور جاي، وقبل ما تبقى مهمة أو
     // إجابة على سؤال. اللي بيفضل في النص هو نوع الحاجة، مش قيمتها.
@@ -580,7 +586,7 @@ function createHandler({
     // خبر وحش مستثنى: القرار بيتحول لكلام بالقصد، والرد عليه محتاج المسار
     // الكامل مش سطر كلام عادي. القاعدة أمان، مش تفضيل.
     if (decision.intent === 'chat' && decision.kind !== 'bad_news') {
-      await replyChat({ chatId, text, conversationId: conversation.id });
+      await replyChat({ chatId, text, conversationId: conversation.id, chat });
       return { handled: 'chat', source: decision.source };
     }
 
@@ -592,7 +598,7 @@ function createHandler({
     // isCasual فضلت أرضية لما القرار يرجع من غير نوع خالص (مسار من غير موديل)،
     // وهي معلّمة كده في guards.
     const casual = decision.intent ? decision.intent === 'chat' : isCasual(text);
-    runTask({ chatId, text, userId: user.id, conversationId: conversation.id, casual, decision })
+    runTask({ chatId, text, userId: user.id, conversationId: conversation.id, casual, decision, chat })
       .catch((err) => logger.error('task failed (async)', err.stack || err.message));
     return { handled: 'task' };
   }
@@ -614,12 +620,7 @@ function createHandler({
 
   // رد على كلام: نداء واحد بالتاريخ، من غير أدوات ومن غير صف مهمة. الرد
   // بيتسجل في المحادثة والتكلفة زي أي رد — اللي مش بيتعمل هو المهمة.
-  const CHAT_SYSTEM = [
-    'الرسالة دي كلام عادي مش مهمة. ردّ سطر أو سطرين بالمصري، من غير خطة، ومن غير أسئلة توضيحية، ومن غير أدوات.',
-    'لو مش فاهمها، قول إنك مش فاهم واسأله يقصد إيه في سطر واحد.'
-  ].join('\n');
-
-  async function replyChat({ chatId, text, conversationId }) {
+  async function replyChat({ chatId, text, conversationId, chat = null }) {
     let history = [];
     try {
       const recent = conversations.messages(chatId, 21);
@@ -632,7 +633,7 @@ function createHandler({
     try {
       if (provider && typeof provider.chat === 'function') {
         const res = await provider.chat({
-          messages: [{ role: 'system', content: CHAT_SYSTEM }, ...history, { role: 'user', content: text }],
+          messages: [{ role: 'system', content: buildChatPrompt({ chat }) }, ...history, { role: 'user', content: text }],
           tools: [], maxTokens: 300, temperature: 0.4
         });
         if (cost && res && res.usage) cost.record({ usage: res.usage, model: config.model && config.model.name });
@@ -674,7 +675,7 @@ function createHandler({
     return { handled: 'guest_task', role: audience.ROLES.GUEST };
   }
 
-  async function runTask({ chatId, text, userId, conversationId, casual = false, decision = null, role = audience.ROLES.OWNER }) {
+  async function runTask({ chatId, text, userId, conversationId, casual = false, decision = null, role = audience.ROLES.OWNER, chat = null }) {
     await channels.sendChatAction(chatId, 'typing');
     // رسالة حالة واحدة للمهمة دي. كل خطوة بتعدّلها، والرد النهائي بيروح لوحده
     // في الآخر، فالمخرج النهائي رسالة واحدة.
@@ -704,7 +705,7 @@ function createHandler({
 
     try {
       const taskStartedAt = now();
-      const res = await agent.run({ task, chatId, userText: text, history, reporter, casual });
+      const res = await agent.run({ task, chatId, userText: text, history, reporter, casual, chat });
       // لو الموديل ما كتبش نقطة الكلام بنفسه، بنكتب سطر محايد بيقول الحقيقة:
       // آخر حاجة صاحبك طلبها، منسوبة له. مش تخمين للي كان مهم.
       // «كلام ختامي»: نوع الرسالة من الموديل (intent=chat) هو اللي بيقول إنها

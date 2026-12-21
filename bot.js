@@ -628,7 +628,11 @@ async function main() {
           // أو بيكتب بدل ما يريأكت.
           messageId: msg.message_id,
           displayName: (msg.from && msg.from.first_name) || null,
-          username: (msg.from && msg.from.username) || null
+          username: (msg.from && msg.from.username) || null,
+          // مكان الشات من تليجرام نفسه: خاص ولا جروب، واسم الجروب. البوت كان
+          // بينفي إنه في أي مكان لأنه مكانش عارف هو بيرد فين.
+          chatType: (msg.chat && msg.chat.type) || null,
+          chatTitle: (msg.chat && msg.chat.title) || null
         }).catch((err) => logger.error('update failed', err.stack || err.message));
       }
     }

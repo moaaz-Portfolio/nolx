@@ -414,7 +414,7 @@ function createAgent(deps) {
     return { text: content, ok: true, photos: result.photos, images: result.images, status: result.status };
   }
 
-  async function run({ task, chatId, userText = null, resume = false, history = [], reporter = null, background = false, casual = false, seedFrom = null, seedBefore = null }) {
+  async function run({ task, chatId, userText = null, resume = false, history = [], reporter = null, background = false, casual = false, seedFrom = null, seedBefore = null, chat = null }) {
     const started = Date.now();
     // مين طلب الشغل: صاحب الحساب ولا عضو في جروب. الدور ده هو اللي بيحدد
     // الأدوات اللي بتتعرض على الموديل واللي بتتنفذ — مش نص في البرومبت.
@@ -473,7 +473,9 @@ function createAgent(deps) {
       tools: toolSchemas,
       role,
       resume: resume ? recovery.resumePoint(task.id) : null,
-      plan: readPlan(db, task.id)
+      plan: readPlan(db, task.id),
+      // مكان الشات من الكود (خاص/جروب واسم الجروب)، مش تخمين الموديل.
+      chat
     });
 
     let messages;

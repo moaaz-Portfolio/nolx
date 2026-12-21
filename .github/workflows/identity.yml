@@ -1,0 +1,43 @@
+name: identity
+
+# الهوية: لما صاحبه يسأله «اسمك إيه» أو «مين مطورك»، بيرد بمين؟
+#
+# الأسئلة ثابتة، والبرومبت بيتولّد من الكود اللي في الفرع ده، فالسكربت ده
+# بيقيس النسخة اللي بتشغّل عليه. تشغيل يدوي بس (بيصرف من حصة المفتاح)، ومفيش
+# أي سر بيتطبع في اللوج.
+on:
+  workflow_dispatch:
+    inputs:
+      label:
+        description: 'اسم التشغيل في التقرير (before / after)'
+        type: string
+        default: 'after'
+      model:
+        description: 'الموديل (يفضى = BENCH_MODEL_NAME)'
+        type: string
+        default: ''
+
+jobs:
+  identity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: install deps
+        run: npm install --no-audit --no-fund --omit=optional
+      - name: who does it say it is
+        env:
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          MODEL_NAME: ${{ inputs.model || vars.BENCH_MODEL_NAME || 'gemini-3.5-flash-lite' }}
+          MODEL_BASE_URL: ${{ vars.BENCH_MODEL_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
+        run: node tests/bench/identity.js --label '${{ inputs.label }}' --out identity.json
+      - name: upload the result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: identity-${{ inputs.label }}
+          path: identity.json
+          if-no-files-found: warn

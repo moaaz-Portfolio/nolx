@@ -101,14 +101,18 @@ async function startFakeTelegram() {
     apiBase,
     token,
     state,
-    pushMessage(text, { chatId = '111', fromId = '111', updateId = null, chatType = 'private', firstName = 'Owner' } = {}) {
+    pushMessage(text, { chatId = '111', fromId = '111', updateId = null, chatType = 'private', chatTitle = null, firstName = 'Owner' } = {}) {
       const id = updateId || state.nextUpdateId++;
+      // نوع الشات واسم الجروب زي ما تليجرام بيبعتهما بالظبط: الحقول دي هي
+      // اللي البوت بيقرا منها هو بيرد فين.
+      const chat = { id: Number(chatId), type: chatType };
+      if (chatTitle != null) chat.title = chatTitle;
       state.updates.push({
         update_id: id,
         message: {
           message_id: id,
           date: Math.floor(Date.now() / 1000),
-          chat: { id: Number(chatId), type: chatType },
+          chat,
           from: { id: Number(fromId), is_bot: false, first_name: firstName, username: 'owner' },
           text
         }

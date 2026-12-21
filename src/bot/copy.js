@@ -19,6 +19,21 @@ const count = (n, one, two, few) => {
   return `${v} ${one}`;
 };
 
+// الطبقة اللي قررت، بكلام مفهوم لصاحب البوت: الأجزاء المكشوفة (NudeNet) ولا
+// الصورة كلها (موديل التصنيف). أسماء الفئات الإنجليزية مش بتطلع للناس.
+const LAYER_AR = { parts: 'الأجزاء المكشوفة', whole: 'الصورة كلها' };
+const WHY_AR = { porn: 'إباحي', 'sexual-sum': 'مجموع الإشارات الجنسية', sexy: 'مثير', hentai: 'هنتاي' };
+const decidedBy = (reasons) => {
+  const r = Array.isArray(reasons) ? reasons[0] : null;
+  if (!r || !r.layer) return '';
+  const layer = LAYER_AR[r.layer] || '';
+  if (!layer) return '';
+  const why = WHY_AR[r.why] || '';
+  const sc = r.score != null && Number.isFinite(Number(r.score)) ? ` ${Number(r.score).toFixed(2)}` : '';
+  const inside = why && sc ? `${why}${sc}` : (why || sc.trim());
+  return `الطبقة اللي قررت: ${layer}${inside ? ` (${inside})` : ''}.`;
+};
+
 // مفاتيح الوسائط اللي بتظهر في كارت الموافقة، بالعربي
 const ARG_LABELS = {
   to: 'لـ', subject: 'الموضوع', body: 'النص', amount: 'المبلغ', url: 'الرابط',
@@ -121,7 +136,19 @@ const chat = {
     : `أهلاً. أنا وسط شغل على «${String(objective).slice(0, 80)}» — هخلص وأرد عليك. لو مستعجل، اكتب /stop وأنا أسيب اللي في إيدي.`),
   approvalRefused: 'ماشي، مش هعملها.',
   taskFailed: (reason) => `وقفت في نص الشغل: ${String(reason).slice(0, 200)}\nالشغل محفوظ. اكتب /resume وأنا أكمل من نفس النقطة.`,
-  askPrefix: (question) => `❓ ${question}`
+  askPrefix: (question) => `❓ ${question}`,
+  // فلتر الصور لما ياخد إجراء: القرار والسبب والأرقام والطبقة اللي قررت.
+  // ده لصاحب الحساب بس — الشات التاني بياخد سطر عام من غيره أرقام.
+  imageFilterAction: ({ action = '', level = '', scores = null, reasons = [] } = {}) => {
+    const what = action === 'warn'
+      ? 'مسحت الصورة دي: خادشة للحياء.'
+      : (level === 'nude' ? 'مسحت الصورة دي ومنعتها: فيها أجزاء مكشوفة.' : 'مسحت الصورة دي ومنعتها: الفلتر شافها إباحية.');
+    const sc = scores
+      ? ` الدرجات: إباحي ${Number(scores.porn || 0).toFixed(2)}، مثير ${Number(scores.sexy || 0).toFixed(2)}، هنتاي ${Number(scores.hentai || 0).toFixed(2)}.`
+      : '';
+    const layer = decidedBy(reasons);
+    return `🚫 ${what}${sc}${layer ? ` ${layer}` : ''}`;
+  }
 };
 
 // نص بيتبعت للموديل بس (ملحق برسالة صاحبه): مش بيتقال له، وبيسمح بأسماء
@@ -476,6 +503,11 @@ const services = {
     : 'مقدرتش أجيب لينك الدعوة دلوقتي.'),
   groupWarn: ({ name = '', count = 1, limit = 3 } = {}) => `تحذير لـ ${name} (${count} من ${limit}).`,
   groupWarnRemoved: ({ name = '', count = 3, limit = 3 } = {}) => `${name} وصل ${count} من ${limit} تحذيرات، فطردته.`,
+  // سطر الفلتر اللي بيشوفه الجروب كله: القرار بس. مفيش أرقام ولا طبقات —
+  // دي لصاحب الحساب في الخاص.
+  imageRemovedNotice: ({ name = '', kicked = false } = {}) => (kicked
+    ? `${name || 'عضو'} خرج من الجروب، وصورته اتشالت — مخالفة قواعد الصور.`
+    : `صورة ${name || 'عضو'} اتشالت — مخالفة قواعد الصور.`),
   groupWarnThreshold: ({ name = '', count = 1, limit = 3 } = {}) => `وصل تحذير ${name} للحد (${limit}). أطرده؟ رد «أيوه» أو «لأ».`,
   groupWarnReset: ({ name = '' } = {}) => `صفّرت تحذيرات ${name}. العدّ رجع من الأول.`,
   groupWarnList: ({ rows = [] } = {}) => {
@@ -496,24 +528,28 @@ const services = {
     : `فحص الصور (${days} يوم): ${scanned} صورة اتفحصت، ومفيش فحص فشل.`),
   // بلاغ صورة في الجروب. الحذف ساكت في الجروب، والكلام هنا لصاحبه بس —
   // نص من غير الصورة: مين، الدرجات، اللي حصل، والوقت.
-  groupImage: ({ from = '', number = '', level = '', action = '', removed = false, scores = null, error = null, at = null } = {}) => {
-    const who = from && number && from !== number ? `${from} (${number})` : (from || number || 'حد');
+  groupImage: ({ from = '', number = '', level = '', action = '', removed = false, scores = null, reasons = [], self = false, error = null, at = null } = {}) => {
+    const who = self ? 'منك' : `من ${from && number && from !== number ? `${from} (${number})` : (from || number || 'حد')}`;
     const when = at ? new Date(at).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Cairo' }) : '';
     const tail = when ? ` — ${when}` : '';
-    if (action === 'skip-minor') return `صورة من ${who} في الجروب — سياق فيه أطفال، مش بفحصها. سيبتها زي ما هي${tail}.`;
-    if (error) return `صورة من ${who} في الجروب — فلتر الصور وقع (${String(error).slice(0, 80)}). سيبتها تعدي${tail}.`;
+    if (action === 'skip-minor') return `صورة ${who} في الجروب — سياق فيه أطفال، مش بفحصها. سيبتها زي ما هي${tail}.`;
+    if (error) return `صورة ${who} في الجروب — فلتر الصور وقع (${String(error).slice(0, 80)}). سيبتها تعدي${tail}.`;
     const sc = scores
       ? ` الدرجات: إباحي ${Number(scores.porn || 0).toFixed(2)}، مثير ${Number(scores.sexy || 0).toFixed(2)}، هنتاي ${Number(scores.hentai || 0).toFixed(2)}.`
       : '';
+    // الطبقة اللي قررت جزء من البلاغ: صاحبه لازم يعرف القرار جه من الأجزاء
+    // المكشوفة ولا من الصورة كلها.
+    const layer = decidedBy(reasons);
+    const extra = `${sc}${layer ? ` ${layer}` : ''}`;
     if (action === 'warn') {
-      if (removed) return `مسحت صورة من ${who} في الجروب: خادشة للحياء، وده كان آخر إنذار فاتطرد.${sc}${tail}`;
-      return `مسحت صورة من ${who} في الجروب: خادشة للحياء، وإنذرته في الجروب.${sc}${tail}`;
+      if (removed) return `مسحت صورة ${who} في الجروب: خادشة للحياء، وده كان آخر إنذار فاتطرد.${extra}${tail}`;
+      return `مسحت صورة ${who} في الجروب: خادشة للحياء، وإنذرته في الجروب.${extra}${tail}`;
     }
     // الطرد مش مضمون: أدمن، أو صاحب البوت، أو واتساب رفض. بنقول اللي حصل
     // بالظبط، مش «طردته» وهو لسه في الجروب.
-    if (!removed) return `مسحت صورة من ${who} في الجروب، بس مش قادر أشيله (أدمن، أو واتساب رفض). لسه في الجروب.${sc}${tail}`;
-    if (level === 'nude') return `مسحت صورة من ${who} في الجروب وطردته: فيها أجزاء مكشوفة.${sc}${tail}`;
-    return `مسحت صورة من ${who} في الجروب وطردته: الفلتر شافها إباحية.${sc}${tail}`;
+    if (!removed) return `مسحت صورة ${who} في الجروب، بس مش قادر أشيله (أدمن، أو واتساب رفض). لسه في الجروب.${extra}${tail}`;
+    if (level === 'nude') return `مسحت صورة ${who} في الجروب وطردته: فيها أجزاء مكشوفة.${extra}${tail}`;
+    return `مسحت صورة ${who} في الجروب وطردته: الفلتر شافها إباحية.${extra}${tail}`;
   },
   // الإنذار اللي بيتكتب في الجروب نفسه. مفيش وصف للصورة ولا درجات هنا:
   // الجروب كله بيقرا الرسالة دي.

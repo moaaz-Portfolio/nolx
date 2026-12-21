@@ -7055,6 +7055,53 @@ module.exports = {
     assert.strictEqual(moderated.length, 1);
     assert.strictEqual(moderated[0].action, 'skip-minor');
     wa.stop();
+
+    // ٥) السطر اللي بيشوفه الجروب: القرار بس — من غير أرقام ومن غير طبقات.
+    //    التفاصيل (الدرجات والطبقة) بتروح لصاحب البوت في الخاص.
+    mode = 'porn';
+    moderated.length = 0;
+    kicked.length = 0;
+    ({ wa, fake } = makeWa(createImageGuard({ scorer })));
+    await wa.start();
+    before = fake.sent.length;
+    image(fake);
+    await sleep(450);
+    const texts5 = fake.sent.slice(before).filter((m) => m.content && m.content.text).map((m) => String(m.content.text));
+    const notice = texts5.find((t) => /خرج من الجروب|اتشالت/.test(t)) || '';
+    assert.ok(notice, 'مفيش سطر ظاهر في الجروب بعد الطرد: ' + JSON.stringify(texts5));
+    assert.ok(!/[0-9]/.test(notice), 'سطر الجروب فيه أرقام: ' + notice);
+    assert.ok(!/طبقة|الدرجات/.test(notice), 'سطر الجروب فيه تفاصيل الطبقات: ' + notice);
+    assert.strictEqual(moderated.length, 1);
+    assert.ok(moderated[0].reasons && moderated[0].reasons[0].layer === 'whole', 'بلاغ صاحب البوت مش شايل الطبقة: ' + JSON.stringify(moderated[0]));
+    assert.strictEqual(moderated[0].senderIsOwner, false, 'البلاغ مش عارف إن اللي بعت عضو عادي');
+    const report = copy.services.groupImage({
+      from: moderated[0].senderName || '', number: moderated[0].senderNumber || '',
+      level: moderated[0].level, action: moderated[0].action, removed: moderated[0].removed,
+      scores: moderated[0].scores, reasons: moderated[0].reasons
+    });
+    assert.ok(/الطبقة اللي قررت: الصورة كلها/.test(report), 'بلاغ صاحب البوت مش بيقول الطبقة: ' + report);
+    assert.ok(/إباحي 0\.93/.test(report), 'بلاغ صاحب البوت مش فيه الأرقام: ' + report);
+    wa.stop();
+
+    // ٦) الإجراء على صاحب البوت نفسه: مفيش سطر في الجروب، والتفاصيل بتروح له هو.
+    moderated.length = 0;
+    kicked.length = 0;
+    ({ wa, fake } = makeWa(createImageGuard({ scorer })));
+    await wa.start();
+    before = fake.sent.length;
+    fake.emit('messages.upsert', { type: 'notify', messages: [fakes2.waInbound({ from: GROUP, image: true, participant: `${OWNER}@s.whatsapp.net`, pushName: 'صاحب البوت' })] });
+    await sleep(450);
+    const texts6 = fake.sent.slice(before).filter((m) => m.content && m.content.text).map((m) => String(m.content.text));
+    assert.strictEqual(texts6.length, 0, 'فيه سطر في الجروب على صورة صاحب البوت: ' + JSON.stringify(texts6));
+    assert.strictEqual(moderated.length, 1, 'مفيش بلاغ لصاحب البوت عن صورته');
+    assert.strictEqual(moderated[0].senderIsOwner, true, 'البلاغ مش عارف إن اللي بعت هو صاحب البوت');
+    const selfReport = copy.services.groupImage({
+      from: moderated[0].senderName || '', number: moderated[0].senderNumber || '',
+      level: moderated[0].level, action: moderated[0].action, removed: moderated[0].removed,
+      scores: moderated[0].scores, reasons: moderated[0].reasons, self: true
+    });
+    assert.ok(/صورة منك في الجروب/.test(selfReport), 'بلاغ صاحب البوت مش مكتوب بصيغة «منك»: ' + selfReport);
+    wa.stop();
   });
 
   await test('١٩٧. أمر الرجوع بيرجّع اللي فلتر الصور طرده، من السجل وبعد إعادة التشغيل', async () => {
@@ -8928,6 +8975,77 @@ module.exports = {
     const { load } = require('../src/tools');
     const reg = load(path.join(__dirname, '..', 'src', 'tools'), null);
     assert.ok(reg.tools.has('check_image'), 'الأداة مش متسجلة: ' + reg.problems.join(' | '));
+  });
+
+  await test('٢٦٧. الفلتر لما ياخد إجراء بيقول في الشات: القرار والسبب والأرقام والطبقة', async () => {
+    const fs = require('fs');
+    const pathMod = require('path');
+    const { load } = require('../src/config');
+    const copy = require('../src/bot/copy');
+    const bot = require('../bot');
+    const cfg = load();
+    fs.mkdirSync(cfg.storage.sandbox, { recursive: true });
+    const sent = [];
+    const tg = {
+      async downloadFile(fileId, dest) { fs.writeFileSync(dest, 'JPEGDATA'); return { bytes: 8 }; },
+      async sendMessage(chatId, text) { sent.push({ chatId: String(chatId), text: String(text) }); }
+    };
+    // شات صاحب البوت: في التشغيل الحقيقي جاي من الإعدادات. التيست بيثبّته
+    // عشان يقدر يشوف مسار الجروب من غير ما يبني config كامل.
+    bot.__setOwnerChatForTest(OWNER);
+    const photo = { message_id: 991001, chat: { id: 111, type: 'private' }, from: { id: 111, first_name: 'صاحبه' }, photo: [{ file_id: 'PH-9', file_size: 8 }] };
+    const hot = { level: 'porn', action: 'kick', reasons: [{ layer: 'whole', why: 'porn', score: 0.93 }], scores: { porn: 0.93, sexy: 0.03, hentai: 0.03, sum: 0.99 } };
+    const soft = { level: 'suggestive', action: 'warn', reasons: [{ layer: 'whole', why: 'sexy', score: 0.71 }], scores: { porn: 0.05, sexy: 0.71, hentai: 0.02, sum: 0.78 } };
+    try {
+      // ١) شات خاص: سطر واحد فيه القرار والسبب والأرقام والطبقة.
+      sent.length = 0;
+      bot.__setImageGuardForTest({ check: async () => hot });
+      await bot.receiveFile(tg, { ...photo, message_id: 991001 }, '');
+      assert.strictEqual(sent.length, 1, 'عدد السطور في الشات الخاص غلط: ' + JSON.stringify(sent));
+      assert.strictEqual(sent[0].chatId, String(OWNER), 'السطر اتبعت لشات مش بتاع صاحبه: ' + JSON.stringify(sent));
+      assert.ok(/إباحي/.test(sent[0].text), 'السطر مش بيقول السبب: ' + sent[0].text);
+      assert.ok(/0\.93/.test(sent[0].text), 'السطر مش فيه الرقم: ' + sent[0].text);
+      assert.ok(/0\.71|0\.03/.test(sent[0].text), 'السطر مش فيه باقي الأرقام (sexy): ' + sent[0].text);
+      assert.ok(/الطبقة اللي قررت: الصورة كلها/.test(sent[0].text), 'السطر مش بيقول الطبقة: ' + sent[0].text);
+
+      // ٢) جروب: التفاصيل لصاحب الحساب في الخاص، وسطر عام في الجروب من غير
+      //    أرقام ولا طبقات.
+      sent.length = 0;
+      bot.__setImageGuardForTest({ check: async () => soft });
+      const groupPhoto = { ...photo, message_id: 991002, chat: { id: -100123, type: 'group', title: 'جروب الشغل' }, from: { id: 111, first_name: 'صاحبه' } };
+      await bot.receiveFile(tg, groupPhoto, '');
+      const toOwner = sent.filter((m) => m.chatId === String(OWNER));
+      const toGroup = sent.filter((m) => m.chatId === '-100123');
+      assert.strictEqual(toOwner.length, 1, 'التفاصيل ما وصلتش لصاحب الحساب: ' + JSON.stringify(sent));
+      assert.ok(/0\.71/.test(toOwner[0].text) && /خادشة للحياء/.test(toOwner[0].text), 'سطر صاحب الحساب ناقص: ' + toOwner[0].text);
+      assert.strictEqual(toGroup.length, 1, 'مفيش سطر في الجروب: ' + JSON.stringify(sent));
+      assert.ok(!/[0-9]/.test(toGroup[0].text), 'سطر الجروب فيه أرقام: ' + toGroup[0].text);
+      assert.ok(!/طبقة|الدرجات/.test(toGroup[0].text), 'سطر الجروب فيه تفاصيل الطبقات: ' + toGroup[0].text);
+      assert.ok(!/خرج من الجروب/.test(toGroup[0].text), 'سطر الجروب بيدّعي طرد على تليجرام: ' + toGroup[0].text);
+
+      // ٣) الطبقة ممكن تكون الأجزاء المكشوفة، والسطر بيقول كده بدرجتها من غير
+      //    أسماء فئات إنجليزي.
+      const partsLine = copy.chat.imageFilterAction({
+        action: 'kick', level: 'nude',
+        scores: { porn: 0.12, sexy: 0.05, hentai: 0.01 },
+        reasons: [{ layer: 'parts', why: 'FEMALE_BREAST_EXPOSED', score: 0.78 }]
+      });
+      assert.ok(/الطبقة اللي قررت: الأجزاء المكشوفة \(0\.78\)/.test(partsLine), 'سطر طبقة الأجزاء غلط: ' + partsLine);
+      assert.ok(!/FEMALE_BREAST_EXPOSED/.test(partsLine), 'السطر فيه اسم فئة إنجليزي: ' + partsLine);
+
+      // ٤) سطر الجروب: قرار بس.
+      const notice = copy.services.imageRemovedNotice({ name: 'محمد', kicked: true });
+      assert.ok(!/[0-9]/.test(notice), 'سطر الجروب فيه أرقام: ' + notice);
+      assert.ok(!/طبقة|الدرجات/.test(notice), 'سطر الجروب فيه تفاصيل طبقات: ' + notice);
+      const stayed = copy.services.imageRemovedNotice({ name: 'محمد', kicked: false });
+      assert.ok(!/خرج من الجروب/.test(stayed), 'سطر الجروب بيدّعي طرد ما حصلش: ' + stayed);
+    } finally {
+      bot.__setImageGuardForTest(null);
+      bot.__setOwnerChatForTest(null);
+      for (const dir of [pathMod.join(cfg.storage.sandbox)]) {
+        try { for (const f of fs.readdirSync(dir)) if (/^99100\d-/.test(f)) fs.unlinkSync(pathMod.join(dir, f)); } catch (_) {}
+      }
+    }
   });
 
   // ------------------------------------------------------------ التقرير

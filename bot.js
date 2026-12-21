@@ -69,6 +69,12 @@ function imageGuard() {
 // (receiveFile) من غير ما يشغّل موديلات بايثون.
 function __setImageGuardForTest(fn) { imageGuardRef = fn; }
 
+// شات صاحب البوت اللي بياخد تفاصيل فلتر الصور في الجروبات. في التشغيل
+// الحقيقي هو config.telegram.ownerId؛ ده override للتيست بس عشان يقدر يشوف
+// المسار من غير ما يبني config كامل.
+let ownerChatOverride = null;
+function __setOwnerChatForTest(id) { ownerChatOverride = id == null ? null : String(id); }
+
 // ملف أو صورة من صاحب البوت: بننزّلها في الـsandbox، وبندي الموديل مسارها
 // مع أداة المناسبة. من غير كده أي ملف بيضيع والبوت بيقول "ابعت نص".
 // الحد 20 ميجا (سقف تنزيل تليجرام للبوت).
@@ -106,6 +112,37 @@ async function receiveFile(tg, msg, caption) {
       // الصورة المرفوضة بتتمسح، والكلام اللي كتبه معاها بيفضل. قبل كده
       // الـcaption كان بيترمي في الحالتين دول، فالبوت كان بيرد «مفيش نص
       // وصل» على رسالة هو نفسه شاف كلامها.
+      // سطر ظاهر في نفس الشات مع كل إجراء بياخده الفلتر: القرار والسبب
+      // والأرقام والطبقة اللي قررت. من غيره الفلتر بيشتغل في صمت وصاحبه
+      // بيفتكره واقف. الأرقام دي لصاحبه بس.
+      if (verdict.action === 'kick' || verdict.action === 'warn') {
+        const inGroup = String((msg.chat && msg.chat.type) || 'private') !== 'private';
+        const chatId = String(msg.chat && msg.chat.id);
+        const ownerChat = String(ownerChatOverride || config.telegram.ownerId || '');
+        const canSend = tg && typeof tg.sendMessage === 'function';
+        if (canSend) {
+          const detailTo = inGroup ? ownerChat : chatId;
+          if (detailTo) {
+            try {
+              await tg.sendMessage(detailTo, copy.chat.imageFilterAction({
+                action: verdict.action,
+                level: verdict.level || '',
+                scores: verdict.scores || null,
+                reasons: verdict.reasons || []
+              }));
+            } catch (err) { logger.warn('سطر فلتر الصورة ما اتبعتش —', err && err.message); }
+          }
+          // في الجروب: سطر عام من غير أرقام ولا طبقات، والعضو مش بيتطرد على
+          // تليجرام — الصورة بس هي اللي بتتمسح.
+          if (inGroup && chatId) {
+            try {
+              await tg.sendMessage(chatId, copy.services.imageRemovedNotice({
+                name: (msg.from && msg.from.first_name) || '', kicked: false
+              }));
+            } catch (err) { logger.warn('سطر الفلتر في الجروب ما اتبعتش —', err && err.message); }
+          }
+        }
+      }
       if (verdict.action === 'kick') {
         deleteQuietly(dest);
         const head = caption ? `${caption}\n` : '';
@@ -244,7 +281,10 @@ async function main() {
               number: info.senderNumber || '',
               level: info.level || '',
               action: info.action || '',
+              removed: info.removed === true,
+              self: info.senderIsOwner === true,
               scores: info.scores || null,
+              reasons: info.reasons || [],
               error: info.error || null,
               at: info.ts || Date.now()
             })
@@ -669,4 +709,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { receiveFile, __setImageGuardForTest };
+module.exports = { receiveFile, __setImageGuardForTest, __setOwnerChatForTest };

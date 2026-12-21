@@ -432,6 +432,9 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
       // يكون LID). قاعدة الأطفال لازم تلاقي أي واحد فيهم.
       const verdict = await imageGuard.check(tmp, { chatJid: jid, chatAlt: jidAlt, senderJid, senderAlt });
       const who = chatScope.bareNumber(senderJid) || senderJid;
+      // الإجراء على صاحب البوت مش بيتقال في الجروب: التفاصيل بتروح له هو،
+      // ومفيش سطر بيحرجه قدام الناس.
+      const senderIsOwner = ownerPn.has(normalize(senderJid)) || ownerLid.has(normalize(senderJid));
       // «removed» بتتكتب من نتيجة الطرد الفعلية، مش من القرار.
       let removed = false;
 
@@ -483,6 +486,16 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
         removed = await kickByFilter({ jid, senderJid, who, level: verdict.level, senderName });
       }
 
+      // سطر ظاهر في الجروب اللي حصل فيه الإجراء: القرار بس، من غير أرقام
+      // ومن غير طبقات — دي بتروح لصاحب الحساب في الخاص. حالة «مثير» عندها
+      // سطرها أصلاً (الإنذار اللي بيدخل العدّاد)، فالزيادة هنا للطرد بس.
+      if (!senderIsOwner && verdict.action === 'kick') {
+        try {
+          await sock.sendMessage(jid, { text: copy.services.imageRemovedNotice({ name: senderName || who, kicked: removed }) });
+          note('wa.image.notice', `${who} ${removed ? 'kicked' : 'stayed'}`);
+        } catch (err) { logger.warn('واتساب: سطر الفلتر في الجروب ما اتبعتش —', err && err.message); }
+      }
+
       const worthTelling = verdict.action === 'kick' || verdict.action === 'warn'
         || verdict.action === 'skip-minor' || !!verdict.error;
       if (worthTelling && onModerated) {
@@ -497,6 +510,8 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
             level: verdict.level,
             action: verdict.action,
             removed,
+            senderIsOwner,
+            reasons: verdict.reasons || null,
             scores: verdict.scores || null,
             error: verdict.error || null,
             ts: Date.now()

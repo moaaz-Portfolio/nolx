@@ -16,6 +16,17 @@ function createRecovery({ db, tasks }) {
       return rows.length;
     },
 
+    // المهام اللي اتقطعت مع نهاية التشغيل، عشان يتقال لصاحبها مرة واحدة.
+    // الاستعلام ده كان في bot.js وبيسأل عن عمود channel اللي مش موجود في tasks،
+    // فالإبلاغ كان بيفشل بـ«no such column: channel» — يعني شغله بيتقطع وحدش
+    // بيقوله. الأعمدة اللي بتتسجل هنا هي اللي موجودة فعلًا.
+    interruptedTasks(limit = 5) {
+      return db.all(
+        "SELECT id, chat_id, objective FROM tasks WHERE status = 'interrupted' ORDER BY id DESC LIMIT ?",
+        [Number(limit) || 5]
+      );
+    },
+
     // السؤال الأساسي: وقفت فين؟
     resumePoint(taskId) {
       const task = tasks.get(taskId);

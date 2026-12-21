@@ -482,7 +482,7 @@ async function main() {
   // مهمة اتقطعت مع نهاية التشغيل: بيتبلغ عنها مرة واحدة، وبتتحول حلقة مفتوحة
   if (interrupted) {
     try {
-      const rows = db.all("SELECT id, chat_id, channel, objective FROM tasks WHERE status = 'interrupted' ORDER BY id DESC LIMIT 5");
+      const rows = recovery.interruptedTasks(5);
       for (const row of rows) {
         try {
           await notifyOwner(`كنت شغال على «${String(row.objective || '').slice(0, 80)}» واتقطعت مع نهاية التشغيل. اكتب /resume وأنا أكمل من نفس المكان.`);

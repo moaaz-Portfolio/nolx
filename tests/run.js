@@ -9611,6 +9611,35 @@ module.exports = {
     store.db.close();
   });
 
+  // -------------------------- 277) الإبلاغ عن مهمة اتقطعت مبيفشلش في السكوت
+  await test('٢٧٧. المهمة اللي اتقطعت مع نهاية التشغيل: صاحبها بيتبلغ — الاستعلام مابيسألش عن عمود مش موجود', async () => {
+    // اللي كان بيحصل: bot.js كان بيسأل "SELECT id, chat_id, channel, objective
+    // FROM tasks" وعمود channel مش في جدول tasks، فالاستعلام بيرمي
+    // «no such column: channel» والإبلاغ كله بيتقفل في catch. النتيجة: كل
+    // restart بيقطع شغل صاحبه وهو مش بيتقاله حاجة.
+    const { createRecovery } = require('../src/memory/recovery');
+    const store = openStore(path.join(tmpdir('recov-'), 'r.db'));
+    const recovery = createRecovery({ db: store.db, tasks: store.tasks });
+    const user = store.conversations.ensureUser({ externalId: '111', username: 'owner', firstName: 'Owner', channel: 'telegram' });
+    const conv = store.conversations.openConversation({ chatId: '111', userId: user.id, title: 'شغل' });
+    const task = store.tasks.create({ chatId: '111', userId: user.id, conversationId: conv.id, objective: 'كلون الريبو وابعته', grantLevel: 1, maxMinutes: 5 });
+    store.tasks.setStatus(task.id, 'running');
+
+    assert.strictEqual(recovery.markInterrupted(), 1, 'المهمة الشغالة ماتحولتش interrupted');
+    const rows = recovery.interruptedTasks(5);
+    assert.strictEqual(rows.length, 1, 'المهمة المتقطعة مش ظاهرة للإبلاغ: ' + JSON.stringify(rows));
+    assert.strictEqual(rows[0].id, task.id, 'الصف الغلط');
+    assert.strictEqual(String(rows[0].chat_id), '111', 'chat_id ناقص من صف الإبلاغ');
+    assert.ok(String(rows[0].objective || '').includes('كلون'), 'objective ناقص — الإبلاغ هيطلع فاضي');
+
+    // الحارس على المصدر: الإبلاغ لازم يعدي من الدالة دي، مش استعلام inline
+    // بيسأل عن أعمدة مش موجودة.
+    const botSrc = fs.readFileSync(path.join(ROOT, 'bot.js'), 'utf8');
+    assert.ok(/recovery\.interruptedTasks\(/.test(botSrc), 'bot.js مش بيستخدم interruptedTasks');
+    assert.ok(!/channel,\s*objective FROM tasks WHERE status = 'interrupted'/.test(botSrc), 'الاستعلام القديم رجع في bot.js');
+    store.db.close();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

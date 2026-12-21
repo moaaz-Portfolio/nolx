@@ -3357,7 +3357,11 @@ module.exports = {
     assert.strictEqual(stop.handled, 'stopped', 'الإيقاف ماخدش مساره: ' + JSON.stringify(stop));
     const said = h.texts.slice(before).map((t) => String(t.text || '')).join(' | ');
     assert.ok(said.includes('وقفت'), 'الإيقاف ماقالش حاجة: ' + said);
-    assert.ok(/التعليمة|ملاحظة|معلقة|ماتنفذتش/.test(said) || said.includes('1'), 'التعليمة المعلقة اختفت في السكوت: ' + said);
+    // السطر نفسه اللي بيسمّي العدد — سطر «وقفت: المهمة #1» فيه ١ برضه، فمش دليل.
+    const copy = require('../src/bot/copy');
+    const line = copy.chat.steerAfterStop(1);
+    assert.ok(said.includes(line), 'سطر التعليمة المعلقة مش موجود: ' + said);
+    assert.ok(/رسالة وصلت بعد ما وقفت الشغل/.test(said) && /ماتنفذتش/.test(said), 'السطر مش بيقول العدد والحقيقة: ' + said);
     assert.strictEqual(control.takeNotes(task.id).length, 0, 'التعليمة فضلت معلقة بعد الإيقاف');
     h.release();
     await first;
@@ -3381,6 +3385,37 @@ module.exports = {
     assert.ok(ok && ok.handled === 'steered', 'المالك ماقدرش يوجّه: ' + JSON.stringify(ok));
     assert.strictEqual(control.takeNotes(task.id).length, 1, 'تعليمة المالك ماحصلتش');
 
+    h.release();
+    await first;
+    h.store.db.close();
+  });
+
+  await test('٢٩٣. الموديل قال إيقاف والكلام مش كلام إيقاف: بيتحول تعليمة، والشغل بيكمّل', async () => {
+    // التصنيف ممكن يغلط: «حمّل الملفات وابعتها» تعديل على الطلب الشغال، مش
+    // إيقاف. لو الموديل قال stop ومفيش كلمة إيقاف في النص، الرسالة بتتحول
+    // تعليمة على نفس المهمة — الشغل مبيتوقفش.
+    const h = steerHarness({
+      provider: { modelName: 'fake', chat: async ({ messages }) => {
+        const line = String(((messages || []).find((m) => m.role === 'user') || {}).content || '');
+        if (line.includes('حمّل الملفات')) return { message: { content: '{"intent":"stop","answer":"text","pending":"","why":"model_says_stop"}' } };
+        return { message: { content: '{"intent":"request","answer":"text","pending":"","why":"work"}' } };
+      } }
+    });
+    const control = require('../src/services/control');
+    const first = h.inbound('اعمل بحث طويل');
+    await fakes.waitUntil(() => h.runs.length === 1, 8000);
+    const task = h.store.db.get('SELECT * FROM tasks ORDER BY id DESC LIMIT 1');
+
+    const out = await h.inbound('حمّل الملفات وابعتها');
+    assert.strictEqual(out.handled, 'steered', 'قرار الإيقاف من غير كلمة إيقاف وقّف الشغل: ' + JSON.stringify(out));
+    const notes = control.takeNotes(task.id);
+    assert.ok(notes.length === 1 && String(notes[0]).includes('حمّل الملفات'), 'التعديل ماحصلش للمهمة: ' + JSON.stringify(notes));
+    const row = h.store.db.get('SELECT status FROM tasks WHERE id = ?', [task.id]);
+    assert.strictEqual(row.status, 'running', 'المهمة اتوقفت رغم إن الكلام مش إيقاف');
+
+    // والنص اللي فيه كلمة إيقاف فعلًا بيوقف
+    const stop = await h.inbound('وقف الشغل');
+    assert.strictEqual(stop.handled, 'stopped', 'كلمة الإيقاف ماأوقفتش: ' + JSON.stringify(stop));
     h.release();
     await first;
     h.store.db.close();

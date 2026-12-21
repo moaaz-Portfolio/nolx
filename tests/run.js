@@ -3358,6 +3358,28 @@ module.exports = {
     h.store.db.close();
   });
 
+  await test('٢٩٢. steerTask بيرفض أي دور غير المالك — دفاع في العمق على حدود التصريح', async () => {
+    // مسار الرسايل مابيوصلش هنا بدور غير المالك النهاردة، فالفحص دفاع في
+    // العمق. الاختبار بينده على الدالة على طول عشان الفحص مايعفّنش.
+    const h = steerHarness();
+    const control = require('../src/services/control');
+    const first = h.inbound('اعمل بحث طويل');
+    await fakes.waitUntil(() => h.runs.length === 1, 8000);
+    const task = h.store.db.get('SELECT * FROM tasks ORDER BY id DESC LIMIT 1');
+
+    const refused = await h.handler.steerTask(task, 'اعمل حاجة تانية', '111', 'guest');
+    assert.strictEqual(refused, null, 'التوجيه قبل دور غير المالك: ' + JSON.stringify(refused));
+    assert.strictEqual(control.takeNotes(task.id).length, 0, 'كلام غير المالك اتحول لتعليمة');
+
+    const ok = await h.handler.steerTask(task, 'ركّز على الأسعار', '111', 'owner');
+    assert.ok(ok && ok.handled === 'steered', 'المالك ماقدرش يوجّه: ' + JSON.stringify(ok));
+    assert.strictEqual(control.takeNotes(task.id).length, 1, 'تعليمة المالك ماحصلتش');
+
+    h.release();
+    await first;
+    h.store.db.close();
+  });
+
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';

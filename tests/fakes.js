@@ -344,6 +344,9 @@ async function startTestSite() {
     res.end(isOther ? other : html);
   });
   const port = await listen(server);
+  // السيرفر ده فتحته العملية دي بنفسها، فالمنفذ ده هو الاستثناء الوحيد
+  // المسموح على loopback — مش 127.0.0.1 كله، ومش أي نطاق خاص.
+  try { require('../src/security/hosts').allowLoopbackPort(port); } catch (_) {}
   return { url: `http://127.0.0.1:${port}/`, otherUrl: `http://127.0.0.1:${port}/other`, close: () => new Promise((r) => server.close(r)) };
 }
 
@@ -396,6 +399,7 @@ async function startStrictFormSite() {
     res.end(html);
   });
   const port = await listen(server);
+  try { require('../src/security/hosts').allowLoopbackPort(port); } catch (_) {}
   return { url: `http://127.0.0.1:${port}/`, close: () => new Promise((r) => server.close(r)) };
 }
 

@@ -3753,6 +3753,9 @@ module.exports = {
       }
       return { role: 'assistant', content: 'الخطة جاهزة.' + longTail };
     }]);
+    // القرار: السؤال اللي بعد المهمة طلب، مش سؤال حالة — وإلا الهاندلر
+    // بيرد «مفيش حاجة شغالة» قبل ما يشوف التاريخ.
+    model.state.decisionReply = async () => ({ role: 'assistant', content: '{"intent":"request","answer":"text","pending":"","why":"question"}' });
     const dbFile = path.join(tmpdir('artifact-line-'), 'a.db');
     const bot = spawnBot(baseEnv({
       TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'

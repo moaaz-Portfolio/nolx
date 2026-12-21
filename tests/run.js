@@ -11784,6 +11784,46 @@ process.exit(1);
     }
   });
 
+  await test('٣٣٩. صندوق الوصول الدائم: الرسالة بتتسجل قبل المعالجة وبتتقفل بعدها، والمفتوح بيتعالج تاني', async () => {
+    const inbox = require('../src/bot/inbox');
+    const { open } = require('../src/memory/database');
+    const dbFile = path.join(tmpdir(), 'inbox.db');
+    const store = open(dbFile);
+    const db = store.db || store;
+    try {
+      const payload = { update_id: 501, message: { message_id: 7, chat: { id: 111, type: 'private' }, from: { id: 111 }, text: 'ابعتلي الملف' } };
+      const id = inbox.save(db, 'telegram', 501, payload);
+      assert.ok(id > 0, 'الصف ماتسجلش');
+      const open1 = inbox.pending(db);
+      assert.strictEqual(open1.length, 1, 'الرسالة مش في الطابور المفتوح: ' + open1.length);
+      assert.strictEqual(JSON.parse(open1[0].payload_json).message.text, 'ابعتلي الملف', 'المحتوى مش محفوظ زي ما هو');
+
+      // المعالجة خلصت → بيتقفل ومابيتعالجش تاني
+      inbox.markHandled(db, id);
+      assert.strictEqual(inbox.pending(db).length, 0, 'الصف فضل مفتوح بعد المعالجة');
+
+      // صف مفتوح تاني بيتعالج، والمقفول مابيرجعش
+      const id2 = inbox.save(db, 'telegram', 502, { update_id: 502, message: { text: 'تاني' } });
+      assert.strictEqual(inbox.pending(db).length, 1, 'الصف التاني مش مفتوح');
+      inbox.markHandled(db, id2);
+      assert.strictEqual(inbox.pending(db).length, 0, 'الطابور مافضاش');
+
+      // التنظيف بيمسح المعالَج القديم بس
+      db.run("UPDATE inbound_inbox SET handled_at = '2020-01-01T00:00:00.000Z' WHERE id = ?", [id]);
+      inbox.prune(db, 7);
+      const left = db.all('SELECT id FROM inbound_inbox');
+      assert.strictEqual(left.length, 1, 'التنظيف مسح اللي لسه جديد أو ساب القديم: ' + JSON.stringify(left));
+    } finally {
+      if (db.close) db.close();
+    }
+
+    // والبوت بيسجّل قبل ما يعالج، وبيسأل الطابور قبل ما يبدأ
+    const src = fs.readFileSync(path.join(ROOT, 'bot.js'), 'utf8');
+    assert.ok(/inbox\.save\(db, 'telegram'/.test(src), 'البوت مابيسجلش الرسالة قبل المعالجة');
+    assert.ok(/inbox\.markHandled\(db, inboxRow\)/.test(src), 'البوت مابيقفلش الصف بعد المعالجة');
+    assert.ok(/inbox\.pending\(db\)/.test(src), 'البوت مابيسألش عن رسايل ماتعالجتش عند البدء');
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

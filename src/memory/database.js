@@ -240,6 +240,15 @@ CREATE TABLE IF NOT EXISTS error_logs (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS inbound_inbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel TEXT NOT NULL,
+  update_id TEXT,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  handled_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS api_usage (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id INTEGER,

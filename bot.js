@@ -270,7 +270,8 @@ async function main() {
   }
 
   const tasks = createTasks(db);
-  const conversations = createConversations(db);
+  const inbox = require('./src/bot/inbox');
+const conversations = createConversations(db);
   const facts = createFacts(db);
   const recovery = createRecovery({ db, tasks });
   const provider = createProvider(config, logger);
@@ -704,6 +705,25 @@ async function main() {
     { command: 'cost', description: 'التكلفة' }
   ]);
 
+  // رسايل اتسجلت ومانتجتش معالجتها (العملية ماتت في النص): بتتعالج الأول
+  // قبل أي رسالة جديدة، بالترتيب اللي وصلت بيه.
+  const replayQueue = [];
+  try {
+    const leftovers = inbox.pending(db);
+    if (leftovers.length) logger.info(`فيه ${leftovers.length} رسالة اتسجلت وماتعالجتش — بمعالجها الأول`);
+    for (const row of leftovers) {
+      try {
+        replayQueue.push({ update: JSON.parse(row.payload_json), rowId: row.id });
+      } catch (err) {
+        logger.error('replay parse failed', err.message);
+        inbox.markHandled(db, row.id);
+      }
+    }
+    inbox.prune(db);
+  } catch (err) {
+    logger.error('inbox replay failed', err.stack || err.message);
+  }
+
   logger.info(`شغال… بستنى رسايل (${useWhatsApp ? 'تليجرام + واتساب' : 'تليجرام'})`);
 
   while (running) {
@@ -715,13 +735,29 @@ async function main() {
       await new Promise((r) => setTimeout(r, 3000));
       continue;
     }
-    for (const update of updates) {
+    const batch = replayQueue.splice(0, replayQueue.length).concat(updates.map((u) => ({ update: u, rowId: 0 })));
+    for (const item of batch) {
+      const update = item.update;
       idle.touch();
-      offset = update.update_id + 1;
-      conversations.setSession('tg_offset', offset);
+      if (item.rowId) {
+        // رسالة من تشغيل سابق: مش بنعيد كتابتها، بنقفلها بعد المعالجة.
+      } else {
+        offset = update.update_id + 1;
+        conversations.setSession('tg_offset', offset);
+      }
+      // الرسالة بتتسجل قبل ما تتعالج، وبتتقفل بعد ما تتعالج: لو العملية ماتت
+      // في النص (والخروج للسكون بيخلي ده يحصل كل مرة)، الصف بيفضل مفتوح
+      // ويتعالج على التشغيل الجاي بدل ما يضيع في السكوت.
+      let inboxRow = item.rowId || 0;
+      if (!inboxRow) {
+        try { inboxRow = inbox.save(db, 'telegram', update.update_id, update); } catch (err) { logger.error('inbox save failed', err.message); }
+      }
+      const settled = (work, label) => Promise.resolve(work)
+        .catch((err) => logger.error(label, err.stack || err.message))
+        .finally(() => { try { inbox.markHandled(db, inboxRow); } catch (_) {} });
       if (update.callback_query) {
         // الموافقات بتتخدم فوراً — لو استنت في الطابور، المهمة اللي مستنية الموافقة هتوقف كل حاجة
-        handleCallback(update.callback_query).catch((err) => logger.error('callback failed', err.stack || err.message));
+        settled(handleCallback(update.callback_query), 'callback failed');
       } else if (update.message) {
         const msg = update.message;
         const chatKey = String(msg.chat.id);
@@ -738,7 +774,7 @@ async function main() {
         if (hasFile && (isOwner(fromId) || (isGroupChat && hasPhoto))) {
           text = await receiveFile(tg, msg, text);
         }
-        handler.handleInbound({
+        settled(handler.handleInbound({
           chatKey,
           fromId,
           text,
@@ -756,7 +792,7 @@ async function main() {
           // بينفي إنه في أي مكان لأنه مكانش عارف هو بيرد فين.
           chatType: (msg.chat && msg.chat.type) || null,
           chatTitle: (msg.chat && msg.chat.title) || null
-        }).catch((err) => logger.error('update failed', err.stack || err.message));
+        }), 'update failed');
       }
     }
   }

@@ -3936,14 +3936,26 @@ module.exports = {
     // أداة، فحارس الادعاء بيرفض الرد صح — والمفروض يتخطى بسبب المتصفح مش
     // يفشل كأن الكود بايظ (وده اللي حصل في جوب الـtests في الـCI).
     requireBrowser();
-    const site = await fakes.startTestSite();
+    // الصفحة بتتقدّم من آلية المعاينة: البوت هو اللي بيفتح البورت بنفسه
+    // (project_serve) وبيسجّله، بدل ما يتستّ على بورت فتحته عملية التيست.
+    // ده تغيير في شكل التيست بسبب منتج — التأكيد نفسه (رقم متأكد من مصدر
+    // حقيقي ومعاه رابطه) زي ما هو.
+    const workDir = tmpdir('research-src-');
+    const projectSlug = 'testsite';
+    const projectDirPath = path.join(workDir, 'sites', projectSlug);
+    fs.mkdirSync(projectDirPath, { recursive: true });
+    fs.writeFileSync(path.join(projectDirPath, 'index.html'),
+      '<!doctype html><html><head><meta charset="utf-8"><title>t</title></head><body><h1>صفحة اختبار</h1><p>المصدر بيقول كده.</p></body></html>');
     const tg = await fakes.startFakeTelegram();
     const model = await fakes.startFakeModel([({ messages }) => {
-      const hasTool = messages.some((m) => m.role === 'tool');
-      if (!hasTool) return fakes.toolCall('t1', 'browser_open', { url: site.url });
-      return { role: 'assistant', content: `المصدر بيقول إن الصفحة صفحة اختبار محلية: ${site.url}` };
+      const tools = messages.filter((m) => m.role === 'tool');
+      const urls = tools.map((m) => String(m.content || '')).join('\n').match(/http:\/\/127\.0\.0\.1:\d+\//g) || [];
+      if (!tools.length) return fakes.toolCall('t1', 'project_serve', { project: projectSlug, action: 'start' });
+      if (!urls.length) return { role: 'assistant', content: 'مقدرتش أفتح الصفحة.' };
+      if (tools.length === 1) return fakes.toolCall('t2', 'browser_open', { url: urls[0] });
+      return { role: 'assistant', content: `المصدر بيقول إن الصفحة صفحة اختبار محلية: ${urls[0]}` };
     }]);
-    const dbFile = path.join(tmpdir('research-src-'), 'r.db');
+    const dbFile = path.join(workDir, 'r.db');
     process.env.BROWSER_HEADLESS = '1';
     process.env.BROWSER_CHANNEL = '';
     process.env.BROWSER_SESSIONS_DIR = path.join(tmpdir(), 'prof-research-');
@@ -3954,14 +3966,14 @@ module.exports = {
     try {
       tg.pushMessage('اعمل بحث عن صفحة الاختبار');
       const sent = await tg.waitForSend((m) => String(m.text || '').includes('صفحة اختبار'), 40000);
-      assert.ok(String(sent.text).includes(site.url), 'الرد لازم يكون معاه رابط المصدر: ' + sent.text);
+      assert.ok(/http:\/\/127\.0\.0\.1:\d+\//.test(String(sent.text)), 'الرد لازم يكون معاه رابط المصدر: ' + sent.text);
     } finally {
       debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 120))).slice(0, 900));
       await bot.stop();
       try { await require('../src/browser/manager').closeAll(); } catch (_) {}
       await tg.close();
       await model.close();
-      await site.close();
+      try { require('../src/sites/preview').stopAll(); } catch (_) {}
     }
   });
 

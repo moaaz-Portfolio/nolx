@@ -668,9 +668,18 @@ function createAgent(deps) {
         // النهائي لازم يبقى كلام من غير أدوات.
         const forceCall = forceCallShape && toolSchemas.length > 0;
         forceCallShape = false;
+        // التفكير مفتوح للخطة وللخطوة اللي بتعيد المحاولة بطريقة تانية،
+        // ومقفول للخطوات الميكانيكية: قراية، كتابة، لقطة. عشرة خطوات بتفكير
+        // في كل واحدة = عشرة تفكيرات على الفاتورة من غير سبب.
+        const thinkRule = (config.model && config.model.thinking) || {};
+        const isFirstStep = Number(task.step_index || 0) === 0;
+        const thinking = forceCall
+          ? (thinkRule.retry !== false)
+          : (isFirstStep ? (thinkRule.plan !== false) : (thinkRule.step === true));
         res = await provider.chat({
           messages,
           tools: toolSchemas,
+          thinking,
           ...(forceCall ? { toolChoice: 'required' } : {})
         });
       } catch (err) {
@@ -684,7 +693,7 @@ function createAgent(deps) {
         };
       }
 
-      cost.record({ taskId: task.id, usage: res.usage, model: config.model.name });
+      cost.record({ taskId: task.id, usage: res.usage, model: config.model.name, thinking: res.thinking });
       if (res.imagesSupported === false && imagesAllowed) {
         imagesAllowed = false;
         logger.warn('agent: الموديل مش بيقبل صور — الشغل هيكمل على النص والشجرة بس');

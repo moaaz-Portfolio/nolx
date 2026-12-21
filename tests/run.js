@@ -11745,6 +11745,53 @@ process.exit(1);
   for (const r of results) {
     if (r.status !== 'PASS') console.log(`${r.status}: ${r.name} — ${r.note || ''}`);
   }
+  await test('٣٣٨. وضع التفكير لكل مسار: قرار الرد مقفول، الخطة مفتوحة، والوضع بيتسجل في api_usage', async () => {
+    const http = require('http');
+    const bodies = [];
+    const server = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        try { bodies.push(JSON.parse(raw)); } catch (_) { bodies.push({}); }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'تمام' }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 5 } }));
+      });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const { createProvider } = require('../src/ai/provider');
+    const provider = createProvider({ model: { baseUrl: base, apiKey: 'k', name: 'm', temperature: 0.1, timeoutMs: 8000, fallbacks: [], extraBody: {} } }, quiet);
+    try {
+      // مقفول لما نطلبه مقفول
+      const off = await provider.chat({ messages: [{ role: 'user', content: 'هاي' }], thinking: false });
+      assert.deepStrictEqual(bodies[0].thinking, { type: 'disabled' }, 'الطلب مابعتش تفكير مقفول: ' + JSON.stringify(bodies[0].thinking));
+      assert.strictEqual(off.thinking, 'disabled', 'الرد مش بيقول الوضع اللي اشتغل بيه');
+      // ومفتوح لما نطلبه مفتوح
+      await provider.chat({ messages: [{ role: 'user', content: 'خطط' }], thinking: true });
+      assert.deepStrictEqual(bodies[1].thinking, { type: 'enabled' }, 'الطلب مابعتش تفكير مفتوح: ' + JSON.stringify(bodies[1].thinking));
+      // ومش بنبعت الحقل خالص لو مش محدد
+      await provider.chat({ messages: [{ role: 'user', content: 'ولا حاجة' }] });
+      assert.ok(!('thinking' in bodies[2]), 'الحقل اتبعت من غير طلب: ' + JSON.stringify(bodies[2].thinking));
+
+      // والتسجيل بيحفظ الوضع، والقراءة بترجعه
+      const { openStore } = (() => { const m = require('../src/memory/database'); return { openStore: m.open }; })();
+      const dbFile = path.join(tmpdir(), 'think.db');
+      const store = openStore(dbFile);
+      const db = store.db || store;
+      const { createCostTracker } = require('../src/services/cost_tracker');
+      const config = { model: { name: 'm' }, pricing: { models: { m: { peak: { cacheHit: 0, input: 0, output: 0 }, offPeak: { cacheHit: 0, input: 0, output: 0 } } }, perRequest: {} }, budget: { dailyUsd: 1, monthlyUsd: 10, alertAt: 0.8 }, isPeak: () => false };
+      const cost = createCostTracker({ db, config, logger: quiet });
+      cost.record({ usage: { prompt_tokens: 10, completion_tokens: 5 }, model: 'm', thinking: 'disabled' });
+      cost.record({ usage: { prompt_tokens: 10, completion_tokens: 5 }, model: 'm', thinking: 'enabled' });
+      const rows = db.all('SELECT thinking FROM api_usage ORDER BY id');
+      assert.deepStrictEqual(rows.map((r) => r.thinking), ['disabled', 'enabled'], 'الوضع مش متسجل: ' + JSON.stringify(rows));
+      if (db.close) db.close();
+    } finally {
+      await new Promise((r) => server.close(r));
+    }
+  });
+
   // في الـCI: SKIP مش أخضر. اختبار ماقاسش حاجة ماينفعش يعدّي البوابة.
   // الوضع الصارم: كل SKIP فشل، إلا skip المتصفح في جوب مالوش متصفح — ده
   // بيغطيه جوب الـbrowser-tests. أي skip تاني معناه اختبار ماقاسش حاجة.

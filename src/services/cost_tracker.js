@@ -36,15 +36,15 @@ function createCostTracker({ db, config, logger }) {
     return Number(cost.toFixed(8));
   }
 
-  function record({ taskId = null, model = null, usage = null, kind = 'chat', requests = 1, provider = 'openai-compatible' }) {
+  function record({ taskId = null, model = null, usage = null, kind = 'chat', requests = 1, provider = 'openai-compatible', thinking = null }) {
     const cost = estimate({ model: model || config.model.name, usage, kind });
     if (cost === null && logger && !warned.has(model || config.model.name)) {
       warned.add(model || config.model.name);
       logger.warn(`سعر الموديل ${model || config.model.name} مش معروف — التكلفة بتتسجل بلا سعر، مش صفر`);
     }
     db.run(
-      `INSERT INTO api_usage (task_id, provider, model, kind, input_tokens, output_tokens, cached_tokens, requests, cost_usd, created_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO api_usage (task_id, provider, model, kind, input_tokens, output_tokens, cached_tokens, requests, cost_usd, thinking, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
       [taskId, provider, model || config.model.name, kind,
         Number((usage && usage.prompt_tokens) || 0),
         Number((usage && usage.completion_tokens) || 0),
@@ -56,7 +56,7 @@ function createCostTracker({ db, config, logger }) {
             (usage.input_tokens_details && usage.input_tokens_details.cached_tokens)
           ) || 0
         ),
-        requests, cost, new Date().toISOString()]
+        requests, cost, thinking, new Date().toISOString()]
     );
     return cost;
   }

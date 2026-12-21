@@ -236,7 +236,7 @@ async function reviewDraft({ provider, draft, userText, ledger, logger }) {
   const started = Date.now();
   let res;
   try {
-    res = await provider.chat({ messages: buildMessages({ draft, userText, ledger }), tools: [] });
+    res = await provider.chat({ messages: buildMessages({ draft, userText, ledger }), tools: [], thinking: false });
   } catch (err) {
     if (logger) logger.warn('verifier: الموديل مش متاح للمراجعة — بنرجع لقايمة الصيغ: ' + String(err.message || err).slice(0, 120));
     return null;

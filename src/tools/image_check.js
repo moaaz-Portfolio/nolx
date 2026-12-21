@@ -1,4 +1,5 @@
 'use strict';
+const { DEFAULTS: imageGuardDefaults } = require('../security/image-guard');
 // فحص صورة بالأرقام: نفس طبقتين الفلتر، ونفس القرار اللي الفلتر بياخده عليها.
 //
 // ليه أداة وليس كلام: صاحب البوت لما يبعت صورة عايز يعرف الأرقام اللي
@@ -86,6 +87,12 @@ module.exports = {
       none: 'الفلتر سايبها عادية، مفيش حذف ولا إنذار'
     }[verdict.action] || `قرار غير معروف: ${verdict.action}`;
 
+    // الحدود الفعلية: افتراضيات الحارس + إعداد الشات، زي createImageGuard بالظبط.
+
+    const guardCfg = (ctx.config && (ctx.config.imageGuard || ctx.config.image_guard)) || {};
+
+    const t = { ...imageGuardDefaults, ...(guardCfg.thresholds || {}) };
+
     const lines = [
       `الصورة: ${args.path}`,
       `الطبقة ١ — أجزاء مكشوفة (NudeNet): ${worstPart ? `${pct(worstPart.score)} — ${worstPart.class}` : 'مفيش جزء مكشوف فوق الحد'}`,
@@ -93,7 +100,10 @@ module.exports = {
       `مجموع العُري (porn + hentai + أعلى جزء مكشوف): ${pct(scores.sum)}`,
       `درجة مثير (لوحدها، مش داخلة في مجموع العُري): ${pct(scores.sexy)}`,
       `القرار: ${decision}${verdict.level ? ` (المستوى: ${verdict.level})` : ''}`,
-      `الحدود اللي القرار اتحسب بيها: أجزاء ${pct((ctx.imageGuard && ctx.imageGuard.thresholds && ctx.imageGuard.thresholds.exposed) || 0.55)}، porn ${pct((ctx.imageGuard && ctx.imageGuard.thresholds && ctx.imageGuard.thresholds.porn) || 0.6)}، مجموع ${pct((ctx.imageGuard && ctx.imageGuard.thresholds && ctx.imageGuard.thresholds.sexualSum) || 0.9)}، مثير ${pct((ctx.imageGuard && ctx.imageGuard.thresholds && ctx.imageGuard.thresholds.sexy) || 0.5)}`
+      // الحدود من نفس المصدر اللي القرار بيتحسب بيه: افتراضيات image-guard
+      // فوقها إعداد الشات. الأرقام المكتوبة هنا كانت ٠.٦ و٠.٥٥ — مش اللي
+      // شغال فعلًا (porn ٠.٤٥)، فصاحب الحساب كان بيقرا رقم غلط.
+      `الحدود اللي القرار اتحسب بيها: أجزاء ${pct(t.exposed)}، porn ${pct(t.porn)}، مجموع ${pct(t.sexualSum)}، مثير ${pct(t.sexy)}`
     ];
     return lines.join('\n');
   }

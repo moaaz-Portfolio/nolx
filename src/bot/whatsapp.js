@@ -628,7 +628,8 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
       return true;
     } catch (err) {
       // مفيش «طردت» كدبة: الرسالة اتمسحت، والعضو فضل، وصاحبه هيقرا السبب.
-      logger.warn(`واتساب: طرد ${who} من فلتر الصور اترفض —`, err && err.message);
+      // مفيش رقم خام في اللوج: نفس treatment الـcorr/tag اللي في logsafe.
+      logger.warn(`واتساب: طرد ${logsafe.tag(who)} من فلتر الصور اترفض —`, err && err.message);
       note('wa.image.kick_refused', `${who} ${String(err && err.message).slice(0, 80)}`);
       return false;
     }

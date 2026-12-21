@@ -10097,6 +10097,46 @@ module.exports = {
     assert.ok(/let removed = false;/.test(src) && /removed = await kickByFilter\(/.test(src), 'removed اتغير معناه');
   });
 
+  // -------------- 289) check_image بيقول الحدود الشغالة، واللوج مافيهوش رقم خام
+  await test('٢٨٩. check_image بيطبع الحدود الفعلية (مش أرقام مكتوبة في الكود)، وسطر فشل الطرد مافيهوش رقم خام', async () => {
+    const tool = require('../src/tools/image_check');
+    const { DEFAULTS } = require('../src/security/image-guard');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const dir = tmpdir('ic-');
+    const file = path.join(dir, 'p.png');
+    fs.writeFileSync(file, Buffer.from('89504e470d0a1a0a', 'hex'));
+    const verdict = {
+      action: 'none', level: null,
+      raw: { max: { porn: 0.1, sexy: 0.05, hentai: 0, drawings: 0, neutral: 0.85 }, exposed: [] },
+      scores: { sum: 0.1, sexy: 0.05 }
+    };
+    const ctxFor = (thresholds = null) => ({
+      chatId: '111', channel: 'telegram', role: 'owner', task: { id: 1 }, logger: quiet,
+      imageGuard: { check: async () => verdict, thresholds: { ...DEFAULTS, ...(thresholds || {}) } },
+      config: {
+        telegram: { ownerId: '111' }, storage: { output: dir }, limits: {},
+        imageGuard: thresholds ? { thresholds } : {}
+      }
+    });
+    const withDefaults = await tool.handler({ path: 'p.png' }, ctxFor());
+    assert.ok(withDefaults.includes(`porn ${DEFAULTS.porn.toFixed(3)}`),
+      'الحد المطبوع مش الحد الشغال: ' + withDefaults.split('\n').pop());
+    const withCustom = await tool.handler({ path: 'p.png' }, ctxFor({ porn: 0.8 }));
+    assert.ok(withCustom.includes('porn 0.800'), 'إعداد الشات مابيوصلش للسطر: ' + withCustom.split('\n').pop());
+
+    // مفيش أرقام مكتوبة في الكود بدل الحدود
+    const src = fs.readFileSync(path.join(ROOT, 'src/tools/image_check.js'), 'utf8');
+    assert.ok(!/\|\| 0\.6\)/.test(src) && !/\|\| 0\.55\)/.test(src), 'الحدود القديمة المكتوبة رجعت');
+    assert.ok(/imageGuardDefaults/.test(src), 'الأداة مابتقراش افتراضيات الحارس');
+
+    // سطر فشل الطرد في واتساب: tag مش الرقم
+    const wa = fs.readFileSync(path.join(ROOT, 'src/bot/whatsapp.js'), 'utf8');
+    const line = (wa.split('\n').find((l) => /من فلتر الصور اترفض/.test(l)) || '');
+    assert.ok(line, 'سطر فشل الطرد مش موجود');
+    assert.ok(/logsafe\.tag\(who\)/.test(line), 'السطر بيطبع الرقم الخام: ' + line.trim());
+    assert.ok(!/\$\{who\}/.test(line), 'السطر لسه بيحط who زي ما هو: ' + line.trim());
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

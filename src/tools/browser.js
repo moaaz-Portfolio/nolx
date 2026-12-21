@@ -84,15 +84,42 @@ async function browserDownload(args, ctx) {
     ]);
     const target = resolveSafe(ctx.config.storage.output, safeDownloadName(args.filename || download.suggestedFilename()));
     ensureDir(path.dirname(target));
-    await download.saveAs(target);
-    const size = fs.existsSync(target) ? fs.statSync(target).size : 0;
-    if (!size) return 'التنزيل بدأ بس الملف طلع فاضي — مفيش ملف اتبعت.';
-    if (size > Number((ctx.config.limits && ctx.config.limits.maxDownloadBytes) || MAX_BROWSER_DOWNLOAD)) {
-      try { fs.unlinkSync(target); } catch (_) {}
-      return `الملف أكبر من السقف: ${size} بايت — اتمسح ومش هيتبعت.`;
+    const cap = Number((ctx.config.limits && ctx.config.limits.maxDownloadBytes) || MAX_BROWSER_DOWNLOAD);
+    // السقف بيتقاس والبايتات بتعدي في نفس اللحظة: بنقرا التنزيل كـstream،
+    // بنعدّ، وبنسحب (cancel) عند السقف — فمفيش ملف كبير بيوصل القرص أصلًا.
+    // الترتيب القديم (saveAs ثم stat ثم unlink) كان بيسيب الملف كامل في
+    // التخزين الأول وبيمسحه بعدين.
+    const chunks = [];
+    let total = 0;
+    let oversize = 0;
+    if (typeof download.createReadStream === 'function') {
+      const stream = await download.createReadStream();
+      for await (const chunk of stream) {
+        total += chunk.length;
+        if (total > cap) {
+          oversize = total;
+          try { await download.cancel(); } catch (_) {}
+          try { if (typeof stream.destroy === 'function') stream.destroy(); } catch (_) {}
+          break;
+        }
+        chunks.push(chunk);
+      }
+    } else {
+      // مسار قديم مابيدعمش الستريم: بننزّل ثم بنقيس ثم بنمسح، وبنقولها.
+      await download.saveAs(target);
+      const size = fs.existsSync(target) ? fs.statSync(target).size : 0;
+      if (size > cap) {
+        try { fs.unlinkSync(target); } catch (_) {}
+        return `الملف أكبر من السقف: ${size} بايت — اتمسح ومش هيتبعت.`;
+      }
+      if (!size) return 'التنزيل بدأ بس الملف طلع فاضي — مفيش ملف اتبعت.';
+      return { text: `نزّلت الملف من المتصفح: ${path.basename(target)} — ${size} بايت. بعته لصاحبك.`, documents: [target] };
     }
+    if (oversize) return `الملف أكبر من السقف (${oversize}+ بايت، الحد ${cap}) — وقفت التنزيل قبل ما يتخزن، ومفيش ملف اتبعت.`;
+    if (!total) return 'التنزيل بدأ بس الملف طلع فاضي — مفيش ملف اتبعت.';
+    fs.writeFileSync(target, Buffer.concat(chunks, total));
     return {
-      text: `نزّلت الملف من المتصفح: ${path.basename(target)} — ${size} بايت. بعته لصاحبك.`,
+      text: `نزّلت الملف من المتصفح: ${path.basename(target)} — ${total} بايت. بعته لصاحبك.`,
       documents: [target]
     };
   } catch (err) {

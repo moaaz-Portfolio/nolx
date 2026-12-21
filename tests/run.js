@@ -9983,6 +9983,7 @@ module.exports = {
     const dl = tools.find((x) => x.name === 'browser_download').handler;
     const quiet = { info() {}, warn() {}, error() {}, debug() {} };
     const bytes = Buffer.from('%PDF-1.4\nملف تجريبي للتنزيل\n%%EOF\n', 'utf8');
+    let cancelled = false;
     const makePage = ({ suggested = 'report.pdf', body = bytes, fail = null } = {}) => ({
       goto: async () => { if (fail) throw fail; },
       waitForEvent: async (name) => {
@@ -9990,6 +9991,12 @@ module.exports = {
         assert.strictEqual(name, 'download');
         return {
           suggestedFilename: () => suggested,
+          cancel: async () => { cancelled = true; },
+          // التنزيل بييجي كـstream: الحجم بيتقاس والبايتات بتعدي، مش بعد
+          // ما الملف كله يتخزن.
+          createReadStream: async () => (async function* () {
+            for (let at = 0; at < body.length; at += 1024) yield body.subarray(at, Math.min(at + 1024, body.length));
+          }()),
           saveAs: async (target) => { fs.writeFileSync(target, body); }
         };
       }
@@ -10023,6 +10030,17 @@ module.exports = {
       const out3 = await dl({ url: 'https://example.com/empty.pdf' }, ctxFor(dir3));
       assert.strictEqual(typeof out3, 'string', 'ملف فاضي اتبعت: ' + JSON.stringify(out3));
       assert.ok(/فاضي/.test(out3), 'الرفض مابيقولش إن الملف فاضي: ' + out3);
+
+      // ٣ب) السقف: الملف الكبير ما بيوصلش القرص أصلًا — بيتوقف عند السقف
+      const dir5 = tmpdir('bd5-');
+      cancelled = false;
+      const big = Buffer.alloc(3 * 1024 * 1024, 7);
+      manager.getSession = async () => ({ page: makePage({ body: big }) });
+      const out5 = await dl({ url: 'https://example.com/big.pdf' }, { ...ctxFor(dir5), config: { ...ctxFor(dir5).config, limits: { maxDownloadBytes: 1024 * 1024 } } });
+      assert.strictEqual(typeof out5, 'string', 'ملف ٣ ميجا عدّى سقف ١ ميجا: ' + JSON.stringify(out5).slice(0, 200));
+      assert.ok(/أكبر من السقف/.test(out5), 'الرفض مابيقولش السبب: ' + out5);
+      assert.strictEqual(fs.readdirSync(dir5).length, 0, 'الملف الكبير وصل القرص قبل الرفض');
+      assert.ok(cancelled, 'التنزيل مااتلغاش عند السقف');
 
       // ٤) فشل التنزيل: رسالة واضحة، مفيش مستند
       const dir4 = tmpdir('bd4-');
@@ -10124,10 +10142,18 @@ module.exports = {
       }
     });
     const withDefaults = await tool.handler({ path: 'p.png' }, ctxFor());
-    assert.ok(withDefaults.includes(`porn ${DEFAULTS.porn.toFixed(3)}`),
-      'الحد المطبوع مش الحد الشغال: ' + withDefaults.split('\n').pop());
-    const withCustom = await tool.handler({ path: 'p.png' }, ctxFor({ porn: 0.8 }));
-    assert.ok(withCustom.includes('porn 0.800'), 'إعداد الشات مابيوصلش للسطر: ' + withCustom.split('\n').pop());
+    const boundsLine = withDefaults.split('\n').pop();
+    // الأربعة كلهم بيتقاسوا: واحد بس مضمون معناه التلاتة التانيين مفتوحين
+    // لتغيير في السكوت (exposed كان بيتطبع ومحدش بيقيسه).
+    const labels = { exposed: 'أجزاء', porn: 'porn', sexualSum: 'مجموع', sexy: 'مثير' };
+    for (const key of Object.keys(labels)) {
+      assert.ok(boundsLine.includes(`${labels[key]} ${DEFAULTS[key].toFixed(3)}`),
+        `الحد المطبوع ${key} مش الشغال: ` + boundsLine);
+    }
+    const withCustom = await tool.handler({ path: 'p.png' }, ctxFor({ porn: 0.8, exposed: 0.99 }));
+    const customLine = withCustom.split('\n').pop();
+    assert.ok(customLine.includes('porn 0.800'), 'إعداد الشات مابيوصلش للسطر: ' + customLine);
+    assert.ok(customLine.includes('أجزاء 0.990'), 'إعداد exposed مابيوصلش للسطر: ' + customLine);
 
     // مفيش أرقام مكتوبة في الكود بدل الحدود
     const src = fs.readFileSync(path.join(ROOT, 'src/tools/image_check.js'), 'utf8');

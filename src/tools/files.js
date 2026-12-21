@@ -23,6 +23,14 @@ module.exports = [
       required: ['filename', 'content']
     },
     async handler(args, ctx) {
+      // مسار فيه مجلد: الأداة دي بتسطّح الفواصل، فصفحة بتشاور على
+      // assets/css/site.css بتلاقي assets_css_site.css على القرص وملف الـCSS
+      // مبيتحمّلش خالص. لمشروع موقع، الكتابة بـproject_write اللي بيحفظ
+      // المجلدات زي ما هي.
+      const asked = String(args.filename == null ? '' : args.filename).trim();
+      if (/[\\/]/.test(asked)) {
+        return `مرفوض: "${asked}" فيه مجلد. الأداة دي بتكتب ملف واحد في مجلد المخرجات ومابتحفظش مجلدات — لمشروع موقع استخدم project_write (بيحفظ المسارات زي assets/css/site.css)، وللملفات العادية ابعت اسم من غير /.`;
+      }
       const safeName = String(args.filename).replace(/[\\/:*?"<>|]/g, '_');
       const target = resolveSafe(ctx.config.storage.output, safeName);
       ensureDir(path.dirname(target));

@@ -11209,6 +11209,49 @@ module.exports = {
     require('../src/sites/preview').stopAll();
   });
 
+  // -------- ٣١٥) write_file مبياخدش مسار فيه مجلد، والصفحة اللي بتشاور على assets بتلاقيه
+  await test('٣١٥. write_file بيرفض المسار اللي فيه مجلد ويوجّه لـproject_write، والصفحة اللي بتشير لـassets/css بتلاقيها بعد البناء', async () => {
+    const files = require('../src/tools/files');
+    const writeFile = files.find((t) => t.name === 'write_file').handler;
+    const dir = tmpdir('wf-');
+    const ctx = { config: { storage: { output: dir }, limits: {} }, chatId: '111', role: 'owner', task: { id: 1 }, logger: { debug() {} } };
+
+    // الطريق القديم: مسار فيه مجلد → رفض، ومفيش ملف اتكتب بالاسم المسطّح
+    const refused = await writeFile({ filename: 'assets/css/site.css', content: 'body{}' }, ctx);
+    assert.ok(String(refused).includes('مرفوض'), 'المسار اللي فيه مجلد عدّى: ' + refused);
+    assert.ok(String(refused).includes('project_write'), 'الرفض مش بيوجّه للأداة الصح: ' + refused);
+    assert.deepStrictEqual(fs.readdirSync(dir), [], 'ملف اتكتب بالاسم المسطّح رغم الرفض');
+
+    // الطريق الصح: نفس المسار عبر project_write، والصفحة اللي بتشير له بتلاقيه
+    const projectTools = require('../src/tools/project');
+    const byName = Object.fromEntries(projectTools.map((t) => [t.name, t]));
+    const pctx = { ...ctx, config: { storage: { output: dir }, limits: {} } };
+    await byName.project_create.handler({ name: 'multi' }, pctx);
+    await byName.project_write.handler({
+      project: 'multi',
+      files: [
+        { path: 'index.html', content: '<link rel="stylesheet" href="assets/css/site.css"><script src="assets/js/app.js"></script><h1>سوق النيل</h1>' },
+        { path: 'assets/css/site.css', content: 'body{font-family:sans-serif}' },
+        { path: 'assets/js/app.js', content: 'console.log("ok")' }
+      ]
+    }, pctx);
+    const root = path.join(dir, 'sites', 'multi');
+    for (const rel of ['assets/css/site.css', 'assets/js/app.js']) {
+      assert.ok(fs.existsSync(path.join(root, rel)), 'الملف مش موجود في مساره: ' + rel);
+      assert.ok(!fs.existsSync(path.join(dir, 'sites', rel.replace(/\//g, '_'))), 'الملف اتسطح: ' + rel);
+    }
+    // والرابط النسبي في الصفحة بيحل لملف موجود فعلًا (نفس اللي المتصفح بيعمله)
+    const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+    const href = (html.match(/href="([^"]+)"/) || [])[1];
+    const src = (html.match(/src="([^"]+)"/) || [])[1];
+    for (const rel of [href, src]) {
+      assert.ok(fs.existsSync(path.join(root, rel)), 'الصفحة بتشير على ملف مش موجود: ' + rel);
+    }
+    // والصفحة اللي بتشير لملف مفقود بتتقري من الشجرة على إنها ناقصة
+    const tree = await byName.project_read_tree.handler({ project: 'multi' }, pctx);
+    assert.ok(String(tree).includes('assets/css/site.css'), 'الشجرة مفيهاش الملف بمساره');
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

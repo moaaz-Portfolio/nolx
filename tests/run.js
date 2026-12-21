@@ -9640,6 +9640,80 @@ module.exports = {
     store.db.close();
   });
 
+  // ------------------------------- 278) التعليمة وسط الشغل: لنفس المهمة، موسومة
+  await test('٢٧٨. رسالة وسط الشغل بتتضاف لنفس المهمة موسومة كتعليمة، مابتوقفش الشغل، ومابتزودش مهمة تانية، والعضو مايقصدش يوجّهها', async () => {
+    const { createApprovals } = require('../src/bot/approvals');
+    const { createHandler } = require('../src/bot/handler');
+    const control = require('../src/services/control');
+    const human = require('../src/bot/human');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const chatId = '111';
+    const texts = [];
+    const channels = {
+      supportsButtons: () => false,
+      sendMessage: async (chat, text) => { texts.push({ chat, text }); return { message_id: texts.length }; },
+      sendChatAction: async () => {}
+    };
+    const store = openStore(path.join(tmpdir('steer-'), 's.db'));
+    const config = {
+      permissions: { defaultGrant: 1, approvalTimeoutSec: 600, askTimeoutSec: 60 },
+      limits: { maxMinutes: 5, maxSteps: 3 }, progress: { minEditMs: 0 }, notifyProgress: false,
+      replyMode: { timeoutMs: 500 }, telegram: { ownerId: '111' }
+    };
+    const approvals = createApprovals({ db: store.db, config, tg: channels, human, logger: quiet });
+    // الوكيل بيتعلّق على بوابة: المهمة تفضل 'running' طول الاختبار، فالتعليمة
+    // بتوصل والشغل شغال فعلًا — مش بعد ما خلص.
+    let release = null;
+    const gate = new Promise((r) => { release = r; });
+    const agentRuns = [];
+    const handler = createHandler({
+      config, logger: quiet, db: store.db, tasks: store.tasks, conversations: store.conversations,
+      facts: store.facts, cost: null, registry: null, recovery: store.recovery, approvals,
+      agent: { run: async ({ task, userText }) => { agentRuns.push({ taskId: task.id, userText }); await gate; return { text: 'خلصت.' }; } },
+      channels, commands: { handle: async () => null },
+      progress: { begin: () => ({ status: async () => {}, finish: async () => {} }) }, human
+    });
+    const inbound = (text, extra = {}) => handler.handleInbound({
+      chatKey: chatId, fromId: '111', text, isOwner: true, chatType: 'private', channel: 'telegram', ...extra
+    });
+
+    const first = inbound('حمّل الملفات');
+    await fakes.waitUntil(() => agentRuns.length === 1, 8000);
+    const task = store.db.get("SELECT * FROM tasks ORDER BY id DESC LIMIT 1");
+    assert.strictEqual(String(task.status), 'running', 'المهمة مش شغالة وقت التعليمة: ' + task.status);
+
+    const before = Number(store.db.get('SELECT count(*) AS n FROM tasks').n);
+    const steered = await inbound('وابعتها على تليجرام');
+    assert.strictEqual(steered.handled, 'steered', 'التعليمة مامشيتش كتعليمة: ' + JSON.stringify(steered));
+    assert.strictEqual(steered.taskId, task.id, 'التعليمة راحت لمهمة تانية');
+    assert.strictEqual(Number(store.db.get('SELECT count(*) AS n FROM tasks').n), before, 'التعليمة عملت مهمة تانية');
+    assert.ok(String(texts[texts.length - 1].text).includes(`#${task.id}`), 'الرد مبيقولش إنها ضافت للمهمة: ' + texts[texts.length - 1].text);
+
+    const notes = control.takeNotes(task.id);
+    assert.strictEqual(notes.length, 1, 'التعليمة مش في طابور المهمة: ' + JSON.stringify(notes));
+    assert.ok(String(notes[0]).includes('وابعتها'), 'نص التعليمة اتغير: ' + notes[0]);
+    // الخطوة اتسجلت كمان، فالاستكمال بعدين بيشوف التعليمة
+    const steps = store.tasks.steps(task.id).filter((st) => st.kind === 'user');
+    assert.ok(steps.some((st) => String(st.summary).includes('وابعتها')), 'التعليمة ماتسجلتش كخطوة');
+
+    // عضو في جروب: مابيوجّهش مهمة صاحب الحساب
+    const guest = await inbound('وابعتها كمان', { isOwner: false, fromId: '555003' });
+    assert.notStrictEqual(guest.handled, 'steered', 'عضو غريب وجّه مهمة صاحب الحساب: ' + JSON.stringify(guest));
+    assert.strictEqual(control.takeNotes(task.id).length, 0, 'كلام العضو اتضاف كتعليمة');
+    // الوسم في الحلقة: التعليمة بتوصل للموديل موسومة إنها وسط الشغل
+    const agentSrc = fs.readFileSync(path.join(ROOT, 'src/ai/agent.js'), 'utf8');
+    assert.ok(/تعليمة من صاحب الحساب وصلت وأنت شغال/.test(agentSrc), 'وسم التعليمة اتشال من الحلقة');
+    // (ب) سباق الوقف: تعليمة في نفس لحظة الوقف ماتضيعش في السكوت
+    control.note(task.id, 'وابعتها كمان على واتساب');
+    const stop = await inbound('وقف');
+    assert.strictEqual(stop.handled, 'stopped', 'الوقف مامشيش: ' + JSON.stringify(stop));
+    const stopLines = texts.slice(-2).map((m) => String(m.text));
+    assert.ok(stopLines.some((t) => /ماتنفذتش/.test(t)), 'التعليمة ضاعت في السكوت: ' + JSON.stringify(stopLines));
+    release();
+    await first;
+    store.db.close();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

@@ -524,9 +524,29 @@ function createAgent(deps) {
       return { text: STOPPED_TEXT, status: 'cancelled', taskId: task.id, silent: true };
     };
 
+    // تعليمات وسط الشغل: صاحبك عدّل الطلب والمهمة شغالة. المعالج بيحط الرسالة
+    // في طابور المهمة، وهنا بتتحول لرسالة مستخدم قبل كل جولة — فالخطة بتتعدل
+    // من غير ما المهمة تتوقف ومن غير ما تبدأ مهمة تانية من غير سياق.
+    const drainNotes = () => {
+      let pending = [];
+      try { pending = control.takeNotes(task.id) || []; } catch (_) { pending = []; }
+      for (const n of pending) {
+        const body = String(n == null ? '' : n).trim().slice(0, 2000);
+        if (!body) continue;
+        // موسومة كتعليمة وصلت والشغل شغال: الموديل يعدّل الخطة، ومايفهمهاش
+        // كطلب جديد يبدأ من الأول ولا كتغيير في الجمهور أو التصريح.
+        messages.push({
+          role: 'user',
+          content: `[تعليمة من صاحب الحساب وصلت وأنت شغال على المهمة — عدّل خطتك بيها، مش طلب جديد]\n${body}`
+        });
+      }
+      return pending.length;
+    };
+
     for (let round = 0; round < config.limits.maxSteps; round++) {
       const stopped = stopIfAsked();
       if (stopped) return stopped;
+      if (round > 0) drainNotes();
 
       // حدود الوقت
       const elapsedMin = (Date.now() - started) / 60000;

@@ -242,11 +242,12 @@ function makeReplyHarness({ reactionsSupported = true, failReaction = false, pro
 // هارنس الشغل الشغال: مهمة بتتفتح ببوابة (agent.run مستني promise) زي ٢٧٨ —
 // مش موديل معلّق. الفرق مهم: البوابة بتسيب المعالج يشتغل عادي والرسالة التانية
 // بتوصل، والموديل المعلّق في اختبار مولود في عملية تانية كان بيقفل المسار كله.
-function steerHarness() {
+function steerHarness(opts = {}) {
   const { createHandler } = require('../src/bot/handler');
   const { createApprovals } = require('../src/bot/approvals');
   const human = require('../src/bot/human');
-  const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+  const errs = [];
+  const quiet = { info() {}, warn() {}, error(...a) { errs.push(a.map(String).join(' ')); }, debug() {} };
   const store = openStore(path.join(tmpdir('steer-'), 's.db'));
   const texts = [];
   const channels = {
@@ -271,12 +272,12 @@ function steerHarness() {
     facts: store.facts, cost: null, registry: null, recovery: store.recovery, approvals, agent,
     channels, commands: { handle: async () => null },
     progress: { begin: () => ({ status: async () => {}, finish: async (t) => { if (t) texts.push({ chatId: '111', text: t }); } }) },
-    human, provider: null
+    human, provider: opts.provider || null
   });
   const inbound = (text, extra = {}) => handler.handleInbound({
     chatKey: '111', fromId: '111', text, isOwner: true, chatType: 'private', channel: 'telegram', ...extra
   });
-  return { store, texts, runs, inbound, release: () => release(), handler, config };
+  return { store, texts, runs, inbound, release: () => release(), handler, config, errs };
 }
 
 
@@ -3292,6 +3293,66 @@ module.exports = {
     assert.ok(h.texts.length > before2, 'الطلب التاني عدّى من غير رد');
     assert.ok(['queued', 'steered'].includes(req.handled), 'الطلب التاني اتعامل غلط: ' + JSON.stringify(req));
 
+    h.release();
+    await first;
+    h.store.db.close();
+  });
+
+  await test('٢٩٠. تصحيح وسط مهمة بيتضاف للمهمة نفسها، وعضو جروب مايوجّهش شغل صاحب الحساب', async () => {
+    // التعليمة بتتضاف للمهمة الشغالة (ملاحظة + خطوة + إقرار)، ومش بتعمل مهمة
+    // تانية. وعضو جروب مابيقدرش يوجّه شغل صاحب الحساب.
+    const h = steerHarness({
+      provider: { modelName: 'fake', chat: async ({ messages }) => {
+        const line = String(((messages || []).find((m) => m.role === 'user') || {}).content || '');
+        if (line.includes('ركّز')) return { message: { content: '{"intent":"correct","answer":"text","pending":"","why":"correction"}' } };
+        return { message: { content: '{"intent":"request","answer":"text","pending":"","why":"work"}' } };
+      } }
+    });
+    const control = require('../src/services/control');
+    const first = h.inbound('اعمل بحث عن الأسعار');
+    await fakes.waitUntil(() => h.runs.length === 1, 8000);
+    const task = h.store.db.get('SELECT * FROM tasks ORDER BY id DESC LIMIT 1');
+
+    const st = await h.inbound('ركّز على الأسعار القديمة بس');
+    assert.strictEqual(st.handled, 'steered', 'التصحيح ماخدش مسار التوجيه: ' + JSON.stringify(st));
+    const notes = control.takeNotes(task.id);
+    assert.ok(notes.length === 1 && String(notes[0]).includes('الأسعار القديمة'), 'التعليمة ماحصلتش للمهمة: ' + JSON.stringify(notes));
+    assert.strictEqual(h.runs.length, 1, 'التصحيح عمل مهمة تانية');
+
+    // عضو جروب: مفيش توجيه لشغل صاحب الحساب
+    const guest = await h.inbound('ركّز على حاجة تانية خالص', { isOwner: false, fromId: '222', chatType: 'group' });
+    assert.notStrictEqual(guest.handled, 'steered', 'عضو جروب وجّه شغل صاحب الحساب: ' + JSON.stringify(guest));
+    const after = control.takeNotes(task.id);
+    assert.strictEqual(after.length, 0, 'كلام عضو الجروب اتحول لتعليمة: ' + JSON.stringify(after));
+
+    h.release();
+    await first;
+    h.store.db.close();
+  });
+
+  await test('٢٩١. الإيقاف بيسقط التعليمة المعلقة ويقولها — مفيش تعليمة بتختفي في السكوت', async () => {
+    const h = steerHarness({
+      provider: { modelName: 'fake', chat: async ({ messages }) => {
+        const line = String(((messages || []).find((m) => m.role === 'user') || {}).content || '');
+        if (/وقف|بلاش تكمل/.test(line)) return { message: { content: '{"intent":"stop","answer":"text","pending":"","why":"stop"}' } };
+        if (line.includes('ركّز')) return { message: { content: '{"intent":"correct","answer":"text","pending":"","why":"correction"}' } };
+        return { message: { content: '{"intent":"request","answer":"text","pending":"","why":"work"}' } };
+      } }
+    });
+    const control = require('../src/services/control');
+    const first = h.inbound('اعمل بحث طويل');
+    await fakes.waitUntil(() => h.runs.length === 1, 8000);
+    const task = h.store.db.get('SELECT * FROM tasks ORDER BY id DESC LIMIT 1');
+    const st = await h.inbound('ركّز على الأسعار');
+    assert.strictEqual(st.handled, 'steered', 'التصحيح ماخدش مسار التوجيه: ' + JSON.stringify(st));
+
+    const before = h.texts.length;
+    const stop = await h.inbound('وقف');
+    assert.strictEqual(stop.handled, 'stopped', 'الإيقاف ماخدش مساره: ' + JSON.stringify(stop));
+    const said = h.texts.slice(before).map((t) => String(t.text || '')).join(' | ');
+    assert.ok(said.includes('وقفت'), 'الإيقاف ماقالش حاجة: ' + said);
+    assert.ok(/التعليمة|ملاحظة|معلقة|ماتنفذتش/.test(said) || said.includes('1'), 'التعليمة المعلقة اختفت في السكوت: ' + said);
+    assert.strictEqual(control.takeNotes(task.id).length, 0, 'التعليمة فضلت معلقة بعد الإيقاف');
     h.release();
     await first;
     h.store.db.close();

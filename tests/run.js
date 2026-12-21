@@ -1060,9 +1060,17 @@ module.exports = {
       tg.pushMessage('مهمة طويلة');
       await fakes.waitUntil(() => model.state.served >= 2, 10000);
       tg.pushMessage('/stop');
-      // الصياغة اتغيرت لما /stop بقى يوقف شغل الخلفية كمان: "وقفت: المهمة #N، الشغل #M"
-      const stopped = await tg.waitForSend((m) => /وقفت[:\s]/.test(String(m.text || '')) && String(m.text || '').includes('#1'), 10000);
-      assert.ok(/وقفت/.test(stopped.text) && stopped.text.includes('المهمة #1'));
+      // الصياغة بقت بالاسم مش بالرقم: «وقفت: «مهمة طويلة».» — صاحب الحساب
+      // مش عارف «المهمة #1» إيه، وقاعدة ٢ في copy بتمنع الأرقام الداخلية.
+      const deadline = Date.now() + 10000;
+      let stoppedText = '';
+      while (Date.now() < deadline) {
+        const hit = tg.state.sent.find((m) => /وقفت[:\s]/.test(String(m.text || '')));
+        if (hit) { stoppedText = String(hit.text); break; }
+        await sleep(100);
+      }
+      assert.ok(/وقفت/.test(stoppedText), 'مفيش سطر وقف: ' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 40))));
+      assert.ok(!/#\d+/.test(stoppedText), 'سطر الوقف فيه رقم مهمة: ' + stoppedText);
       await sleep(1200); // لو الحلقة كانت بتكمّل، هتبان هنا
 
       const served = model.state.served;

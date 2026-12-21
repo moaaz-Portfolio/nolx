@@ -209,9 +209,21 @@ async function boot({ modelScript, env: extraEnv = {}, files = {}, chat = '111',
     list: () => registryLib.list(loaded.tools)
   };
 
-  const ask = async (chatId, question, timeoutMs) => {
+  // نفس اللي bot.js بيعمله بالظبط: السؤال بيتسجل في pendingQuestions (الحقيقة
+  // البنيوية اللي قرار الرد بيقراها) وبعدين بنستنى على human بنفس المفتاح.
+  // قبل كده كان بيسجّل في human بس، فالهاندلر ما كانش شايف سؤال مفتوح، وأي رد
+  // على سؤال كان بيتحسب طلب جديد — حالة followup-answer كانت مستحيلة تنجح.
+  const pendingQuestions = require('../../src/bot/pending-questions').createPendingQuestions({});
+  const askKey = (chatId, taskId) => `ask:${chatId}:${taskId == null ? 'any' : taskId}`;
+  const ask = async (chatId, question, timeoutMs, taskId) => {
     await channels.sendMessage(chatId, askPrefix(question));
-    return human.waitFor(`ask:${chatId}`, timeoutMs);
+    const key = askKey(chatId, taskId);
+    pendingQuestions.register({ key, chatId, taskId, text: question });
+    try {
+      return await human.waitFor(key, timeoutMs);
+    } finally {
+      pendingQuestions.clear(key);
+    }
   };
 
   const loops = createLoops({ db, config });
@@ -233,6 +245,7 @@ async function boot({ modelScript, env: extraEnv = {}, files = {}, chat = '111',
   const handler = createHandler({
     config, logger, db, tasks, conversations, facts, cost, registry, recovery, approvals,
     agent, channels, commands, progress, human, loops, resume, deploy: null, jobs, jobsRunner,
+    pendingQuestions,
     // نفس اللي bot.js بيعمله: قرار الرد (reply-mode) بياخد لفة موديل صغيرة،
     // فالمزوّد لازم يوصل للمعالج. من غيره الفرع بيرجع للأرضية والرقم بيقيس
     // الأرضية مش المنتج.

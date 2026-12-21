@@ -8194,6 +8194,38 @@ module.exports = {
     }
   });
 
+  await test('٢٣٢. المقياس بيسأل من نفس المخزن اللي البوت بيستخدمه: الرد على السؤال بيروح للسؤال مش لمهمة جديدة', async () => {
+    // bot.js بيسجّل السؤال في pendingQuestions قبل ما يستنى على human،
+    // والهاندلر بيقرا من هناك. لو الـharness سجّل في human بس، مفيش سؤال
+    // مفتوح، وأي رد بيتحسب طلب جديد — والحالة دي مستحيلة تنجح.
+    const dir = tmpdir('bench-ask-');
+    try {
+      const out = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [path.join(ROOT, 'tests', 'bench', 'case.js'), '--id', 'followup-answer'], {
+          env: { ...process.env, BENCH_RECORD: '', BENCH_DECISIONS: path.join(dir, 'decisions.json') },
+          stdio: ['ignore', 'pipe', 'pipe']
+        });
+        let stdout = '';
+        let stderr = '';
+        const killer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (_) {} }, 40000);
+        child.stdout.on('data', (d) => { stdout += d.toString(); });
+        child.stderr.on('data', (d) => { stderr += d.toString(); });
+        child.on('close', () => {
+          clearTimeout(killer);
+          const line = stdout.trim().split('\n').pop();
+          try { resolve(JSON.parse(line)); } catch (_) { resolve({ parse_error: true, stdout, stderr }); }
+        });
+      });
+      assert.ok(!out.parse_error, 'الحالة ما طلعتش سطر JSON: ' + JSON.stringify(out).slice(0, 300));
+      assert.strictEqual(out.detail && out.detail.asked, true, 'البوت مسألش أصلاً');
+      assert.strictEqual(out.detail && out.detail.handled, 'answer', 'الرد على السؤال اتعامل كـ' + (out.detail && out.detail.handled));
+      assert.strictEqual(out.detail && out.detail.tasksAfter, out.detail && out.detail.tasksBefore, 'الرد على السؤال فتح مهمة جديدة');
+      assert.strictEqual(out.pass, true, 'الحالة وقعت: ' + out.why);
+    } finally {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

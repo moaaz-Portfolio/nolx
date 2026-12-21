@@ -8296,6 +8296,390 @@ module.exports = {
   });
 
 
+  // ------------------------------------------------------------ المقياس الثابت
+  // المقياس (tests/bench) مش جزء من السويت: هو أداة بتطلع رقم، والسويت بتحمي
+  // الأداة نفسها — إن حالاتها من كلامه، وإن التسجيل بيتسجل فعلًا، وإن القرار
+  // المسجّل على سؤال تاني مبيتحسبش.
+  await test('٢٥٠. المقياس: كل حالة منسوخة من رسالة حقيقية، والمركّب معلّم وموصوف', async () => {
+    const { CASES } = require('./bench/cases');
+    const fixture = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests', 'fixtures', 'replay', 'messages.json'), 'utf8'));
+    const bad = [];
+    for (const c of CASES) {
+      const idx = (c.source && c.source.fixture) || [];
+      if (!idx.length) { bad.push(`${c.id}: مفيش source.fixture`); continue; }
+      const texts = idx.map((i) => (fixture[i] ? fixture[i].text : null));
+      if (texts.some((t) => typeof t !== 'string')) { bad.push(`${c.id}: رقم رسالة مش موجود في الـfixture`); continue; }
+      const verbatim = texts.includes(c.text);
+      if (!verbatim && !c.source.composed) bad.push(`${c.id}: النص مش منسوخ من ${idx.join(',')} ومش معلّم composed`);
+      if (!verbatim && c.source.composed && !String(c.source.note || '').trim()) bad.push(`${c.id}: مركّب من غير ملاحظة تقول إيه جاي من فين`);
+      if (c.answer && !texts.includes(c.answer)) bad.push(`${c.id}: الإجابة مش منسوخة من ${idx.join(',')}`);
+      if (c.followup && !texts.includes(c.followup)) bad.push(`${c.id}: المتابعة مش منسوخة من ${idx.join(',')}`);
+    }
+    assert.deepStrictEqual(bad, [], 'حالات مش منسوخة من كلامه: ' + bad.join(' | '));
+  });
+
+  await test('٢٥١. الـCI بيسجّل بموديل البوت: مفيش موديل تاني في bench.yml', async () => {
+    const yml = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'bench.yml'), 'utf8');
+    assert.ok(!/vars\.BENCH_MODEL_NAME/.test(yml), 'bench.yml لسه بياخد الموديل من متغير تاني (vars.BENCH_MODEL_NAME) — مصدرين يتعارضوا');
+    assert.ok(!/MODEL_NAME:\s*['"]?gemini-/.test(yml), 'bench.yml فيه موديل مكتوب بالحرف — هيفضل زي ما هو لو البوت اتحرك');
+    assert.ok(/\.github\/workflows\/bot\.yml/.test(yml), 'bench.yml مش بيقرا الموديل من bot.yml');
+    assert.ok(/GITHUB_ENV/.test(yml), 'الموديل المقروء مش بيتحط في بيئة الخطوة اللي بعده');
+  });
+
+  await test('٢٥٢. التسجيل بيسجّل فعلًا، وإعادة التشغيل بتقرا القرار، وقرار على سؤال تاني مبيتحسبش', async () => {
+    const { botModel, replyModePromptSha } = require('./bench/harness');
+    const rec = await fakes.startFakeModel([]);
+    const dir = tmpdir('bench-dec-');
+    const decisionsPath = path.join(dir, 'decisions.json');
+    const runCase = (extra) => new Promise((resolve) => {
+      const child = spawn(process.execPath, [path.join(ROOT, 'tests', 'bench', 'case.js'), '--id', 'price-not-invented'], {
+        env: { ...process.env, BENCH_RECORD: '', BENCH_DECISIONS: decisionsPath, ...extra },
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', (d) => { out += d.toString(); });
+      child.stderr.on('data', (d) => { err += d.toString(); });
+      child.on('close', () => {
+        const line = out.trim().split('\n').pop();
+        try { resolve(JSON.parse(line)); } catch (_) { resolve({ parse_error: true, out, err }); }
+      });
+    });
+
+    try {
+      const recorded = await runCase({
+        BENCH_RECORD: '1', MODEL_API_KEY: 'test-key', MODEL_NAME: 'gemini-3.8-flash', MODEL_BASE_URL: rec.baseUrl
+      });
+      assert.ok(recorded.recorded && recorded.recorded.length, 'التسجيل ما سجّلش ولا قرار: ' + JSON.stringify(recorded).slice(0, 300));
+      assert.ok(recorded.recorded.every((r) => r.request_sha && r.content), 'قرار مسجّل من غير بصمة سؤال');
+
+      const payload = {
+        model: botModel(), bot_model: botModel(), base_url: 'fake',
+        prompt_sha: replyModePromptSha(), recorded_at: new Date().toISOString(),
+        cases: { 'price-not-invented': recorded.recorded }
+      };
+      fs.writeFileSync(decisionsPath, JSON.stringify(payload));
+
+      const replayed = await runCase({});
+      assert.strictEqual(replayed.unscored || null, null, 'إعادة التشغيل مش لاقية القرار المسجّل: ' + replayed.unscored);
+
+      payload.cases['price-not-invented'][0].request_sha = 'deadbeefdeadbeef';
+      fs.writeFileSync(decisionsPath, JSON.stringify(payload));
+      const tampered = await runCase({});
+      assert.ok(/سؤال تاني/.test(String(tampered.unscored || '')), 'قرار مسجّل على سؤال تاني اتحسب قرار الحالة: ' + tampered.unscored);
+    } finally {
+      try { await rec.close(); } catch (_) {}
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+    }
+  });
+
+  await test('٢٥٣. التسجيل بيرفض موديل غير موديل البوت، وبيكتب ملف فيه قرارات', async () => {
+    const { botModel } = require('./bench/harness');
+    const rec = await fakes.startFakeModel([]);
+    const dir = tmpdir('bench-rec-');
+    const decisionsPath = path.join(dir, 'decisions.json');
+    const runRec = (extra) => new Promise((resolve) => {
+      const child = spawn(process.execPath, [path.join(ROOT, 'tests', 'bench', 'record-decisions.js'), '--only', 'price-not-invented'], {
+        env: {
+          ...process.env,
+          MODEL_API_KEY: 'test-key', MODEL_NAME: botModel(), MODEL_BASE_URL: rec.baseUrl,
+          BENCH_DECISIONS: decisionsPath, ...extra
+        },
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      let err = '';
+      child.stderr.on('data', (d) => { err += d.toString(); });
+      child.on('close', (code) => resolve({ code, err }));
+    });
+
+    try {
+      const wrong = await runRec({ MODEL_NAME: 'gemini-3.5-flash-lite' });
+      assert.strictEqual(wrong.code, 2, 'التسجيل قبل موديل مش موديل البوت (code ' + wrong.code + '): ' + wrong.err.split('\n')[0]);
+      assert.ok(!fs.existsSync(decisionsPath), 'التسجيل كتب ملف وهو رافض الموديل');
+
+      const ok = await runRec({});
+      assert.strictEqual(ok.code, 0, 'التسجيل وقع: ' + ok.err.split('\n').slice(-2).join(' '));
+      const payload = JSON.parse(fs.readFileSync(decisionsPath, 'utf8'));
+      assert.strictEqual(payload.model, botModel(), 'الملف مكتوب بموديل غير موديل البوت');
+      assert.ok(payload.cases['price-not-invented'] && payload.cases['price-not-invented'].length, 'الملف اتكتب من غير قرارات');
+    } finally {
+      try { await rec.close(); } catch (_) {}
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+    }
+  });
+
+
+  await test('٢٢٩. الـrecorder بيعيد المحاولة على 503 بدل ما يقع، والقرار بيتسجل بالموديل اللي رد فعلًا', async () => {
+    const http = require('http');
+    // سيرفر بيرجّع 503 مرتين وبعدين 200: من غير إعادة محاولة، الحالة بتقع
+    // من أول 503 (ده اللي حصل في رن 50773989008 و50774751654).
+    let hits = 0;
+    const server = http.createServer((req, res) => {
+      req.on('data', () => {});
+      req.on('end', () => {
+        hits += 1;
+        if (hits <= 2) {
+          res.writeHead(503, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 503, message: 'high demand', status: 'UNAVAILABLE' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          model: 'gemini-test-answered',
+          choices: [{ message: { content: '{"intent":"request","answer":"text","emoji":"","why":"سعر"}' } }]
+        }));
+      });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const dir = tmpdir('bench-retry-');
+    try {
+      const out = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [path.join(ROOT, 'tests', 'bench', 'case.js'), '--id', 'price-not-invented'], {
+          env: {
+            ...process.env,
+            BENCH_RECORD: '1',
+            BENCH_RECORD_WAIT_MS: '0,0',
+            MODEL_API_KEY: 'test-key',
+            MODEL_NAME: 'gemini-3.8-flash',
+            MODEL_BASE_URL: base,
+            BENCH_DECISIONS: path.join(dir, 'decisions.json')
+          },
+          stdio: ['ignore', 'pipe', 'pipe']
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (d) => { stdout += d.toString(); });
+        child.stderr.on('data', (d) => { stderr += d.toString(); });
+        child.on('close', () => {
+          const line = stdout.trim().split('\n').pop();
+          try { resolve(JSON.parse(line)); } catch (_) { resolve({ parse_error: true, stdout, stderr }); }
+        });
+      });
+      assert.ok(!out.parse_error, 'الحالة ما طلعتش سطر JSON: ' + JSON.stringify(out).slice(0, 400));
+      assert.strictEqual(hits, 3, `الـrecorder عمل ${hits} طلب بدل ٣ — يعني 503 مش بيتعاد عليه`);
+      assert.ok(out.recorded && out.recorded.length, 'الحالة وقعت على الـ503 من غير ما تسجل قرار: ' + JSON.stringify(out).slice(0, 300));
+      assert.strictEqual(out.recorded[0].model, 'gemini-test-answered', 'القرار اتسجل بالموديل المطلوب مش اللي رد فعلًا: ' + out.recorded[0].model);
+    } finally {
+      try { server.close(); } catch (_) {}
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+    }
+  });
+
+  await test('٢٥٤. السلسلة: الأساسي ٥٠٣ والاحتياطي ٢٠٠ — القرار بيتسجل على الاحتياطي، ومن غير المفتاح بيفشل', async () => {
+    const http = require('http');
+    const { botChain } = require('./bench/harness');
+    const chain = botChain();
+    assert.ok(chain.length >= 2, 'bot.yml مفيهوش سلسلة (MODEL_NAME + MODEL_FALLBACKS)');
+    const primary = chain[0];
+    const fallback = chain[1];
+    const seen = [];
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => { body += d; });
+      req.on('end', () => {
+        let model = '';
+        try { model = JSON.parse(body).model; } catch (_) { model = ''; }
+        seen.push(model);
+        if (model === primary) {
+          res.writeHead(503, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 503, message: 'high demand', status: 'UNAVAILABLE' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          model,
+          choices: [{ message: { content: '{"intent":"request","answer":"text","emoji":"","why":"fb"}' } }]
+        }));
+      });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const dir = tmpdir('bench-chain-');
+    const decisionsPath = path.join(dir, 'decisions.json');
+    const runRec = (extra) => new Promise((resolve) => {
+      const child = spawn(process.execPath, [path.join(ROOT, 'tests', 'bench', 'record-decisions.js'), '--only', 'price-not-invented'], {
+        env: {
+          ...process.env,
+          MODEL_API_KEY: 'test-key', MODEL_NAME: primary, MODEL_BASE_URL: base,
+          BENCH_DECISIONS: decisionsPath, BENCH_RECORD_WAIT_MS: '0,0', ...extra
+        },
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      let err = '';
+      child.stderr.on('data', (d) => { err += d.toString(); });
+      child.on('close', (code) => resolve({ code, err }));
+    });
+    try {
+      // من غير المفتاح: الأساسي واقع، فالتسجيل بيفشل بصوت عالي ومبيكتبش ملف.
+      const off = await runRec({ BENCH_MODEL_CHAIN: '0' });
+      assert.notStrictEqual(off.code, 0, 'التسجيل نجح والأساسي واقع من غير السلسلة');
+      assert.ok(!fs.existsSync(decisionsPath), 'التسجيل كتب ملف وهو واقع — رقم نص نص');
+
+      // بالمفتاح: بيكمّل على الاحتياطي، والقرار بيتسجل بموديله الفعلي.
+      const on = await runRec({ BENCH_MODEL_CHAIN: '1' });
+      assert.strictEqual(on.code, 0, 'السلسلة مشتغلتش: ' + on.err.split('\n').slice(-2).join(' '));
+      const payload = JSON.parse(fs.readFileSync(decisionsPath, 'utf8'));
+      const row = payload.cases['price-not-invented'][0];
+      assert.strictEqual(row.model, fallback, 'القرار اتسجل بـ' + row.model + ' بدل الاحتياطي ' + fallback);
+      assert.deepStrictEqual(payload.models, [fallback], 'قايمة الموديلات غلط: ' + JSON.stringify(payload.models));
+      assert.ok(seen.includes(primary), 'الأساسي ما اتجربش أصلاً');
+    } finally {
+      try { server.close(); } catch (_) {}
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+    }
+  });
+
+  await test('٢٥٥. قرار reply-mode بطيء (٩ ثواني) بيتسجل، مش بيتحول لأرضية عند مهلة البوت', async () => {
+    const http = require('http');
+    const { botModel } = require('./bench/harness');
+    // البوت بيستنى قرار الرد ٨ ثواني (REPLY_DECISION_TIMEOUT_MS). التسجيل
+    // بيمشي على سلسلة ومحاولات، فالرد الحقيقي ممكن يتأخر أكتر. من غير مهلة
+    // أطول، القرار بيتحول للأرضية والحالة تطلع «٠ قرار» من غير سبب.
+    const server = http.createServer((req, res) => {
+      req.on('data', () => {});
+      req.on('end', () => {
+        setTimeout(() => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            model: botModel(),
+            choices: [{ message: { content: '{"intent":"request","answer":"text","emoji":"","why":"slow"}' } }]
+          }));
+        }, 9000);
+      });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const dir = tmpdir('bench-slow-');
+    try {
+      const started = Date.now();
+      const out = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [path.join(ROOT, 'tests', 'bench', 'case.js'), '--id', 'price-not-invented'], {
+          env: {
+            ...process.env,
+            BENCH_RECORD: '1', BENCH_RECORD_WAIT_MS: '0,0',
+            MODEL_API_KEY: 'test-key', MODEL_NAME: botModel(), MODEL_BASE_URL: base,
+            BENCH_DECISIONS: path.join(dir, 'decisions.json')
+          },
+          stdio: ['ignore', 'pipe', 'pipe']
+        });
+        let stdout = '';
+        let stderr = '';
+        const killer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (_) {} }, 25000);
+        child.stdout.on('data', (d) => { stdout += d.toString(); });
+        child.stderr.on('data', (d) => { stderr += d.toString(); });
+        child.on('close', () => {
+          clearTimeout(killer);
+          const line = stdout.trim().split('\n').pop();
+          try { resolve(JSON.parse(line)); } catch (_) { resolve({ parse_error: true, stdout, stderr }); }
+        });
+      });
+      assert.ok(!out.parse_error, 'الحالة ما طلعتش سطر JSON: ' + JSON.stringify(out).slice(0, 300));
+      assert.ok(Date.now() - started >= 8500, 'الحالة ما استنتش الرد البطيء أصلاً');
+      assert.ok(out.recorded && out.recorded.length, 'الرد البطيء اتحول لأرضية فمفيش قرار مسجّل: ' + JSON.stringify(out).slice(0, 300));
+      assert.strictEqual(out.recorded[0].model, botModel(), 'القرار اتسجل بموديل غلط: ' + out.recorded[0].model);
+    } finally {
+      try { server.close(); } catch (_) {}
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+    }
+  });
+
+  await test('٢٥٦. المقياس بيسأل من نفس المخزن اللي البوت بيستخدمه: الرد على السؤال بيروح للسؤال مش لمهمة جديدة', async () => {
+    // bot.js بيسجّل السؤال في pendingQuestions قبل ما يستنى على human،
+    // والهاندلر بيقرا من هناك. لو الـharness سجّل في human بس، مفيش سؤال
+    // مفتوح، وأي رد بيتحسب طلب جديد — والحالة دي مستحيلة تنجح.
+    const dir = tmpdir('bench-ask-');
+    try {
+      const out = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [path.join(ROOT, 'tests', 'bench', 'case.js'), '--id', 'followup-answer'], {
+          env: { ...process.env, BENCH_RECORD: '', BENCH_DECISIONS: path.join(dir, 'decisions.json') },
+          stdio: ['ignore', 'pipe', 'pipe']
+        });
+        let stdout = '';
+        let stderr = '';
+        const killer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (_) {} }, 40000);
+        child.stdout.on('data', (d) => { stdout += d.toString(); });
+        child.stderr.on('data', (d) => { stderr += d.toString(); });
+        child.on('close', () => {
+          clearTimeout(killer);
+          const line = stdout.trim().split('\n').pop();
+          try { resolve(JSON.parse(line)); } catch (_) { resolve({ parse_error: true, stdout, stderr }); }
+        });
+      });
+      assert.ok(!out.parse_error, 'الحالة ما طلعتش سطر JSON: ' + JSON.stringify(out).slice(0, 300));
+      assert.strictEqual(out.detail && out.detail.asked, true, 'البوت مسألش أصلاً');
+      assert.strictEqual(out.detail && out.detail.handled, 'answer', 'الرد على السؤال اتعامل كـ' + (out.detail && out.detail.handled));
+      assert.strictEqual(out.detail && out.detail.tasksAfter, out.detail && out.detail.tasksBefore, 'الرد على السؤال فتح مهمة جديدة');
+      assert.strictEqual(out.pass, true, 'الحالة وقعت: ' + out.why);
+    } finally {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+    }
+  });
+
+  await test('٢٥٧. التسجيل بيتقبل لو موديل البوت الحالي في models، مش لازم يساوي model', async () => {
+    // model بقى الموديل اللي رد فعلًا، وnull لو أكتر من واحد رد. الشرط إن
+    // موديل البوت الحالي موجود في models — مش إن model يساويه.
+    const { botModel, replyModePromptSha } = require('./bench/harness');
+    const live = botModel();
+    const dir = tmpdir('bench-models-');
+    const decisionsPath = path.join(dir, 'decisions.json');
+    const entry = {
+      key: 'price-not-invented#0',
+      request_sha: null,
+      content: '{"intent":"request","answer":"text","emoji":"","why":"x"}',
+      model: live
+    };
+    const runCase = () => new Promise((resolve) => {
+      const child = spawn(process.execPath, [path.join(ROOT, 'tests', 'bench', 'case.js'), '--id', 'price-not-invented'], {
+        env: { ...process.env, BENCH_RECORD: '', BENCH_DECISIONS: decisionsPath },
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      let out = '';
+      child.stdout.on('data', (d) => { out += d.toString(); });
+      child.on('close', () => {
+        const line = out.trim().split('\n').pop();
+        try { resolve(JSON.parse(line)); } catch (_) { resolve({ parse_error: true, out }); }
+      });
+    });
+    try {
+      // (أ) أكتر من موديل رد: model = null وmodels هي المرجع.
+      fs.writeFileSync(decisionsPath, JSON.stringify({
+        model: null, models: [live], mixed: true, prompt_sha: replyModePromptSha(),
+        cases: { 'price-not-invented': [entry] }
+      }));
+      const mixed = await runCase();
+      assert.ok(!mixed.parse_error, 'الحالة ما طلعتش سطر JSON');
+      assert.strictEqual(mixed.unscored || null, null, 'تسجيل بـmodel=null وmodels فيها موديل البوت اترفض: ' + mixed.unscored);
+
+      // (ب) model اسم قديم مختلف، بس models فيها موديل البوت الحالي.
+      fs.writeFileSync(decisionsPath, JSON.stringify({
+        model: 'gemini-some-old-name', models: [live], prompt_sha: replyModePromptSha(),
+        cases: { 'price-not-invented': [entry] }
+      }));
+      const renamed = await runCase();
+      assert.strictEqual(renamed.unscored || null, null, 'التسجيل اترفض لأن model مش موديل البوت حتى مع وجوده في models: ' + renamed.unscored);
+
+      // (ج) موديل مش موجود في التسجيل خالص: لازم يترفض.
+      fs.writeFileSync(decisionsPath, JSON.stringify({
+        model: 'gemini-other', models: ['gemini-other'], prompt_sha: replyModePromptSha(),
+        cases: { 'price-not-invented': [{ ...entry, model: 'gemini-other' }] }
+      }));
+      const other = await runCase();
+      assert.ok(/مش في التسجيل|برّه سلسلة البوت/.test(String(other.unscored || '')), 'تسجيل على موديل تاني اتقبل: ' + other.unscored);
+    } finally {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+    }
+  });
+
+  await test('٢٥٨. التسجيل الموجود في الريبو بيخص موديل البوت الحالي — تغيير MODEL_NAME من غير رقم مرفوض', async () => {
+    const { botModel, DECISIONS_PATH } = require('./bench/harness');
+    assert.ok(fs.existsSync(DECISIONS_PATH), 'مفيش tests/bench/decisions.json في الريبو — مفيش رقم لأي دمج');
+    const payload = JSON.parse(fs.readFileSync(DECISIONS_PATH, 'utf8'));
+    const models = (payload.models && payload.models.length) ? payload.models : (payload.model ? [payload.model] : []);
+    assert.ok(models.length, 'التسجيل مش بيقول أي موديل رد');
+    assert.ok(models.includes(botModel()), `التسجيل على ${models.join(', ')} والبوت على ${botModel()} — أي تغيير في MODEL_NAME لازم معاه تسجيل جديد ورقم من نفس الـ12 حالة`);
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

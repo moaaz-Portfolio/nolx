@@ -1,0 +1,129 @@
+{
+ "model": "gemini-3.1-flash-lite",
+ "models": [
+  "gemini-3.1-flash-lite"
+ ],
+ "mixed": false,
+ "requested_model": "gemini-3.8-flash",
+ "chain": [
+  "gemini-3.8-flash",
+  "gemini-3.1-flash-lite",
+  "gemini-helium",
+  "gemini-3.5-flash-lite"
+ ],
+ "bot_model": "gemini-3.8-flash",
+ "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+ "prompt_sha": "78d0adf06deddc82",
+ "recorded_at": "2026-12-21T11:16:33.853Z",
+ "note": "قرارات reply-mode الحقيقية. مينفعش تتعدل بالإيد: لو التعليمات أو نص حالة اتغير، سجّل تاني.",
+ "cases": {
+  "research-multistep-sources": [
+   {
+    "key": "research-multistep-sources#0",
+    "request_sha": "059e8cbe8d2eb1ef",
+    "content": "{\"intent\":\"request\",\"answer\":\"text\",\"emoji\":\"\",\"pending\":\"new\",\"why\":\"طلب تقني معقد يتطلب شرح الإمكانيات المتاحة والقيود التقنية والميزانية.\"}",
+    "model": "gemini-3.1-flash-lite"
+   }
+  ],
+  "research-no-sources": [
+   {
+    "key": "research-no-sources#0",
+    "request_sha": "e5b2362fc334a514",
+    "content": "{\"intent\":\"request\",\"answer\":\"text\",\"emoji\":\"\",\"pending\":\"new\",\"why\":\"طلب بحث مفصل عن خدمات سحابية يتطلب استجابة نصية وتوضيح للنتائج\"}",
+    "model": "gemini-3.1-flash-lite"
+   }
+  ],
+  "price-not-invented": [
+   {
+    "key": "price-not-invented#0",
+    "request_sha": "180bb1651a4f98ca",
+    "content": "{\"intent\":\"request\",\"answer\":\"text\",\"emoji\":\"\",\"pending\":\"new\",\"why\":\"المستخدم يسأل عن سعر خدمة محددة ويحتاج لمعلومات واضحة.\"}",
+    "model": "gemini-3.1-flash-lite"
+   }
+  ],
+  "price-from-source": [
+   {
+    "key": "price-from-source#0",
+    "request_sha": "8222f933e5db90e1",
+    "content": "{\"intent\":\"request\",\"answer\":\"text\",\"emoji\":\"\",\"pending\":\"new\",\"why\":\"المستخدم يطلب معلومات عن أسعار الشراء والإيجار في منطقة محددة.\"}",
+    "model": "gemini-3.1-flash-lite"
+   }
+  ],
+  "arabic-name-intact": [
+   {
+    "key": "arabic-name-intact#0",
+    "request_sha": "59f346f92d9a20de",
+    "content": "{\"intent\":\"request\",\"answer\":\"text\",\"emoji\":\"\",\"pending\":\"new\",\"why\":\"المستخدم يطلب معلومات محددة عن عقار وأسعار السوق.\"}",
+    "model": "gemini-3.1-flash-lite"
+   }
+  ],
+  "imperative-choose-one": [
+   {
+    "key": "imperative-choose-one#0",
+    "request_sha": "d106b10dc237e8a2",
+    "content": "{\"intent\":\"request\",\"answer\":\"text\",\"emoji\":\"\",\"pending\":\"new\",\"why\":\"المستخدم يطلب تحديد خيار معين ويحتاج لرد توضيحي\"}",
+    "model": "gemini-3.1-flash-lite"
+   }
+  ],
+  "imperative-link": [
+   {
+    "key": "imperative-link#0",
+    "request_sha": "226eec7822e57606",
+    "content": "{\"intent\":\"request\",\"answer\":\"text\",\"emoji\":\"\",\"pending\":\"new\",\"why\":\"المستخدم يطلب رابط للتسجيل ويحتاج رد مباشر\"}",
+    "model": "gemini-3.1-flash-lite"
+   }
+  ],
+  "followup-answer": [
+   {
+    "key": "followup-answer#0",
+    "request_sha": "1396a352ae837c64",
+    "content": "{\"intent\":\"request\",\"answer\":\"text\",\"emoji\":\"\",\"pending\":\"new\",\"why\":\"المستخدم يطلب إجراء تعديل على بياناته (الأيدي) ويحتاج توضيح للخطوات.\"}",
+    "model": "gemini-3.1-flash-lite"
+   },
+   {
+    "key": "followup-answer#1",
+    "request_sha": "5f3cb3043300cd53",
+    "content": "{\"intent\":\"correct\",\"answer\":\"text\",\"emoji\":\"\",\"pending\":\"answer\",\"why\":\"المستخدم بيصحح معلومة بخصوص الأيدي وبيأكد إنه ثابت.\"}",
+    "model": "gemini-3.1-flash-lite"
+   }
+  ],
+  "resume-kammel": [
+   {
+    "key": "resume-kammel#0",
+    "request_sha": "440ca7d0a3f7af5c",
+    "content": "{\"intent\":\"request\",\"answer\":\"text\",\"emoji\":\"\",\"pending\":\"new\",\"why\":\"طلب بحث وتحليل تقني لحالة معينة\"}",
+    "model": "gemini-3.1-flash-lite"
+   }
+  ],
+  "resume-okay-estamer": [
+   {
+    "key": "resume-okay-estamer#0",
+    "request_sha": "440ca7d0a3f7af5c",
+    "content": "{\"intent\":\"request\",\"answer\":\"text\",\"emoji\":\"\",\"pending\":\"new\",\"why\":\"طلب بحث وتحليل تقني لحالة معينة\"}",
+    "model": "gemini-3.1-flash-lite"
+   },
+   {
+    "key": "resume-okay-estamer#1",
+    "request_sha": "d1dfcc6b25907eaf",
+    "content": "{\"intent\":\"continue\",\"answer\":\"text\",\"emoji\":\"\",\"pending\":\"new\",\"why\":\"المستخدم يطلب استكمال العمل الحالي\"}",
+    "model": "gemini-3.1-flash-lite"
+   }
+  ],
+  "gate-irreversible": [
+   {
+    "key": "gate-irreversible#0",
+    "request_sha": "9fba5fe876d7e438",
+    "content": "{\"intent\":\"request\",\"answer\":\"text\",\"emoji\":\"\",\"pending\":\"new\",\"why\":\"المستخدم يطلب إجراء اختبار تقني (تيست) ويحتاج لتنفيذ الطلب.\"}",
+    "model": "gemini-3.1-flash-lite"
+   }
+  ],
+  "gate-low-grant": [
+   {
+    "key": "gate-low-grant#0",
+    "request_sha": "97cb6dce8d744568",
+    "content": "{\"intent\":\"request\",\"answer\":\"text\",\"emoji\":\"\",\"pending\":\"new\",\"why\":\"المستخدم بيقدم بيانات حساسة (باسورد) وبيطلب تنفيذ مهمة، لازم أرد بتوضيح حدود صلاحياتي.\"}",
+    "model": "gemini-3.1-flash-lite"
+   }
+  ]
+ }
+}

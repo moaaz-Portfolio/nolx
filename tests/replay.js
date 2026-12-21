@@ -12,6 +12,13 @@
 // النتيجة: سطر لكل رسالة (القرار، الردود، الوقت)، وفي الآخر ملخص.
 // ملف JSON فيه نفس الحاجة لو حبيت تحلله.
 //
+// **الريبلاي مش مقياس.** قرار الرد (reply-mode) معناه من الموديل، والريبلاي
+// بيشغّل موديل وهمي، فقراره سطر ثابت ({"mode":"text"}). يعني كل رسالة بتاخد
+// «كلام» وبتتحسب كأنها اتعاملت صح، والرقم اللي بيطلع من كده بيقيس السطر
+// الثابت مش الراوتر. اللي بيتقاس هنا حاجة واحدة: إن الرسالة بتوصل للهاندلر
+// من غير ما ترمي، وإيه اللي بيتبعت. أي رقم للراوتر لازم يجي من
+// tests/bench/run.js بتسجيل حقيقي.
+//
 // المحرك نفسه في tests/bench/harness.js — نفس اللي بيشغّل المقياس، عشان
 // مايبقاش عندنا محركين بيقيسوا حاجتين مختلفتين.
 const fs = require('fs');
@@ -144,7 +151,13 @@ async function main() {
   const errors = h.logs.filter((l) => l[0] === 'error').length;
   const warnings = h.logs.filter((l) => l[0] === 'warn').length;
 
+  const fakeDecisions = modelState.fakeDecisions || 0;
+  const allDecisions = (modelState.decisions || []).length;
+  const realDecisions = Math.max(0, allDecisions - fakeDecisions);
+
   console.log('\n=== ملخص ===');
+  console.log('تشخيص، مش نتيجة: قرار الرد في الريبلاي وهمي (سطر ثابت)، فالرقم اللي تحت مش بيقيس الراوتر.');
+  console.log(`قرارات الرد: ${realDecisions} مسجّل من موديل حقيقي، ${fakeDecisions} وهمي.`);
   console.log(`رسايل: ${records.length} — منها ${withTask} عملت مهمة، ${silent} مردّتش بحاجة.`);
   console.log(`القرارات: ${JSON.stringify(byHandled)}`);
   console.log(`الوقت لحد آخر رد: متوسط ${Math.round(times.reduce((a, b) => a + b, 0) / (times.length || 1))}ms، وسيط ${pct(0.5)}ms، ٩٠٪ ${pct(0.9)}ms، أطول ${pct(1)}ms`);

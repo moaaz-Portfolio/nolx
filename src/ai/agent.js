@@ -186,6 +186,17 @@ function createAgent(deps) {
       return { text: `الأداة "${tool.name}" مش متاحة هنا. اللي متاح: ${availableNames(role)}.`, ok: false, blocked: true, blockedReason: 'audience' };
     }
 
+    // ٠.٥) أداة مقفولة في النسخة دي: بترفض قبل أي طلب موافقة. قبل كده كان
+    // البوت يطلب موافقة على تشغيل Python، ياخدها، وبعدين يكتشف إن التنفيذ
+    // مقفول — يعني وعد بفعل مايقدرش عليه واستهلك تأكيد صاحبه على الفاضي.
+    if (typeof tool.available === 'function' && !tool.available({ config })) {
+      const text = typeof tool.unavailable === 'function'
+        ? tool.unavailable({ config })
+        : `الأداة "${tool.name}" مقفولة في النسخة دي.`;
+      tasks.recordToolCall({ taskId: task.id, toolName: tool.name, args, risk: 0, ok: false, error: 'unavailable', errorClass: 'permission', ms: 0 });
+      return { text, ok: false, blocked: true, blockedReason: 'unavailable' };
+    }
+
     // خطر الاستدعاء نفسه: أداة زي run_command خطرها 3، لكن أمر قراءة بحت خطرها 0.
     const risk = effectiveRisk(tool, args, config);
 

@@ -4042,6 +4042,32 @@ module.exports = {
     }
   });
 
+  await test('٣٢٦. الرفض بينهي الطلب: مفيش سؤال تاني بنفس الفعل ولا رقم جديد', async () => {
+    // اللي حصل: «لا» على الطلب، «تمام، ماشي»، وبعدها نفس الفعل برقم جديد.
+    const store = openStore(path.join(tmpdir('refuse-once-'), 'r.db'));
+    const agentMod = require('../src/ai/agent');
+    const now = new Date().toISOString();
+    store.db.run("INSERT INTO tasks (chat_id, user_id, conversation_id, objective, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+      ['111', 1, 1, 'نفّذ أمر', 'running', now, now]);
+    const taskId = Number(store.db.get('SELECT id FROM tasks ORDER BY id DESC LIMIT 1').id);
+    // صف رفض سابق لنفس الفعل
+    store.db.run("INSERT INTO tool_calls (task_id, tool_name, args_json, risk, ok, error, error_class, ms, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+      [taskId, 'run_python', JSON.stringify({ code: 'print(1)' }), 2, 0, 'approval_denied', 'approval', 0, now]);
+
+    const calls = [];
+    const agent = agentMod.createAgent({
+      config: { permissions: { defaultGrant: 1 }, limits: { maxSteps: 3, maxMinutes: 1 }, python: { enabled: true } },
+      logger: { info() {}, warn() {}, error() {}, debug() {} },
+      db: store.db, tasks: store.tasks, approvals: { gate: async () => { calls.push('gate'); return { allowed: true }; }, audit() {} },
+      recovery: store.recovery, tg: null, provider: null
+    });
+    const tool = require('../src/tools/python');
+    const out = await agent.executeTool({ tool, args: { code: 'print(1)' }, task: { id: taskId, audience: 'owner' }, chatId: '111', counters: { calls: new Map(), toolCalls: 0, toolOk: 0 }, stepIndex: 0 });
+    assert.strictEqual(calls.length, 0, 'البوابة اتنادت تاني بعد رفض: ' + JSON.stringify(calls));
+    assert.ok(out && out.blocked && out.blockedReason === 'declined', 'الرفض مامنعش الطلب التاني: ' + JSON.stringify(out));
+    store.db.close();
+  });
+
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';

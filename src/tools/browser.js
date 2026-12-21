@@ -9,6 +9,7 @@ const typing = require('../browser/typing');
 const imageLib = require('../browser/image');
 const dom = require('../browser/dom');
 const hosts = require('../security/hosts');
+const preview = require('../sites/preview');
 const { resolveSafe, ensureDir } = require('../security/sandbox');
 const { truncate } = require('../utils/text');
 const { scopeOf, assertScope } = require('../state/chat-state');
@@ -69,8 +70,11 @@ async function browserDownload(args, ctx) {
     // الحدث بييجي قبل ما نسمعه ويضيع.
     const trigger = async () => {
       if (args.url) {
-        const verdict = hosts.checkUrl(args.url, { allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || [] });
-        if (!verdict.ok) throw new Error(`مش هفتح الرابط: ${verdict.reason}`);
+        if (!preview.isPreviewUrl(args.url)) {
+          if (preview.isLoopbackUrl(args.url)) throw new Error('مش هفتح الرابط: العنوان ده على الجهاز نفسه، والمحلي لمعاينات المشاريع بس.');
+          const verdict = hosts.checkUrl(args.url, { allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || [] });
+          if (!verdict.ok) throw new Error(`مش هفتح الرابط: ${verdict.reason}`);
+        }
         await page.goto(args.url, { waitUntil: 'domcontentloaded', timeout });
         return;
       }
@@ -130,8 +134,18 @@ async function browserDownload(args, ctx) {
 async function openUrl(args, ctx) {
   // الرابط جاي من الموديل، والموديل بيقرا من صفحات. فبنتحقق منه قبل أي تنقل:
   // http/https بس، والنطاق لازم يكون مسموح لو صاحبك حدد قايمة.
-  const verdict = hosts.checkUrl(args.url, { allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || [] });
-  if (!verdict.ok) return `مش هفتح الرابط: ${verdict.reason}`;
+  // معاينة مشروع فتحناها إحنا: الصفحة اللي الموديل بناها. البورت لازم يكون
+  // بورت معاينة شغال، مش أي عنوان محلي.
+  // القرار النهائي عند hosts: هو اللي عنده استثناء المنفذ اللي العملية دي
+  // فتحته (معاينة مشروع أو سيرفر فيكستشر). preview.isPreviewUrl بتسأله بدل
+  // ما تكون هي الحكم، عشان مايبقاش فيه شكلين للاستثناء.
+  const verdict = hosts.checkDestination(args.url, { allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || [] });
+  if (!verdict.ok) {
+    if (preview.isLoopbackUrl(args.url)) {
+      return 'مش هفتح الرابط: العنوان ده على الجهاز نفسه. المحلي مفتوح لمنفذ فتحته العملية دي بنفسها (معاينة مشروع أو فيكستشر)، ومش لأي خدمة تانية.';
+    }
+    return `مش هفتح الرابط: ${verdict.reason}`;
+  }
   try {
     const session = await sessionFor(args, ctx);
     const page = session.page;

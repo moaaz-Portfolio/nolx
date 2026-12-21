@@ -18,6 +18,10 @@ module.exports = {
     },
     required: ['code']
   },
+  // القدرة بتتقرا من نفس الإعداد اللي المنفّذ بيقرا منه: أداة مقفولة بتترفض
+  // قبل أي طلب موافقة، مش بعده.
+  available: (ctx) => !!(ctx && ctx.config && ctx.config.python && ctx.config.python.enabled),
+  unavailable: () => 'تنفيذ Python مقفول في النسخة دي. مش هطلب موافقة على حاجة مش هقدر أنفذها، ومقدرش أشغّل كود على جهازك دلوقتي.',
   async handler(args, ctx) {
     if (!ctx.config.python.enabled) {
       return 'تنفيذ Python مقفول. لازم تفتحه من .env (PYTHON_ENABLED=1) قبل الاستخدام.';

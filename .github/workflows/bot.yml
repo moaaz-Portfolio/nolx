@@ -144,6 +144,9 @@ jobs:
           BROWSER_CHANNEL: ''
           BROWSER_ARGS: '--no-sandbox,--disable-dev-shm-usage,--disable-gpu,--disk-cache-dir=/tmp/nolx-cache'
           DB_PATH: data/nolx.db
+          # تنفيذ Python مفتوح لصاحب الحساب بس: العضو في الجروب سقفه ٠ ومش
+          # بيوصله run_python أصلاً (security/audience). SHELL_ENABLED لسه مقفول.
+          PYTHON_ENABLED: '1'
           BROWSER_SESSIONS_DIR: profiles
           LOG_LEVEL: info
           # ساعة صاحب البوت، مش ساعة السيرفر: الجدولة والمنبهات بتتحسب بيها

@@ -222,9 +222,15 @@ async function startFakeModel(script = []) {
     if (firstMsg.includes('بتقرر شكل الرد') || isWithdrawCall) {
       state.decisions = state.decisions || [];
       state.decisions.push(json.messages);
-      const decided = state.decisionReply
-        ? await state.decisionReply(json.messages)
-        : { role: 'assistant', content: isWithdrawCall ? '{"withdraw":false}' : '{"mode":"text","why":"fake"}' };
+      // الرد الافتراضي ده مش قرار: مفيش موديل قرر حاجة. بيعدّ نفسه عشان أي
+      // هارنس بيطبع نتيجة يعرف يقول كام قرار منها وهمي، بدل ما يطبع رقم
+      // شكله قياس وهو مبني على سطر ثابت.
+      let decided;
+      if (state.decisionReply) decided = await state.decisionReply(json.messages);
+      else {
+        state.fakeDecisions = (state.fakeDecisions || 0) + 1;
+        decided = { role: 'assistant', content: isWithdrawCall ? '{"withdraw":false}' : '{"mode":"text","why":"fake"}' };
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       state.decisionRequests = (state.decisionRequests || 0) + 1;
       return res.end(JSON.stringify({

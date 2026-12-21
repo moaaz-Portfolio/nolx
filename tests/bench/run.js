@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const { CASES, CATEGORIES } = require('./cases');
+const { instrument } = require('./harness');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const CASE_TIMEOUT_MS = Number(process.env.BENCH_CASE_TIMEOUT_MS || 120000);
@@ -140,8 +141,10 @@ async function main() {
   }
   const scoredRuns = runs.map(score);
   const stable = scoredRuns.every((s) => s.overall === scoredRuns[0].overall);
+  const tool = instrument();
   const payload = {
     commit: commit(),
+    instrument: tool,
     overall: scoredRuns[0].overall,
     passed: scoredRuns[0].passed,
     total: scoredRuns[0].total,
@@ -152,34 +155,48 @@ async function main() {
     overalls: scoredRuns.map((s) => s.overall)
   };
 
-  if (args.out) fs.writeFileSync(args.out, JSON.stringify(payload, null, 1));
-
-  // رقم مش موجود مينفعش يبان رقم كويس. الحالات اللي مش مقاسة بتتحسب هنا،
-  // والخروج بيبقى فشل لو مفيش أي حاجة اتقاست أو لو التسجيل بقى قديم.
+  // رقم مش موجود مينفعش يبان رقم كويس. المجموعة ثابتة، فالحالات اللي مش
+  // مقاسة بتخلي الرقم مش رقم: نسبة على ١٠ حالات مش زي نسبة على ١٢، ومقارنة
+  // الاتنين ببعض كدبة. عشان كده أي حالة مش مقاسة = مفيش رقم، ولا حتى رقم
+  // جزئي في الجدول أو في الـJSON.
   const unscoredCount = runs[0].filter((r) => r.unscored).length;
   const scoredCount = runs[0].length - unscoredCount;
   const stale = runs[0].some((r) => r.stale);
   payload.unscored = unscoredCount;
   payload.scored = scoredCount;
   payload.stale = stale;
+  if (unscoredCount) {
+    payload.overall = null;
+    payload.passed = null;
+    payload.categories = null;
+  }
+
+  if (args.out) fs.writeFileSync(args.out, JSON.stringify(payload, null, 1));
+
+  const header = () => {
+    console.log(`\nمقياس nolx — الـcommit ${payload.commit}`);
+    console.log(`الأداة: موديل ${tool.model || '؟'} (البوت: ${tool.bot_model || '؟'})، تعليمات reply-mode ${tool.prompt_sha || '؟'}، تسجيل ${tool.decisions_sha || 'مفيش'}${tool.decisions_at ? ' من ' + tool.decisions_at : ''}`);
+  };
 
   if (args.json) {
     console.log(JSON.stringify(payload, null, 1));
+  } else if (unscoredCount) {
+    header();
+    console.log(`مفيش رقم: ${unscoredCount} من ${runs[0].length} حالة مش مقاسة.`);
   } else {
-    console.log(`\nمقياس nolx — الـcommit ${payload.commit}`);
+    header();
     console.log(table(runs[0], scoredRuns[0]));
     if (repeat > 1) console.log(`\nتكرار ${repeat} مرات: ${payload.overalls.join(' / ')} — ${stable ? 'الرقم ثابت' : 'الرقم اتغير بين التشغيلين'}`);
-    if (unscoredCount) console.log(`مش مقاسة: ${unscoredCount} من ${runs[0].length} — الرقم فوق محسوب على ${scoredCount} حالة بس.`);
     console.log('');
   }
 
-  if (scoredCount === 0) {
-    console.error(stale
-      ? `فشل: تسجيل قرار الرد قديم (الموديل أو نص التعليمات اتغير) — صفر حالة اتقاست.`
-      : `فشل: مفيش أي حالة اتقاست (${unscoredCount} مش مقاسة). مفيش رقم يعني مفيش نجاح.`);
+  if (unscoredCount > 0) {
+    console.error(scoredCount === 0
+      ? `فشل: مفيش أي حالة اتقاست (${unscoredCount} مش مقاسة). مفيش رقم يعني مفيش نجاح.`
+      : `فشل: ${unscoredCount} من ${runs[0].length} حالة مش مقاسة${stale ? ' (التسجيل قديم)' : ''}. الرقم مش رقم لو المجموعة ناقصة.`);
+    for (const r of runs[0].filter((x) => x.unscored)) console.error(`  · ${r.id} — ${r.unscored}`);
     process.exit(3);
   }
-  if (stale && scoredCount === 0) process.exit(4);
   process.exit(0);
 }
 

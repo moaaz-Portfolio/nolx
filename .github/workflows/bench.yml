@@ -29,10 +29,22 @@ jobs:
           node-version: '22'
       - name: install deps
         run: npm install --no-audit --no-fund --omit=optional
+      - name: read the model the bot runs
+        # الموديل بيتقرا من bot.yml نفسه، مش من متغير تاني. قبل كده كان فيه
+        # BENCH_MODEL_NAME، والاتنين اختلفوا مرة: التسجيل كان بيقع (exit 2)،
+        # والأخطر إنه كان ممكن ينجح على موديل البوت مش شغال عليه، والرقم
+        # يبقى بيوصف موديل مش موجود. مصدر واحد، ومفيش اتنين يتعارضوا.
+        run: |
+          MODEL=$(sed -n 's/^[[:space:]]*MODEL_NAME:[[:space:]]*//p' .github/workflows/bot.yml | head -1 | tr -d "'\"")
+          if [ -z "$MODEL" ]; then
+            echo "::error::مش لاقي MODEL_NAME في .github/workflows/bot.yml"
+            exit 1
+          fi
+          echo "MODEL_NAME=$MODEL" >> "$GITHUB_ENV"
+          echo "التسجيل هيتعمل على موديل البوت: $MODEL"
       - name: record reply-mode decisions
         env:
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
-          MODEL_NAME: ${{ vars.BENCH_MODEL_NAME || 'gemini-3.8-flash' }}
           MODEL_BASE_URL: ${{ vars.BENCH_MODEL_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
           BENCH_RECORD: '1'
         run: node tests/bench/record-decisions.js
@@ -58,7 +70,8 @@ jobs:
       - name: install deps
         run: npm install --no-audit --no-fund --omit=optional
       - name: score
-        run: node tests/bench/run.js --out bench.json
+        # مرتين ورا بعض: الرقم لازم يطلع نفسه. رقم بيتغير بين تشغيلين مش رقم.
+        run: node tests/bench/run.js --out bench.json --repeat 2
       - name: upload the score
         uses: actions/upload-artifact@v4
         with:

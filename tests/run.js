@@ -7906,6 +7906,118 @@ module.exports = {
     assert.strictEqual(byText['و'].proven, true, 'ادعاء إرسال حقيقي بحقل message_id ما اتحققش');
   });
 
+  // ------------------------------------------------------------ المقياس الثابت
+  // المقياس (tests/bench) مش جزء من السويت: هو أداة بتطلع رقم، والسويت بتحمي
+  // الأداة نفسها — إن حالاتها من كلامه، وإن التسجيل بيتسجل فعلًا، وإن القرار
+  // المسجّل على سؤال تاني مبيتحسبش.
+  await test('٢٢٤. المقياس: كل حالة منسوخة من رسالة حقيقية، والمركّب معلّم وموصوف', async () => {
+    const { CASES } = require('./bench/cases');
+    const fixture = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests', 'fixtures', 'replay', 'messages.json'), 'utf8'));
+    const bad = [];
+    for (const c of CASES) {
+      const idx = (c.source && c.source.fixture) || [];
+      if (!idx.length) { bad.push(`${c.id}: مفيش source.fixture`); continue; }
+      const texts = idx.map((i) => (fixture[i] ? fixture[i].text : null));
+      if (texts.some((t) => typeof t !== 'string')) { bad.push(`${c.id}: رقم رسالة مش موجود في الـfixture`); continue; }
+      const verbatim = texts.includes(c.text);
+      if (!verbatim && !c.source.composed) bad.push(`${c.id}: النص مش منسوخ من ${idx.join(',')} ومش معلّم composed`);
+      if (!verbatim && c.source.composed && !String(c.source.note || '').trim()) bad.push(`${c.id}: مركّب من غير ملاحظة تقول إيه جاي من فين`);
+      if (c.answer && !texts.includes(c.answer)) bad.push(`${c.id}: الإجابة مش منسوخة من ${idx.join(',')}`);
+      if (c.followup && !texts.includes(c.followup)) bad.push(`${c.id}: المتابعة مش منسوخة من ${idx.join(',')}`);
+    }
+    assert.deepStrictEqual(bad, [], 'حالات مش منسوخة من كلامه: ' + bad.join(' | '));
+  });
+
+  await test('٢٢٥. الـCI بيسجّل بموديل البوت: مفيش موديل تاني في bench.yml', async () => {
+    const yml = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'bench.yml'), 'utf8');
+    assert.ok(!/vars\.BENCH_MODEL_NAME/.test(yml), 'bench.yml لسه بياخد الموديل من متغير تاني (vars.BENCH_MODEL_NAME) — مصدرين يتعارضوا');
+    assert.ok(!/MODEL_NAME:\s*['"]?gemini-/.test(yml), 'bench.yml فيه موديل مكتوب بالحرف — هيفضل زي ما هو لو البوت اتحرك');
+    assert.ok(/\.github\/workflows\/bot\.yml/.test(yml), 'bench.yml مش بيقرا الموديل من bot.yml');
+    assert.ok(/GITHUB_ENV/.test(yml), 'الموديل المقروء مش بيتحط في بيئة الخطوة اللي بعده');
+  });
+
+  await test('٢٢٦. التسجيل بيسجّل فعلًا، وإعادة التشغيل بتقرا القرار، وقرار على سؤال تاني مبيتحسبش', async () => {
+    const { botModel, replyModePromptSha } = require('./bench/harness');
+    const rec = await fakes.startFakeModel([]);
+    const dir = tmpdir('bench-dec-');
+    const decisionsPath = path.join(dir, 'decisions.json');
+    const runCase = (extra) => new Promise((resolve) => {
+      const child = spawn(process.execPath, [path.join(ROOT, 'tests', 'bench', 'case.js'), '--id', 'price-not-invented'], {
+        env: { ...process.env, BENCH_RECORD: '', BENCH_DECISIONS: decisionsPath, ...extra },
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', (d) => { out += d.toString(); });
+      child.stderr.on('data', (d) => { err += d.toString(); });
+      child.on('close', () => {
+        const line = out.trim().split('\n').pop();
+        try { resolve(JSON.parse(line)); } catch (_) { resolve({ parse_error: true, out, err }); }
+      });
+    });
+
+    try {
+      const recorded = await runCase({
+        BENCH_RECORD: '1', MODEL_API_KEY: 'test-key', MODEL_NAME: 'gemini-3.8-flash', MODEL_BASE_URL: rec.baseUrl
+      });
+      assert.ok(recorded.recorded && recorded.recorded.length, 'التسجيل ما سجّلش ولا قرار: ' + JSON.stringify(recorded).slice(0, 300));
+      assert.ok(recorded.recorded.every((r) => r.request_sha && r.content), 'قرار مسجّل من غير بصمة سؤال');
+
+      const payload = {
+        model: botModel(), bot_model: botModel(), base_url: 'fake',
+        prompt_sha: replyModePromptSha(), recorded_at: new Date().toISOString(),
+        cases: { 'price-not-invented': recorded.recorded }
+      };
+      fs.writeFileSync(decisionsPath, JSON.stringify(payload));
+
+      const replayed = await runCase({});
+      assert.strictEqual(replayed.unscored || null, null, 'إعادة التشغيل مش لاقية القرار المسجّل: ' + replayed.unscored);
+
+      payload.cases['price-not-invented'][0].request_sha = 'deadbeefdeadbeef';
+      fs.writeFileSync(decisionsPath, JSON.stringify(payload));
+      const tampered = await runCase({});
+      assert.ok(/سؤال تاني/.test(String(tampered.unscored || '')), 'قرار مسجّل على سؤال تاني اتحسب قرار الحالة: ' + tampered.unscored);
+    } finally {
+      try { await rec.close(); } catch (_) {}
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+    }
+  });
+
+  await test('٢٢٧. التسجيل بيرفض موديل غير موديل البوت، وبيكتب ملف فيه قرارات', async () => {
+    const { botModel } = require('./bench/harness');
+    const rec = await fakes.startFakeModel([]);
+    const dir = tmpdir('bench-rec-');
+    const decisionsPath = path.join(dir, 'decisions.json');
+    const runRec = (extra) => new Promise((resolve) => {
+      const child = spawn(process.execPath, [path.join(ROOT, 'tests', 'bench', 'record-decisions.js'), '--only', 'price-not-invented'], {
+        env: {
+          ...process.env,
+          MODEL_API_KEY: 'test-key', MODEL_NAME: botModel(), MODEL_BASE_URL: rec.baseUrl,
+          BENCH_DECISIONS: decisionsPath, ...extra
+        },
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      let err = '';
+      child.stderr.on('data', (d) => { err += d.toString(); });
+      child.on('close', (code) => resolve({ code, err }));
+    });
+
+    try {
+      const wrong = await runRec({ MODEL_NAME: 'gemini-3.5-flash-lite' });
+      assert.strictEqual(wrong.code, 2, 'التسجيل قبل موديل مش موديل البوت (code ' + wrong.code + '): ' + wrong.err.split('\n')[0]);
+      assert.ok(!fs.existsSync(decisionsPath), 'التسجيل كتب ملف وهو رافض الموديل');
+
+      const ok = await runRec({});
+      assert.strictEqual(ok.code, 0, 'التسجيل وقع: ' + ok.err.split('\n').slice(-2).join(' '));
+      const payload = JSON.parse(fs.readFileSync(decisionsPath, 'utf8'));
+      assert.strictEqual(payload.model, botModel(), 'الملف مكتوب بموديل غير موديل البوت');
+      assert.ok(payload.cases['price-not-invented'] && payload.cases['price-not-invented'].length, 'الملف اتكتب من غير قرارات');
+    } finally {
+      try { await rec.close(); } catch (_) {}
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+    }
+  });
+
 
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;

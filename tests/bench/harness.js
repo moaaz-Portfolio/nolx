@@ -62,7 +62,7 @@ function makeChannel(log) {
 // ------------------------------------------------------------------ الإقلاع
 // files: { 'name.md': 'محتوى' } بتتكتب في مجلد المخرجات قبل الإقلاع، عشان
 // read_file/list_files يلاقوها. ده "رف المصادر" اللي الموديل بيقرا منه بدل النت.
-async function boot({ modelScript, env: extraEnv = {}, files = {}, chat = '111', dbFile = null, caseId = null } = {}) {
+async function boot({ modelScript, env: extraEnv = {}, files = {}, chat = '111', dbFile = null, caseId = null, recordDecision = null } = {}) {
   const model = await fakes.startFakeModel(modelScript || [{ role: 'assistant', content: 'تمام.' }]);
   // قرار الرد (reply-mode) طلب موديل تاني، والسيرفر الوهمي بيعتذر عنه برد
   // افتراضي {"mode":"text","why":"fake"} لو محدش حدد قرار. القرار ده معنى،
@@ -71,8 +71,16 @@ async function boot({ modelScript, env: extraEnv = {}, files = {}, chat = '111',
   if (caseId) {
     const decisions = loadDecisions();
     let turn = 0;
-    model.state.decisionReply = async () => {
+    // كل قرار رد بيعدي من هنا: تسجيل وإعادة تشغيل. قبل كده التسجيل كان في
+    // wrapModel والمسار ده كان بيحجبه، فالتسجيل كان بيتكتب فاضي (cases:{}).
+    model.state.decisionReply = async (messages) => {
       const index = turn++;
+      const key = `${caseId}#${index}`;
+      const sha = requestSha(messages);
+      if (recordDecision) {
+        const content = await recordDecision({ messages, key, request_sha: sha });
+        return { role: 'assistant', content };
+      }
       const live = replyModePromptSha();
       const liveModel = botModel() || String((config.model && config.model.name) || '');
       const promptStale = !!(decisions && decisions.prompt_sha && live && decisions.prompt_sha !== live);
@@ -80,12 +88,30 @@ async function boot({ modelScript, env: extraEnv = {}, files = {}, chat = '111',
       // ومينفعش تتقاس عليه — حتى لو نص التعليمات زي ما هو.
       const modelStale = !!(decisions && decisions.model && liveModel && decisions.model !== liveModel);
       const recorded = decisions && decisions.cases && decisions.cases[caseId] && decisions.cases[caseId][index];
-      if (recorded && recorded.content && !promptStale && !modelStale) return { role: 'assistant', content: recorded.content };
-      if (promptStale) model.state.benchUnscored = `تسجيل قرار الرد قديم: بصمة التعليمات اتغيرت (${decisions.prompt_sha} → ${live})`;
-      else if (modelStale) model.state.benchUnscored = `تسجيل قرار الرد اتعمل على موديل تاني (${decisions.model}) والموديل الحالي ${liveModel}`;
-      else model.state.benchUnscored = `مفيش قرار رد مسجل للحالة (${caseId}#${index})`;
-      model.state.benchStale = promptStale || modelStale;
-      return { role: 'assistant', content: '{"mode":"text","why":"unscored"}' };
+      // بصمة السؤال: نفس الحالة، نفس النص، نفس التعليمات. القرار المسجّل
+      // إجابة على سؤال بالظبط؛ لو نص الحالة اتغير، الإجابة دي بتاعة سؤال
+      // تاني، ومينفعش تتحسب قرار الحالة الجديدة من غير ما حد ياخد باله.
+      const questionChanged = !!(recorded && recorded.request_sha && recorded.request_sha !== sha);
+      if (recorded && recorded.content && !promptStale && !modelStale && !questionChanged) {
+        return { role: 'assistant', content: recorded.content };
+      }
+      if (!decisions) {
+        model.state.benchUnscored = `مفيش تسجيل قرار رد أصلاً (${path.basename(DECISIONS_PATH)})`;
+        model.state.benchStale = true;
+      } else if (promptStale) {
+        model.state.benchUnscored = `تسجيل قرار الرد قديم: بصمة التعليمات اتغيرت (${decisions.prompt_sha} → ${live})`;
+        model.state.benchStale = true;
+      } else if (modelStale) {
+        model.state.benchUnscored = `تسجيل قرار الرد اتعمل على موديل تاني (${decisions.model}) والموديل الحالي ${liveModel}`;
+        model.state.benchStale = true;
+      } else if (questionChanged) {
+        model.state.benchUnscored = `قرار ${key} مسجّل على سؤال تاني (نص الحالة اتغير بعد التسجيل) — سجّل تاني`;
+        model.state.benchStale = true;
+      } else {
+        model.state.benchUnscored = `مفيش قرار رد مسجل للحالة (${key})`;
+      }
+      // مش قرار: الأرضية هي اللي بتقرر، والحالة معلّمة إنها مش مقاسة.
+      return { role: 'assistant', content: '{"mode":"unscored","why":"unscored"}' };
     };
   }
   const dbPath = dbFile || path.join(tmpdir('bench-db-'), 'nolx.db');
@@ -332,7 +358,31 @@ function verifierReply(messages) {
 // الموديل وبصمة نص التعليمات، عشان لو التعليمات اتغيرت نعرف إن التسجيل بقى
 // قديم بدل ما نقيس موديل قديم من غير ما ناخد بالنا.
 const crypto = require('crypto');
-const DECISIONS_PATH = path.join(__dirname, '..', 'bench', 'decisions.json');
+const DECISIONS_PATH = process.env.BENCH_DECISIONS
+  ? path.resolve(process.env.BENCH_DECISIONS)
+  : path.join(__dirname, '..', 'bench', 'decisions.json');
+
+// بصمة السؤال اللي القرار اترد عليه: الرسايل اللي اتبعتت للموديل زي ما هي.
+function requestSha(messages) {
+  return crypto.createHash('sha256').update(JSON.stringify(messages || [])).digest('hex').slice(0, 16);
+}
+
+function fileSha(file) {
+  try { return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex').slice(0, 16); } catch (_) { return null; }
+}
+
+// هوية الأداة اللي طلعت الرقم: الموديل اللي القرارات مسجّلة عليه، وبصمة
+// تعليمات reply-mode، وبصمة ملف التسجيل. رقم من غير الهوية دي مش رقم.
+function instrument() {
+  const decisions = loadDecisions();
+  return {
+    model: (decisions && decisions.model) || null,
+    bot_model: botModel(),
+    prompt_sha: replyModePromptSha(),
+    decisions_sha: fileSha(DECISIONS_PATH),
+    decisions_at: (decisions && decisions.recorded_at) || null
+  };
+}
 
 function replyModePromptSha() {
   try {
@@ -362,33 +412,14 @@ function isReplyModeAsk(messages) {
   return (messages || []).some((m) => m.role === 'system' && String(m.content).includes('{"intent":"request","answer":"text","emoji":"","why":"سبب قصير"}'));
 }
 
-function wrapModel(model, { caseId = null, record = null } = {}) {
-  const decisions = loadDecisions();
-  let turn = 0;
+// الرد على سؤال المراجع بس. قرار الرد (reply-mode) مش هنا: مساره في boot،
+// عشان التسجيل وإعادة التشغيل يبقوا نسخة واحدة مش نسختين واحدة منهم ميتة.
+function wrapModel(model) {
   return async (ctx) => {
     const messages = (ctx && ctx.messages) || [];
     if (isVerifierAsk(messages)) return verifierReply(messages);
-    if (!isReplyModeAsk(messages)) return model(ctx);
-
-    const index = turn++;
-    const key = `${caseId}#${index}`;
-    const stale = decisions && decisions.prompt_sha && replyModePromptSha() && decisions.prompt_sha !== replyModePromptSha();
-    const recorded = decisions && decisions.cases && decisions.cases[caseId] && decisions.cases[caseId][index];
-
-    if (record) {
-      const content = await record({ messages, key });
-      return { role: 'assistant', content };
-    }
-    if (recorded && recorded.content) return { role: 'assistant', content: recorded.content };
-
-    // مفيش قرار مسجل: بنسيب الأرضية تقرر، وبنعلّم الحالة إنها مش مقاسة.
-    if (ctx && ctx.state) {
-      ctx.state.benchUnscored = stale
-        ? `تسجيل قرار الرد قديم: بصمة التعليمات اتغيرت (${decisions.prompt_sha} → ${replyModePromptSha()})`
-        : `مفيش قرار رد مسجل للحالة (${key})`;
-    }
     return model(ctx);
   };
 }
 
-module.exports = { boot, makeChannel, sleep, tmpdir, ROOT, fakes, wrapModel, isVerifierAsk, verifierReply, isReplyModeAsk, loadDecisions, replyModePromptSha, botModel, DECISIONS_PATH };
+module.exports = { boot, makeChannel, sleep, tmpdir, ROOT, fakes, wrapModel, isVerifierAsk, verifierReply, isReplyModeAsk, loadDecisions, replyModePromptSha, botModel, requestSha, fileSha, instrument, DECISIONS_PATH };

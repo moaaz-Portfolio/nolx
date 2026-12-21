@@ -260,6 +260,9 @@ function createAgent(deps) {
     const started = Date.now();
     const ctx = {
       config, logger, db, tasks, task, chatId, tg,
+      // مين بينادي الأداة: صاحب الحساب ولا عضو في جروب. الأدوات اللي بتكتب
+      // ملفات أو بتنزّل من الشبكة بتقرا الدور ده من هنا.
+      role,
       facts: facts,
       cost: cost,
       ask: deps.ask,

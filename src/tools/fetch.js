@@ -4,6 +4,10 @@
 const { htmlToText, truncate } = require('../utils/text');
 const { isPdfBuffer, pdfToText } = require('../utils/pdf');
 const hosts = require('../security/hosts');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { resolveSafe, ensureDir } = require('../security/sandbox');
 
 const BLOCK_PATTERNS = [
   /just a moment/i, /attention required/i, /verify you are human/i, /unusual traffic/i,
@@ -123,6 +127,66 @@ function excerpts(text, find, { radius = 260, max = 5 } = {}) {
   return out;
 }
 
+
+// تنزيل ملف حقيقي من الشبكة: البايتات اللي وصلت هي اللي بتتكتب، وبعدها بتتبعت.
+// قبل كده الموديل كان بيقول "بعتلك الملف" على محتوى من عنده — الملف كان بيتكتب
+// من كلامه هو، مش من الشبكة. المسار ده هو اللي بيخلي الملف ملف.
+const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+
+function safeNameFor(url, filename) {
+  const asked = String(filename == null ? '' : filename).trim();
+  const base = asked || (() => {
+    try {
+      const p = decodeURIComponent(new URL(url).pathname);
+      return path.basename(p) || 'download.bin';
+    } catch (_) { return 'download.bin'; }
+  })();
+  return base.replace(/[\\/:*?"<>|]/g, '_').slice(0, 120) || 'download.bin';
+}
+
+async function saveFromNetwork({ url, filename, allowedHosts = [], outputDir, maxBytes = MAX_DOWNLOAD_BYTES }) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 60000);
+  try {
+    const res = await fetch(url, {
+      redirect: 'follow',
+      signal: controller.signal,
+      // مفيش User-Agent بيقلّد متصفح: W3C نفسها بترد 403 على UA شبه كروم
+      // وبترد 200 على طلب من غير UA. الطلب العادي هو اللي بينزّل الملف.
+      headers: { Accept: '*/*' }
+    });
+    if (res.url && res.url !== url) {
+      const hop = hosts.checkDestination(res.url, { allowedHosts });
+      if (!hop.ok) {
+        const err = new Error(`التحويل اترفض: ${hop.reason}`);
+        err.blocked = true;
+        throw err;
+      }
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const type = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const buf = Buffer.from(await res.arrayBuffer());
+    // السقف بيتقاس على اللي وصل فعلًا، وبنرفض صريح بدل ما نقصّ الملف في السكوت.
+    if (buf.length > maxBytes) {
+      const err = new Error(`الملف أكبر من السقف: ${buf.length} بايت (الحد ${maxBytes})`);
+      err.tooBig = true;
+      throw err;
+    }
+    if (!buf.length) {
+      const err = new Error('الرد فاضي — مفيش بايتات تنزل');
+      err.empty = true;
+      throw err;
+    }
+    const target = resolveSafe(outputDir, safeNameFor(url, filename));
+    ensureDir(path.dirname(target));
+    fs.writeFileSync(target, buf);
+    const digest = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
+    return { path: target, bytes: buf.length, type: type || 'غير معروف', sha: digest, buf };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 module.exports = {
   name: 'read_url',
   // قراءة صفحة بس: قراءة من غير حساب ولا ملف — عشان كده متاحة لعضو في الجروب كمان.
@@ -134,7 +198,9 @@ module.exports = {
     properties: {
       url: { type: 'string', description: 'رابط الصفحة (http أو https)', minLength: 8, maxLength: 2000 },
       max_chars: { type: 'integer', description: 'أقصى عدد حروف. الحد الفعلي بيحدده إعداد TOOL_RESULT_MAX_CHARS (افتراضي 4000) — أي رقم أكبر بيتقص لنفس السقف، والنتيجة بتقولك الحجم الكامل', minimum: 500, maximum: 20000 },
-      find: { type: 'string', maxLength: 300, description: 'كلمة أو رقم أو أكتر (بينهم فاصلة) بتدور عليهم جوه الصفحة أو الملف، وبترجع مقاطع حواليهم. استخدمها في PDF أو صفحة طويلة بدل ما تقرا أولها بس.' }
+      find: { type: 'string', maxLength: 300, description: 'كلمة أو رقم أو أكتر (بينهم فاصلة) بتدور عليهم جوه الصفحة أو الملف، وبترجع مقاطع حواليهم. استخدمها في PDF أو صفحة طويلة بدل ما تقرا أولها بس.' },
+      save: { type: 'boolean', description: 'نزّل الملف نفسه (بايتاته زي ما هي) وابعته لصاحبك كمستند. استخدمها لما المطلوب ملف (PDF، صورة، zip، صوت) مش نص يتقرا.' },
+      filename: { type: 'string', maxLength: 120, description: 'اسم الملف اللي هيتحفظ بيه. لو مفيش، بناخده من الرابط.' }
     },
     required: ['url']
   },
@@ -151,6 +217,30 @@ module.exports = {
       allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || []
     });
     if (!gate.ok) return `مش هفتح الرابط ده: ${gate.reason}`;
+
+    // تنزيل: الملف بيتكتب من بايتات الشبكة، ومش بيتبعت كلام. لو فشل، بنقول
+    // السبب وبنرجع — مفيش ملف بديل من عند الموديل.
+    if (args.save) {
+      // التنزيل بيكتب ملف على الجهاز: ده مش قراءة، فمش لعضو في جروب. الأدوات
+      // المسموحة للعضو (read_url وweb_search) مفتوحة بالقراءة بس، والكتابة
+      // محتاجة إن اللي بيطلبها صاحب الحساب.
+      if (ctx.role && ctx.role !== 'owner') return 'التنزيل مش متاح للعضو ده: بيحتاج صاحب الحساب.';
+      try {
+        const saved = await saveFromNetwork({
+          url: url.toString(),
+          filename: args.filename,
+          allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || [],
+          outputDir: ctx.config.storage.output,
+          maxBytes: Number((ctx.config.limits && ctx.config.limits.maxDownloadBytes) || MAX_DOWNLOAD_BYTES)
+        });
+        return {
+          text: `نزّلت الملف: ${path.basename(saved.path)} — ${saved.bytes} بايت، النوع ${saved.type}، بصمة ${saved.sha}. الملف في ${saved.path} وبعته لصاحبك.`,
+          documents: [saved.path]
+        };
+      } catch (err) {
+        return `مقدرتش أنزّل الملف: ${err.message}. مفيش ملف اتبعت.`;
+      }
+    }
 
     // سقف واحد للاتنين: اللي الأداة بترجعه واللي الموديل بيشوفه. لو الحد
     // الأعلى في الإعدادات أصغر من اللي الموديل طلبه، بنقول له كده صريح.

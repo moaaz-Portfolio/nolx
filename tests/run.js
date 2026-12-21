@@ -8458,7 +8458,9 @@ module.exports = {
     // وبعد project_screenshot وproject_read وproject_check (٤٨ أداة):
     // 14944 و32538 — كل واحدة بسطرها من الـschema ووصف سطر واحد، والزيادة
     // كلها من الأدوات نفسها.
-    assert.ok(prompt.length < 15100, 'البرومبت كبر: ' + prompt.length + ' حرف');
+    // وبعد سطر حدود الجدولة (البوت بيتشغّل يدوي، فالتذكير بيوصل طول ما هو شغال):
+    // 15174 — الزيادة من نفس السطر، والحد اترفع على المقاس.
+    assert.ok(prompt.length < 15200, 'البرومبت كبر: ' + prompt.length + ' حرف');
     assert.ok(toolsJson.length < 32800, 'تعريفات الأدوات كبرت: ' + toolsJson.length + ' حرف');
     debugBag.push(`prompt=${prompt.length} chars, tools=${toolsJson.length} chars`);
   });

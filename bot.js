@@ -673,6 +673,10 @@ async function main() {
       const busy = Number((db.get("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('running','waiting','paused','blocked','interrupted')") || {}).n || 0)
         + Number((db.get("SELECT COUNT(*) AS n FROM jobs WHERE status IN ('queued','running','waiting_on_user','blocked')") || {}).n || 0);
       if (busy) return;
+      // تذكير مستحق جوه النافذة: مابنقفلش قبله. التذكيرات بتتنفذ جوه العملية،
+      // فقفل قبلها معناه إنها تتبلع في السكوت.
+      const due = Number((db.get("SELECT COUNT(*) AS n FROM scheduled_tasks WHERE status = 'pending' AND run_at <= ?", [new Date(Date.now() + IDLE_EXIT_MINUTES * 60000).toISOString()]) || {}).n || 0);
+      if (due) return;
     } catch (_) { return; }
     logger.info(`خرجت للسكون: مفيش رسالة بقالي ${IDLE_EXIT_MINUTES} دقيقة — بحفظ الحالة وبقفل`);
     shutdown().catch(() => process.exit(0));

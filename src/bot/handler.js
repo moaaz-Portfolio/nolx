@@ -394,9 +394,33 @@ function createHandler({
     // الطلب: "موافق 12". خطر 3 مش بيتنفذ بالكلمة لوحدها.
     // الموافقة ممكن تيجي جوّه جملة: "تمام يا نولكس، موافق 12". بنقبلها بس لو
     // فيه طلب مفتوح بالرقم ده فعلاً — والرقم هو اللي بيختار الصف.
-    const inSentence = /(?:^|\s)(موافق|موافقه|موافقة|رفض)\s*#?(\d{1,9})(?=\s|$|[.!،,؟?])/i.exec(text);
+    // نفي قبل كلمة الموافقة = رفض، مش موافقة: «مش موافق 1» مش «موافق 1».
+    // قاعدة أمان: الموافقة بتفتح فعل خطر عالي.
+    // الأرقام العربية بتتحول لاتينية قبل القراءة: «مش موافق ١٢» كان بيتقري
+    // «موافق» ويوافق، لأن \d مش بيمسك ١٢.
+    const approvalText = require('../ai/arabic').toLatinDigits(text);
+    const NEGATED = /(?:^|\s)(مش|ما|مابت|لا|غير|not|never)\s+(موافق|موافقه|موافقة|رفض)\s*#?(\d{1,9})?/i;
+    if (NEGATED.test(approvalText)) {
+      const idm = NEGATED.exec(approvalText);
+      const wanted = idm && idm[3] ? Number(idm[3]) : null;
+      const pendingRow = wanted
+        ? db.get(`SELECT * FROM approvals WHERE chat_id = ? AND id = ? AND status = 'pending'`, [chatId, wanted])
+        : db.get(`SELECT * FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [chatId]);
+      if (pendingRow) {
+        let res = null;
+        try { res = approvals.decide(pendingRow.id, 'no', 'owner'); } catch (e) { logger.warn('approval decide failed: ' + e.message); }
+        if (res && res.ok) {
+          human.resolve(`approval:${pendingRow.id}`, 'no');
+          await channels.sendMessage(chatId, copy.chat.approvalRefused);
+          return { handled: 'approval_refused', approvalId: pendingRow.id };
+        }
+      }
+      await channels.sendMessage(chatId, copy.chat.approvalNone || 'مفيش طلب موافقة مستني ردك دلوقتي.');
+      return { handled: 'approval_negated', approvalId: pendingRow ? pendingRow.id : null };
+    }
+    const inSentence = /(?:^|\s)(موافق|موافقه|موافقة|رفض)\s*#?(\d{1,9})(?=\s|$|[.!،,؟?])/i.exec(approvalText);
     const approvalWord = inSentence
-      || /^(موافق|موافقه|موافقة|رفض)\s*#?(\d{1,9})?$/i.exec(text);
+      || /^(موافق|موافقه|موافقة|رفض)\s*#?(\d{1,9})?$/i.exec(approvalText);
     if (approvalWord) {
       // لو الكلمة جت مع رقم: الصف هو الرقم ده بالظبط. غير كده: آخر طلب مفتوح.
       const wantedId = approvalWord[2] ? Number(approvalWord[2]) : null;
@@ -653,6 +677,9 @@ function createHandler({
         const forced = decision.source === 'structural' && !decision.modelIntent;
         let intent = decision.intent || '';
         if ((!intent || forced) && isCasual(text)) intent = 'chat';
+        // تصنيف «كلام» على رسالة مش كلام وهو شغال = تعليمة ضاعت. رسالة في
+        // مهمة شغالة ومش كلام عادي بتتحول تعليمة على نفس المهمة، مش رد كلام.
+        if (intent === 'chat' && !isCasual(text)) intent = 'correct';
         // سؤال عن الشغل الشغال: بيتجاوب من حالة المهمة نفسها، مش إقرار طابور.
         if (intent === 'status') {
           await channels.sendMessage(chatId, statusLine(running));
@@ -697,6 +724,11 @@ function createHandler({
     // كانت بتعمل صف مهمة — «تمام» و«ازيك» بقوا مهام، وهو ده اللي بيشتكي منه.
     // خبر وحش مستثنى: القرار بيتحول لكلام بالقصد، والرد عليه محتاج المسار
     // الكامل مش سطر كلام عادي. القاعدة أمان، مش تفضيل.
+    // سؤال حالة ومفيش شغل شغال: الحقيقة إن مفيش حاجة شغالة، مش مهمة جديدة
+    // هدفها السؤال نفسه.
+    // الحالة ومفيش شغل شغال: بنرد بالحقيقة بس لو الرسالة سؤال حالة بجد حسب
+    // الأرضية المسجّلة (looksLikeStatusQuestion). القرار لوحده مش كفاية —
+    // كان بيسحب رسايل عادية ويجاوبها «مفيش حاجة شغالة» بدل رد الموديل.
     if (decision.intent === 'chat' && decision.kind !== 'bad_news') {
       await replyChat({ chatId, text, conversationId: conversation.id, chat, role });
       return { handled: 'chat', source: decision.source };

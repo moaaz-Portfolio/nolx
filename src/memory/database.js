@@ -165,6 +165,41 @@ CREATE TABLE IF NOT EXISTS tool_results (
   created_at TEXT NOT NULL
 );
 
+-- ملفات المهام: كل ملف مهمة كتبته واتبع بيتسجل هنا بصف — المسار والحجم
+-- والمهمة والاستدعاء اللي عمله. المحادثة بتتقص مع الوقت، والصف ده بيفضل
+-- بعد إعادة التشغيل، فالسؤال «علمت الموقع ولا لسه؟» بيتجاوب من السجل مش من
+-- الذاكرة الضايعة.
+CREATE TABLE IF NOT EXISTS task_artifacts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  task_id INTEGER,
+  tool_call_id INTEGER,
+  tool_name TEXT,
+  kind TEXT NOT NULL DEFAULT 'document',
+  path TEXT NOT NULL,
+  bytes INTEGER,
+  label TEXT,
+  message_id TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_artifacts_chat ON task_artifacts(chat_id, id);
+CREATE INDEX IF NOT EXISTS idx_artifacts_task ON task_artifacts(task_id);
+
+-- حالة المشروع: آخر خطوة نجحت، آخر بناء، آخر لقطة. بتتكتب بعد كل خطوة عشان
+-- «كمّل الموقع» بعد أي قطع يلاقي المشروع واقف فين من الصفوف، مش من ذاكرة
+-- محادثة ضاعت مع العملية.
+CREATE TABLE IF NOT EXISTS project_state (
+  project TEXT PRIMARY KEY,
+  chat_id TEXT,
+  step TEXT,
+  status TEXT,
+  detail TEXT,
+  last_build_exit INTEGER,
+  last_screenshot TEXT,
+  updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS memory_records (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   key TEXT NOT NULL,
@@ -429,6 +464,14 @@ function migrate(db) {
   // ملف (صورة/مستند) بيتفتح في الشات مع رسالة الشغل: الشغل اللي مش قادر
   // يبعت على قناته بنفسه بيسيبه هنا والمضيف بيبعته.
   addColumn('job_messages', 'media_path TEXT');
+  // سجل الملفات: الهجرة بتضيف الأعمدة الناقصة لو الجدول اتوجد من نسخة أقدم
+  // أو من فرع تاني بنفس الاسم وأعمدة أقل.
+  addColumn('task_artifacts', 'tool_call_id INTEGER');
+  addColumn('task_artifacts', 'tool_name TEXT');
+  addColumn('task_artifacts', 'kind TEXT NOT NULL DEFAULT \'document\'');
+  addColumn('task_artifacts', 'bytes INTEGER');
+  addColumn('task_artifacts', 'label TEXT');
+  addColumn('task_artifacts', 'message_id TEXT');
 }
 
 // فحص سريع للقاعدة قبل ما نشتغل عليها. quick_check بيرجع 'ok' لو كل حاجة

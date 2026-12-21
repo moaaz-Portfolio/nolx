@@ -4,6 +4,7 @@
 const { htmlToText, truncate } = require('../utils/text');
 const { isPdfBuffer, pdfToText } = require('../utils/pdf');
 const hosts = require('../security/hosts');
+const preview = require('../sites/preview');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -253,11 +254,16 @@ module.exports = {
       return `الرابط مش صالح: ${args.url}`;
     }
     if (!/^https?:$/.test(url.protocol)) return 'الروابط المدعومة http و https بس.';
-    // نفس بوابة browser_open: القايمة المسموحة + منع العناوين الداخلية
-    const gate = hosts.checkDestination(url.toString(), {
-      allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || []
-    });
-    if (!gate.ok) return `مش هفتح الرابط ده: ${gate.reason}`;
+    // معاينة مشروع فتحناها إحنا في العملية دي: الصفحة اللي الموديل بناها بنفسه.
+    // المسموح هو بورت معاينة شغال، مش أي عنوان محلي — الباقي بيفضل مرفوض.
+    const ownPreview = preview.isPreviewUrl(url.toString());
+    if (!ownPreview) {
+      // نفس بوابة browser_open: القايمة المسموحة + منع العناوين الداخلية
+      const gate = hosts.checkDestination(url.toString(), {
+        allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || []
+      });
+      if (!gate.ok) return `مش هفتح الرابط ده: ${gate.reason}`;
+    }
 
     // تنزيل: الملف بيتكتب من بايتات الشبكة، ومش بيتبعت كلام. لو فشل، بنقول
     // السبب وبنرجع — مفيش ملف بديل من عند الموديل.

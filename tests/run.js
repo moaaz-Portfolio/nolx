@@ -7151,24 +7151,38 @@ module.exports = {
     assert.strictEqual(after.failed - before.failed, 1, 'الفحص الفاشل ما اتحسبش');
     assert.strictEqual(after.scanned - before.scanned + after.failed - before.failed, 2, 'صورة سياق الأطفال اتحسبت');
 
-    // ٤) قاعدة الأطفال بتلاقي الشخص في أي شكل: رقم، LID، أو الاتنين مع بعض.
-    //    اللي بيتسجل رقم، واللي بييجي من واتساب ساعات LID — والمقارنة بالحرف
-    //    كانت بتسيب الحالة اللي القاعدة اتعملت عشانها.
+    // ٤) قاعدة الأطفال بتلاقي الشخص في أي شكل. الشرط ده اتعمل عشان الحالة
+    //    اللي الشكلين فيها مش متطابقين: الإعداد مكتوب بشكل، والرسالة بتوصل
+    //    بشكل تاني. المطابقة بالحرف بتعدّي الحالة المتطابقة بس، وهي مش
+    //    الحالة اللي القاعدة اتعملت عشانها.
     const mk = (cfg) => createImageGuard({
       scorer: async () => { throw new Error('ما ينفعش يتنادى'); },
       config: { imageGuard: cfg }
     });
+    // (أ) الجروب متسجل '123-456@g.us'، والرسالة بتوصل بالرقم المجرد.
     assert.strictEqual(
-      (await mk({ minorSenders: ['201000000001'] }).check('/tmp/x.jpg', { senderJid: '999@lid', senderAlt: '201000000001@s.whatsapp.net' })).action,
-      'skip-minor', 'قاعدة الأطفال ما لقتش الرقم لما وصل LID'
+      (await mk({ minorChats: ['123-456@g.us'] }).check('/tmp/x.jpg', { chatJid: '123456' })).action,
+      'skip-minor', 'الجروب المتسجل «123-456@g.us» ما اتعرفش لما وصل «123456»'
     );
+    // (ب) نفسه، والرسالة بتوصل بشكل الـLID.
     assert.strictEqual(
-      (await mk({ minorSenders: ['999@lid'] }).check('/tmp/x.jpg', { senderJid: '999@lid' })).action,
-      'skip-minor', 'قاعدة الأطفال ما لقتش الـLID نفسه'
+      (await mk({ minorChats: ['123-456@g.us'] }).check('/tmp/x.jpg', { chatJid: '123456@lid' })).action,
+      'skip-minor', 'الجروب المتسجل «123-456@g.us» ما اتعرفش لما وصل «123456@lid»'
     );
+    // (ج) رقم متسجل، والمرسل بيوصل بشكل الـLID بتاعه.
     assert.strictEqual(
-      (await mk({ minorChats: ['123-456@g.us'] }).check('/tmp/x.jpg', { chatAlt: '123-456@g.us' })).action,
-      'skip-minor', 'قاعدة الأطفال ما لقتش الجروب بالشكل التاني'
+      (await mk({ minorSenders: ['201000000001'] }).check('/tmp/x.jpg', { senderJid: '201000000001@lid' })).action,
+      'skip-minor', 'الرقم المتسجل ما اتعرفش لما وصل LID بنفس الرقم'
+    );
+    // (د) العكس: متسجل LID، ووصل بالرقم.
+    assert.strictEqual(
+      (await mk({ minorSenders: ['999@lid'] }).check('/tmp/x.jpg', { senderJid: '999@s.whatsapp.net' })).action,
+      'skip-minor', 'الـLID المتسجل ما اتعرفش لما وصل بالرقم'
+    );
+    // (هـ) اللي مش متسجل بيفضل بيتفحص: التوسيع مش بيلخبط الجيران.
+    assert.strictEqual(
+      (await mk({ minorChats: ['123-456@g.us'] }).check('/tmp/x.jpg', { chatJid: '654321' })).action,
+      'none', 'جروب تاني اتقفل غلط'
     );
 
     // ٥) السطر نفسه: بيقول الأرقام، وبيقول الفشل صريح.
@@ -7906,6 +7920,91 @@ module.exports = {
     assert.strictEqual(byText['و'].proven, true, 'ادعاء إرسال حقيقي بحقل message_id ما اتحققش');
   });
 
+
+  await test('228. صورة على تليجرام بتترفض قبل الموديل: قرار kick/warn بيتنفذ مش بيتجاهل', async () => {
+    // عامل وهمي بيرجّع درجات ثابتة: porn ٠.٩٣. الغرض إن الاختبار يقيس قرار
+    // البوابة، مش الموديل.
+    const stub = [
+      'import json, sys',
+      'print(json.dumps({"ok": True, "ready": True}), flush=True)',
+      'for line in sys.stdin:',
+      '    line = line.strip()',
+      '    if not line:',
+      '        continue',
+      '    req = json.loads(line)',
+      '    if req.get("stop"):',
+      '        break',
+      '    print(json.dumps({"id": req.get("id"), "ok": True, "ms": 1,',
+      '                      "max": {"porn": 0.93, "hentai": 0.03, "sexy": 0.03, "neutral": 0.01, "drawings": 0.0},',
+      '                      "exposed": [], "views": []}), flush=True)',
+      ''
+    ].join('\n');
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'تمام.' }]);
+    const dir = tmpdir('tg-img-');
+    const out = path.join(dir, 'output');
+    const script = path.join(dir, 'stub-guard.py');
+    fs.writeFileSync(script, stub);
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase,
+      MODEL_BASE_URL: model.baseUrl,
+      DB_PATH: path.join(dir, 'agent.db'),
+      OUTPUT_DIR: out,
+      SANDBOX_DIR: path.join(out, 'sandbox'),
+      IMAGE_GUARD_SCRIPT: script,
+      PYTHON_BIN: process.env.PYTHON_BIN || 'python3'
+    }), tg);
+    await bot.ready;
+    try {
+      const ph = tg.pushPhoto('شوف الصورة دي');
+      const want = `photo-${ph.updateId}.jpg`;
+      await fakes.waitUntil(() => model.state.requests.some((r) => JSON.stringify(r.messages).includes('اتقفلت')), 20000);
+      const seen = JSON.stringify(model.state.requests.map((r) => r.messages));
+      assert.ok(seen.includes('اتقفلت'), 'البوت ما قالش للموديل إن الصورة اتقفلت: ' + seen.slice(0, 400));
+      assert.ok(!seen.includes(want), 'الصورة المرفوضة وصلت للموديل');
+      const saved = path.join(out, 'sandbox', `${ph.updateId}-${want}`);
+      assert.ok(!fs.existsSync(saved), 'الصورة المرفوضة فضلت على القرص: ' + saved);
+    } finally {
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('222. الدفتر: نوع الادعاء بيتقري زي ما هو، والنوع المجهول مش بيتثبت بأي أداة', async () => {
+    const { verifyReport } = require('../src/ai/verifier');
+    const { createLedger } = require('../src/ai/evidence');
+    const ledger = createLedger();
+    // استدعاء قراءة ناجح: نصه فيه كلمة sent، وده مش دليل إرسال.
+    ledger.record({ tool: 'read_url', args: { url: 'http://x' }, ok: true, text: 'HTTP 200: request already sent to queue' });
+    // استدعاء إرسال حقيقي: بيرجّع message_id.
+    ledger.record({ tool: 'send_whatsapp', args: { to: '2010' }, ok: true, text: 'sent', fields: { message_id: 'WAMID-1' } });
+
+    const run = (claims) => verifyReport({
+      report: { claims, numbers: [], unclassified: [], reliesOnMemory: false, memoryIds: [] },
+      ledger,
+      draft: 'تم الإرسال.',
+      userText: 'ابعت'
+    });
+
+    const out = run([
+      { text: 'أ', kind: 'Sent', call: 1, field: null },
+      { text: 'ب', kind: 'sent ', call: 1, field: null },
+      { text: 'ج', kind: 'message_sent', call: 1, field: null },
+      { text: 'د', kind: 'رسالة', call: 1, field: null },
+      { text: 'ه', kind: 'sent', call: 1, field: 'text' },
+      { text: 'و', kind: 'sent', call: 2, field: 'message_id' }
+    ]);
+    const byText = Object.fromEntries(out.claims.map((c) => [c.text, c]));
+    assert.strictEqual(byText['أ'].proven, false, '"Sent" بحرف كبير عدّى');
+    assert.strictEqual(byText['ب'].proven, false, '"sent " بمسافة عدّى');
+    assert.strictEqual(byText['ج'].proven, false, 'نوع مجهول عدّى');
+    assert.strictEqual(byText['ج'].reason, 'unknown_kind', 'النوع المجهول ليه حكم غير unknown_kind: ' + byText['ج'].reason);
+    assert.strictEqual(byText['د'].proven, false, 'نوع عربي مجهول عدّى');
+    assert.strictEqual(byText['ه'].proven, false, 'حقل text في استدعاء قراءة عدّى كدليل إرسال');
+    assert.strictEqual(byText['ه'].reason, 'tool_cannot', 'أداة مش قادرة على الفعل ليه حكم غلط: ' + byText['ه'].reason);
+    assert.strictEqual(byText['و'].proven, true, 'ادعاء إرسال حقيقي بحقل message_id ما اتحققش');
+  });
 
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;

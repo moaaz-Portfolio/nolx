@@ -41,23 +41,25 @@ jobs:
           echo "مفيش علامات تعارض"
 
   bot-switch:
-    # المفتاح اللي بيقفل البوت لازم يقفل كل طرق تشغيله. الشرط القديم كان
-    # بيستثني الجدولة والطلب اليدوي، والبوت اشتغل ساعة كاملة بعد ما الكل
-    # فكره مقفول، على كوميت قديم.
+    # البوت بقى تشغيل يدوي بس: مفيش جدولة ومفيش تشغيل على push، فمفيش مفتاح
+    # BOT_ENABLED. اللي بيتمسك هنا: إن مفيش طريق تلقائي رجع تاني — لأن رجوعه
+    # معناه تشغيل بوت كخدمة دايمة على Actions، وده اللي اتقفل بقرار صاحبه.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: BOT_ENABLED gates every trigger
+      - name: bot.yml has no automatic trigger
         run: |
           set -euo pipefail
-          cond=$(grep -E '^    if:' .github/workflows/bot.yml || true)
-          echo "الشرط: $cond"
-          echo "$cond" | grep -q "vars.BOT_ENABLED == '1'" || { echo "::error::شرط التشغيل مش بيقرا BOT_ENABLED"; exit 1; }
-          if echo "$cond" | grep -q "github.event_name"; then
-            echo "::error::الشرط بيستثني نوع حدث — المفتاح لازم يقفل push والجدولة والطلب اليدوي كلهم"
-            exit 1
-          fi
-          echo "المفتاح بيقفل كل الطرق"
+          trig=$(awk '/^on:/{f=1;next} /^[a-z]/{f=0} f' .github/workflows/bot.yml)
+          echo "المشغّلات: $trig"
+          echo "$trig" | grep -q 'workflow_dispatch:' || { echo "::error::مفيش تشغيل يدوي في bot.yml"; exit 1; }
+          for bad in 'schedule:' 'push:' 'pull_request:'; do
+            if echo "$trig" | grep -q "$bad"; then
+              echo "::error::رجع مشغّل تلقائي ($bad) — البوت يدوي بس"
+              exit 1
+            fi
+          done
+          echo "تشغيل يدوي بس، ومفيش مشغّل تلقائي"
 
       - name: env keys in bot.yml match the code, both directions
         # اللي بيمسكه: اسم مفتاح مكتوب غلط في bot.yml (WA_GROUP_ALLOWLSIT بدل

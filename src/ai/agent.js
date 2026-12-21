@@ -394,7 +394,7 @@ function createAgent(deps) {
     return { text: content, ok: true, photos: result.photos, images: result.images, status: result.status };
   }
 
-  async function run({ task, chatId, userText = null, resume = false, history = [], reporter = null, background = false, casual = false }) {
+  async function run({ task, chatId, userText = null, resume = false, history = [], reporter = null, background = false, casual = false, seedFrom = null, seedBefore = null }) {
     const started = Date.now();
     const counters = { calls: new Map(), toolCalls: 0, toolOk: 0 };
     // سجل الدليل بتاع المهمة دي: استدعاء واحد = صف واحد. لو المهمة مستكملة،
@@ -406,11 +406,18 @@ function createAgent(deps) {
     // في نفس المهمة، بنفس اسم الأداة وحقولها اللي رجّعتها، ومعاها رقم الخطوة
     // اللي جابت منها عشان سجل التدقيق يقول "من الخطوة ١" مش "حصل دلوقتي".
     if (resume || background) {
+      // النافذة: من نهاية آخر خطوة خلصت لحد ما قبل الخطوة دي. استدعاءات
+      // محاولة اتقطعت بتبقى بره النافذة، ومحاولة تانية مش بتستشهد بيها.
+      const from = Number.isFinite(Number(seedFrom)) ? Number(seedFrom) : null;
+      const before = Number.isFinite(Number(seedBefore)) ? Number(seedBefore) : null;
       try {
         evidence.seed(db.all(
           `SELECT c.id, c.step_id, c.tool_name, c.args_json, c.ok, c.error, r.content, r.evidence_json
              FROM tool_calls c LEFT JOIN tool_results r ON r.tool_call_id = c.id
-            WHERE c.task_id = ? AND c.ok = 1 ORDER BY c.id`, [task.id]));
+            WHERE c.task_id = ? AND c.ok = 1
+              AND (? IS NULL OR c.id > ?)
+              AND (? IS NULL OR c.id <= ?)
+            ORDER BY c.id`, [task.id, from, from, before, before]));
       } catch (_) {}
     }
     // حاجز التسريب: مرة واحدة نعيد التوليد، وبعدها سطر محايد.

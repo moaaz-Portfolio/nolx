@@ -227,6 +227,17 @@ async function main() {
   }
 
   let lastText = '';
+  // نافذة الدليل: الخطوة بتقدر تعتمد على استدعاءات الشغل اللي قبلها، مش على
+  // اللي حصل جواها. بداية النافذة بتتقدم لما خطوة تخلص بس، ونهاية النافذة
+  // بتتقفل قبل أول محاولة للخطوة — فمحاولة اتقطعت في النص استدعاءاتها تفضل
+  // بره النافذة، ومش بتتحسب دليل على حاجة.
+  const maxCallId = () => {
+    try {
+      const row = db.get('SELECT COALESCE(MAX(id), 0) AS m FROM tool_calls WHERE task_id = ?', [task.id]);
+      return Number((row && row.m) || 0);
+    } catch (_) { return 0; }
+  };
+  let windowStart = maxCallId();
   for (let i = Number(job.step_index) || 0; i < steps.length; i++) {
     if (i >= stepCap) {
       const why = `الخطوات عدّت الحد (${stepCap}).`;
@@ -259,9 +270,10 @@ async function main() {
 
     const stepStarted = Date.now();
     const browserBefore = measured.stats.browserMs;
+    const windowEnd = maxCallId();
     let res;
     try {
-      res = await agent.run({ task, chatId, userText: prompt, background: true });
+      res = await agent.run({ task, chatId, userText: prompt, background: true, seedFrom: windowStart, seedBefore: windowEnd });
     } catch (err) {
       const why = `الخطوة ${i + 1} وقعت: ${String(err.message).slice(0, 300)}`;
       jobs.fail(job.id, why, CLAIM_TOKEN);

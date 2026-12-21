@@ -3,7 +3,9 @@
 //
 // المشكلة القديمة: كل استدعاء أداة كان بيبعت رسالة تليجرام جديدة، فطلب واحد كان
 // بيطلع ٦-٧ رسايل ورا بعض. هنا بنبعت رسالة واحدة بس، ونعدّلها مع كل خطوة.
-// ولما المهمة تخلص بنمسح رسالة الحالة، فبيفضل في الشات رد واحد: الرد النهائي.
+// ولما المهمة تخلص، رسالة الحالة بتتحوّل لحالتها الأخيرة (تعديل)، مش بتتمسح:
+// المسح في واتساب بيبان في الشات «تم حذف هذه الرسالة» تحت رسالة صاحبك، وده
+// بيتقري كأن رسالته هي اللي اتمسحت.
 //
 // القاعدة اللي بيحرسها الملف ده: رسالة داخلة من صاحبك = رسالة واحدة خارجة.
 
@@ -18,6 +20,7 @@ function createProgress({ tg, logger, config = {} }) {
     let lastText = '';
     let lastEditAt = 0;
     let closed = false;
+    const startedAt = Date.now();
     let chain = Promise.resolve();
 
     // كل التعديلات بتمشي في طابور واحد عشان ميحصلش تعديلين على نفس الرسالة في نفس اللحظة
@@ -28,20 +31,20 @@ function createProgress({ tg, logger, config = {} }) {
       return chain;
     };
 
-    async function clearStatus() {
+    // نهاية المهمة: رسالة الحالة بتتحول لحالتها الأخيرة، مش بتتمسح. المسح في
+    // واتساب بيطلع في الشات «تم حذف هذه الرسالة» تحت رسالة صاحبك. ولو التعديل
+    // مش متاح، بنسيب الرسالة زي ما هي — أحسن من سطر حذف مش مفهوم.
+    async function settleStatus() {
       if (!messageId) return;
       const id = messageId;
       messageId = null;
+      const mins = Math.max(0, Math.round((Date.now() - startedAt) / 60000));
+      const finalLine = mins >= 1 ? `✅ تم في ${mins} دقيقة` : '✅ تم';
       try {
-        if (typeof tg.deleteMessage === 'function') {
-          await tg.deleteMessage(chatId, id);
-          return;
-        }
+        await tg.editMessage(chatId, id, finalLine, { allowResend: false });
       } catch (err) {
-        if (logger) logger.debug('progress: مسح رسالة الحالة فشل — ' + ((err && err.message) || err));
+        if (logger) logger.debug('progress: تعديل رسالة الحالة الأخير فشل — ' + ((err && err.message) || err));
       }
-      // لو المسح مش متاح، بنحوّلها لعلامة صغيرة بدل ما نسيبها على "بستخدم…"
-      try { await tg.editMessage(chatId, id, '✅'); } catch (_) {}
     }
 
     // تعديل رسالة الحالة. بتتنده كتير، فبتهدّي نفسها: نفس النص مش بيتكرر،
@@ -81,7 +84,7 @@ function createProgress({ tg, logger, config = {} }) {
             }
           }
         } finally {
-          await clearStatus();
+          await settleStatus();
         }
         return sent;
       });

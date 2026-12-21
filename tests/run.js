@@ -954,8 +954,12 @@ module.exports = {
       const statusSent = tg.state.sent.filter((m) => String(m.text || '').startsWith('⏳'));
       assert.strictEqual(statusSent.length, 1, 'رسالة حالة واحدة بس');
       assert.ok(tg.state.edits.length >= 1, 'رسالة الحالة لازم تتعدّل مع الخطوات مش تتبعت من جديد');
-      assert.ok(tg.state.deleted.length >= 1, 'رسالة الحالة لازم تتمسح بعد الرد النهائي');
-      assert.strictEqual(Number(tg.state.deleted[0].messageId), Number(statusSent[0].message_id), 'اللي بيتمسح هو رسالة الحالة نفسها');
+      // القاعدة الجديدة: رسالة الحالة مابتتمسحش (المسح في واتساب بيبان
+      // «تم حذف هذه الرسالة» تحت رسالة صاحبك) — بتتحول لحالتها الأخيرة.
+      assert.strictEqual(tg.state.deleted.length, 0, 'فيه مسح في الشات: ' + JSON.stringify(tg.state.deleted));
+      const finalEdit = tg.state.edits[tg.state.edits.length - 1];
+      assert.ok(finalEdit && String(finalEdit.text).includes('تم'), 'رسالة الحالة ماتحولتش لحالتها الأخيرة: ' + JSON.stringify(tg.state.edits).slice(0, 300));
+      assert.strictEqual(Number(finalEdit.messageId), Number(statusSent[0].message_id), 'التعديل الأخير مش على رسالة الحالة');
     } finally {
       debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 50))).slice(0, 800));
       debugBag.push('edits=' + JSON.stringify(tg.state.edits.map((e) => String(e.text).slice(0, 40))).slice(0, 500));
@@ -983,11 +987,13 @@ module.exports = {
     await p.finish('النتيجة النهائية');
 
     const ops = calls.map((c) => c.op);
-    assert.deepStrictEqual(ops, ['send', 'edit', 'send', 'delete'], `العمليات: ${ops.join(',')}`);
+    // مفيش delete خالص: رسالة الحالة بتتحول لحالتها الأخيرة بتعديل.
+    assert.deepStrictEqual(ops, ['send', 'edit', 'send', 'edit'], `العمليات: ${ops.join(',')}`);
     assert.ok(calls[0].text.startsWith('⏳'), 'أول رسالة حالة');
     assert.ok(calls[1].text.includes('browser_open'));
     assert.strictEqual(calls[2].text, 'النتيجة النهائية', 'الرد النهائي في رسالة واحدة');
-    assert.strictEqual(calls[3].id, 101, 'مسح رسالة الحالة اللي اتبعتت الأول');
+    assert.strictEqual(calls[3].id, 101, 'التعديل الأخير على رسالة الحالة اللي اتبعتت الأول');
+    assert.ok(String(calls[3].text).includes('تم'), 'حالة النهاية: ' + calls[3].text);
 
     // التهدئة: تعديلين بسرعة بيتشال واحد منهم
     const slow = [];
@@ -1001,7 +1007,7 @@ module.exports = {
     await p2.status('خطوة ٢');
     await p2.status('خطوة ٣');
     await p2.finish('تم');
-    assert.deepStrictEqual(slow.map((x) => x.op), ['send', 'send'], 'مع تهدئة كبيرة مفيش تعديلات متلاحقة');
+    assert.deepStrictEqual(slow.map((x) => x.op), ['send', 'send', 'edit'], 'مع تهدئة كبيرة مفيش تعديلات متلاحقة، ونهاية المهمة تعديل واحد: ' + slow.map((x) => x.op).join(','));
 
     // NOTIFY_PROGRESS=0: مفيش رسالة حالة خالص، والرد النهائي بيسيب برضه
     const off = [];
@@ -1733,10 +1739,15 @@ module.exports = {
     await fakes2.waitUntil(() => fake.sent.some((s) => s.content && s.content.text === 'شفت رسالتك'), 8000);
 
     const texts = fake.sent.filter((s) => s.content && s.content.text).map((s) => s.content.text);
-    const replies = texts.filter((t) => !t.startsWith('⏳'));
+    // تعديل رسالة الحالة بيمشي على نفس sendMessage في الفيك (بـedit)، فبيظهر
+    // هنا كنص. اللي بيتقاس: رد واحد، ورسالة الحالة انتهت بحالة «تم» مش بمسح.
+    const replies = texts.filter((t) => !t.startsWith('⏳') && !t.startsWith('✅ تم'));
     assert.ok(sawReporter, 'رسالة الحالة لازم تتنده');
     assert.deepStrictEqual(replies, ['شفت رسالتك'], 'رد واحد بس: ' + JSON.stringify(texts));
     assert.ok(texts.some((t) => t.startsWith('⏳')), 'رسالة الحالة لازم تظهر');
+    assert.ok(texts.some((t) => String(t).includes('تم')), 'رسالة الحالة لازم تنتهي بحالة تم: ' + JSON.stringify(texts));
+    const deletes = fake.sent.filter((s) => s.content && s.content.delete);
+    assert.strictEqual(deletes.length, 0, 'فيه مسح في الشات: ' + JSON.stringify(deletes));
     const t = store.tasks.current('wa:201000000001@s.whatsapp.net');
     assert.ok(t && t.objective === 'قولي حاجة', 'المهمة اتسجلت بمفتاح واتساب');
     const msgs = store.conversations.messages('wa:201000000001@s.whatsapp.net', 10);
@@ -3529,6 +3540,315 @@ module.exports = {
     }
   });
 
+  await test('٢٩٧. طلب بحث بالعربي بيتحوّل لاستعلامات بلغة المصادر قبل البحث — والكلام الزايد مابيوصلش للمحرك', async () => {
+    // اللي بيتقاس هنا الاستعلام اللي بيخرج من العملية، مش النتايج — النت
+    // بتخلي الحكم على النتايج متقلب.
+    const search = require('../src/tools/search');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const captured = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      captured.push(String(url));
+      return {
+        ok: true,
+        text: async () => '{}',
+        json: async () => ({ AbstractText: '', RelatedTopics: [{ FirstURL: 'https://github.com/x/y', Text: 'CSI sensing wifi repo' }], Results: [] })
+      };
+    };
+    const asked = [];
+    const provider = {
+      modelName: 'fake',
+      chat: async ({ messages }) => {
+        const sys = String((messages && messages[0] && messages[0].content) || '');
+        if (sys.includes(search.QUERY_REWRITE_MARKER)) {
+          asked.push(String(messages[1].content));
+          return { message: { content: '{"queries":["CSI sensing wifi github repository","CSI sensing wifi github"]}' } };
+        }
+        return { message: { content: '{"relevant":[1]}' } };
+      }
+    };
+    const ctx = {
+      config: { search: { provider: 'duckduckgo', count: 5 }, browser: { enabled: false } },
+      task: { id: 1 }, provider, logger: quiet, cost: null
+    };
+    try {
+      await search.handler({ query: 'تعرف تجيبلي ريبوهات عن CSI sensing wifi' }, ctx);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+
+    assert.strictEqual(asked.length, 1, 'التحويل اتنادى ' + asked.length + ' مرة');
+    assert.ok(asked[0].includes('CSI sensing wifi'), 'الطلب الأصلي ماحصلش للتحويل: ' + asked[0].slice(0, 120));
+
+    const urls = captured.join('\n');
+    assert.ok(urls.includes('CSI+sensing+wifi+github+repository') || urls.includes('CSI%20sensing%20wifi%20github%20repository'),
+      'المصطلح التقني ماخرجش للمحرك: ' + urls.slice(0, 300));
+    assert.ok(!/%D8|%D9/.test(urls.split('\n')[0]), 'الاستعلام الأول اللي خرج لسه فيه عربي: ' + urls.split('\n')[0].slice(0, 200));
+    assert.ok(!urls.includes('kl=eg-ar'), 'المنطقة العربية اتقفلت على استعلام مش عربي: ' + urls.slice(0, 200));
+
+    // وطلب إنجليزي: مفيش تحويل خالص
+    const before = asked.length;
+    const captured2 = captured.length;
+    globalThis.fetch = async (url) => { captured.push(String(url)); return { ok: true, text: async () => '{}', json: async () => ({ AbstractText: '', RelatedTopics: [], Results: [] }) }; };
+    try {
+      await search.handler({ query: 'CSI sensing wifi github repository' }, ctx);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    assert.strictEqual(asked.length, before, 'التحويل اتنادى على طلب إنجليزي');
+    assert.ok(captured.length > captured2, 'البحث الإنجليزي ماخرجش للمحرك');
+  });
+
+  await test('٢٩٨. البحث لما كل النتايج برّه الموضوع: بيجرب المتصفح بالاستعلام المُعاد صياغته قبل ما يقول مفيش مصادر', async () => {
+    const search = require('../src/tools/search');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    let browserRuns = 0;
+    const orig = search.__browserForTest;
+    // المتصفح بيتنادى من داخل نفس الملف، فبنستبدل مدير المتصفح بمزود بيرجع صف.
+    const manager = require('../src/browser/manager');
+    const origGet = manager.getSession;
+    manager.getSession = async () => ({
+      page: {
+        goto: async () => {},
+        evaluate: async () => {
+          browserRuns += 1;
+          return [{ title: 'CSI sensing wifi repos', url: 'https://github.com/topic/csi-sensing', snippet: 'CSI sensing wifi repositories' }];
+        }
+      }
+    });
+    const navigation = require('../src/browser/navigation');
+    const origGoto = navigation.goto; const origBlock = navigation.detectBlock;
+    navigation.goto = async () => {};
+    navigation.detectBlock = async () => ({ blocked: false });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({ ok: true, text: async () => '{}', json: async () => ({ AbstractText: '', RelatedTopics: [{ FirstURL: 'https://example.com/x', Text: 'حاجة مالهاش علاقة' }], Results: [] }) });
+    let calls = 0;
+    const provider = {
+      modelName: 'fake',
+      chat: async ({ messages }) => {
+        const sys = String((messages && messages[0] && messages[0].content) || '');
+        if (sys.includes(search.QUERY_REWRITE_MARKER)) return { message: { content: '{"queries":["CSI sensing wifi github"]}' } };
+        calls += 1;
+        // أول حكم على نتايج البحث: مفيش حاجة ليها علاقة. تاني حكم بعد المتصفح: فيه.
+        if (calls === 1) return { message: { content: '{"relevant":[]}' } };
+        // الصف بتاع المتصفح هو التاني في القايمة بعد صف المحرك
+        return { message: { content: '{"relevant":[2]}' } };
+      }
+    };
+    const ctx = { config: { search: { provider: 'duckduckgo', count: 5 }, browser: { enabled: true, timeoutMs: 5000 } }, task: { id: 1 }, provider, logger: quiet, cost: null };
+    let out = '';
+    try {
+      out = await search.handler({ query: 'تعرف تجيبلي ريبوهات عن CSI sensing wifi' }, ctx);
+    } finally {
+      globalThis.fetch = realFetch;
+      manager.getSession = origGet;
+      navigation.goto = origGoto; navigation.detectBlock = origBlock;
+      if (orig !== undefined) search.__browserForTest = orig;
+    }
+    assert.ok(browserRuns >= 1, 'المتصفح ماتناداش بعد ما الفلتر رفض كل النتايج');
+    assert.ok(out.includes('github.com'), 'نتيجة المتصفح مش في الرد: ' + out.slice(0, 200));
+  });
+
+  await test('٢٩٩. مفيش مصادر: الرد بيقول جرّب إيه، فطلب تاني بيبان إنه عمل حاجة مش نفس الجملة', async () => {
+    const search = require('../src/tools/search');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({ ok: true, text: async () => '{}', json: async () => ({ AbstractText: '', RelatedTopics: [{ FirstURL: 'https://example.com/x', Text: 'حاجة مالهاش علاقة' }], Results: [] }) });
+    const manager = require('../src/browser/manager');
+    const origGet = manager.getSession;
+    manager.getSession = async () => { throw new Error('المتصفح مقفول'); };
+    const provider = { modelName: 'fake', chat: async ({ messages }) => {
+      const sys = String((messages && messages[0] && messages[0].content) || '');
+      if (sys.includes(search.QUERY_REWRITE_MARKER)) return { message: { content: '{"queries":["CSI sensing wifi github"]}' } };
+      return { message: { content: '{"relevant":[]}' } };
+    } };
+    const ctx = { config: { search: { provider: 'duckduckgo', count: 5 }, browser: { enabled: true, timeoutMs: 1000 } }, task: { id: 1 }, provider, logger: quiet, cost: null };
+    let out = '';
+    try { out = await search.handler({ query: 'تعرف تجيبلي ريبوهات عن CSI sensing wifi' }, ctx); }
+    finally { globalThis.fetch = realFetch; manager.getSession = origGet; }
+    assert.ok(out.includes('مفيش مصادر'), 'الرد مش بيقول مفيش مصادر: ' + out.slice(0, 200));
+    assert.ok(/جرّبت/.test(out), 'الرد مش بيقول جرّب إيه: ' + out.slice(0, 240));
+    assert.ok(/استعلام/.test(out) && /المتصفح/.test(out), 'الرد مش بيسمّي المحاولات: ' + out.slice(0, 240));
+  });
+
+  await test('٣٠٠. مهمة بتخلص: رسالة الحالة بتتحوّل لحالتها الأخيرة، ومفيش مسح في الشات', async () => {
+    // المسح في واتساب بيطلع «تم حذف هذه الرسالة» تحت رسالة صاحبك. فالمهمة لما
+    // تخلص، الرسالة بتتعدّل لحالتها الأخيرة — ومفيش نداء مسح خالص.
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'خلصت الشغل.' }]);
+    const dbFile = path.join(tmpdir('progress-final-'), 'p.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '1', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('اعمل حاجة');
+      await tg.waitForSend((m) => String(m.text || '').includes('خلصت الشغل'), 25000);
+      await sleep(800);
+      assert.strictEqual(tg.state.deleted.length, 0, 'فيه مسح في الشات: ' + JSON.stringify(tg.state.deleted));
+
+      // والوحدة نفسها: رسالة حالة اتبعتت، وبعدين المهمة خلصت.
+      const { createProgress } = require('../src/services/progress');
+      const calls = { sent: [], edited: [], deleted: [] };
+      const fakeTg = {
+        sendMessage: async (chatId, text) => { calls.sent.push(text); return { message_id: 77 }; },
+        editMessage: async (chatId, id, text) => { calls.edited.push({ id, text }); return true; },
+        deleteMessage: async (chatId, id) => { calls.deleted.push(id); return true; }
+      };
+      const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+      const p = createProgress({ tg: fakeTg, logger: quiet, config: { notifyProgress: true, progress: { minEditMs: 0 } } }).begin('111');
+      await p.status('بشتغل على الطلب');
+      await p.finish('خلصت.');
+      assert.strictEqual(calls.deleted.length, 0, 'الوحدة بتمسح رسالة الحالة: ' + JSON.stringify(calls.deleted));
+      const last = calls.edited[calls.edited.length - 1];
+      assert.ok(last && String(last.text).includes('تم'), 'رسالة الحالة ماتحولتش لحالتها الأخيرة: ' + JSON.stringify(calls.edited));
+      assert.strictEqual(last.id, 77, 'التعديل مش على رسالة الحالة');
+    } finally {
+      debugBag.push('deleted=' + JSON.stringify(tg.state.deleted));
+      debugBag.push('edits=' + JSON.stringify(tg.state.edits.map((e) => String(e.text).slice(0, 40))).slice(0, 400));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('٣٠١. نوع الملف بيتبعت من امتداده: md وtxt نص، والصور والـpdf والـzip صح، والمجهول بس هو اللي octet-stream', async () => {
+    const { mimeFor } = require('../src/bot/whatsapp');
+    assert.strictEqual(mimeFor('souq-el-nil-plan.md'), 'text/markdown');
+    assert.strictEqual(mimeFor('PLAN.MD'), 'text/markdown', 'الامتداد بحروف كبيرة');
+    assert.strictEqual(mimeFor('notes.txt'), 'text/plain');
+    assert.strictEqual(mimeFor('data.csv'), 'text/csv');
+    assert.strictEqual(mimeFor('report.pdf'), 'application/pdf');
+    assert.strictEqual(mimeFor('sheet.xlsx'), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    assert.strictEqual(mimeFor('doc.docx'), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    assert.strictEqual(mimeFor('bundle.zip'), 'application/zip');
+    assert.strictEqual(mimeFor('shot.png'), 'image/png');
+    assert.strictEqual(mimeFor('photo.jpeg'), 'image/jpeg');
+    assert.strictEqual(mimeFor('noext'), 'application/octet-stream');
+    assert.strictEqual(mimeFor('weird.xyzzy'), 'application/octet-stream');
+    // ومسار كامل، مش اسم ملف بس
+    assert.strictEqual(mimeFor('/downloads/out/plan.md'), 'text/markdown');
+  });
+
+  await test('٣٠٢. مهمة طويلة طلّعت ملف: سطر الملفات بيفضل في المحادثة، والمهمة اللي بعدها بتشوفه وتسأله عنه', async () => {
+    // الرد النهائي أطول من القص (٢٠٠٠ حرف)، فاللي بيتحفظ في التاريخ مقصوص.
+    // سطر الملفات قصير وبيجي بعده، فالمهمة اللي بعدها بتعرف إن الملف اتكتب
+    // واتبعت — وده اللي كان بيضيع.
+    const artifacts = require('../src/services/artifacts');
+    const longTail = 'سطر طويل في نهاية الرد. '.repeat(200);
+    const seen = [];
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([async ({ messages }) => {
+      const users = messages.filter((m) => m.role === 'user').map((m) => String(m.content || ''));
+      const last = users[users.length - 1] || '';
+      const all = users.join('\n');
+      if (/إيه اللي عملته|انت عملت ايه/.test(last)) {
+        seen.push(messages.map((m) => String(m.content || '')).join('\n'));
+        return { role: 'assistant', content: 'عملت ملف souq-el-nil-plan.md وبعته لك.' };
+      }
+      const used = messages.some((m) => m.role === 'tool');
+      if (!used) {
+        return fakes.toolCall('w1', 'write_file', { filename: 'souq-el-nil-plan.md', content: '# خطة\n' + 'بند.\n'.repeat(50), send_to_telegram: true });
+      }
+      return { role: 'assistant', content: 'الخطة جاهزة.' + longTail };
+    }]);
+    const dbFile = path.join(tmpdir('artifact-line-'), 'a.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    const store = openStore(dbFile);
+    try {
+      tg.pushMessage('اعمل خطة موقع سوق النيل');
+      await tg.waitForSend((m) => String(m.text || '').includes('الخطة جاهزة'), 25000);
+      await sleep(500);
+      const rows = store.db.all("SELECT role, content FROM messages ORDER BY id");
+      const line = rows.map((r) => String(r.content)).find((t) => t.includes('[ملفات المهمة'));
+      assert.ok(line, 'سطر الملفات ماتكتبش في المحادثة: ' + JSON.stringify(rows.map((r) => String(r.content).slice(0, 40))));
+      assert.ok(line.includes('souq-el-nil-plan.md'), 'السطر مش بيسمّي الملف: ' + line);
+      assert.ok(/\d+ بايت/.test(line), 'السطر مش بيقول الحجم: ' + line);
+
+      // والمهمة اللي بعدها بتشوف السطر
+      tg.pushMessage('انت عملت ايه؟');
+      await tg.waitForSend((m) => String(m.text || '').includes('بعته لك'), 25000);
+      assert.ok(seen.length >= 1, 'المهمة التانية ماسألتش الموديل');
+      assert.ok(seen[0].includes('[ملفات المهمة'), 'المهمة اللي بعدها ماشافتش سطر الملفات: ' + seen[0].slice(-300));
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 80))).slice(0, 900));
+      store.db.close();
+      artifacts.clear(1);
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
+  await test('٣٠٣. مستند ماطلعش من العملية مش بيتقال إنه اتبعت، واللي اتبعت بيتقال برقم رسالته', async () => {
+    const artifacts = require('../src/services/artifacts');
+    const runOnce = async ({ fail }) => {
+      const tg = await fakes.startFakeTelegram();
+      const model = await fakes.startFakeModel([async ({ messages }) => {
+        const used = messages.some((m) => m.role === 'tool');
+        if (!used) return fakes.toolCall('w1', 'write_file', { filename: 'plan.md', content: '# خطة', send_to_telegram: true });
+        return { role: 'assistant', content: 'خلصت.' };
+      }]);
+      const dbFile = path.join(tmpdir('artifact-send-'), 'a.db');
+      const bot = spawnBot(baseEnv({
+        TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+      }), tg);
+      await bot.ready;
+      if (fail) tg.state.documentFailure = 'send failed';
+      const store = openStore(dbFile);
+      try {
+        tg.pushMessage('اعمل ملف');
+        await tg.waitForSend((m) => String(m.text || '').includes('خلصت'), 25000);
+        await sleep(400);
+        const rows = store.db.all('SELECT role, content FROM messages ORDER BY id');
+        return { rows: rows.map((r) => String(r.content)), sent: tg.state.sent.slice() };
+      } finally {
+        store.db.close();
+        await bot.stop();
+        await tg.close();
+        await model.close();
+      }
+    };
+
+    const okRun = await runOnce({ fail: false });
+    const line = okRun.rows.find((t) => t.includes('[ملفات المهمة'));
+    assert.ok(line, 'سطر الملفات ماتكتبش: ' + JSON.stringify(okRun.rows));
+    const doc = okRun.sent.find((m) => String(m.text || '').startsWith('[sendDocument]'));
+    assert.ok(doc, 'المستند ماتبعتش في الفيك');
+    assert.ok(line.includes(`كرسالة ${doc.message_id}`), 'السطر مش بيقول رقم الرسالة الحقيقي: ' + line);
+
+    artifacts.clear(1); artifacts.clear(2);
+    const badRun = await runOnce({ fail: true });
+    assert.ok(!badRun.rows.some((t) => t.includes('[ملفات المهمة')), 'البعت فشل والسطر اتكتب برضه: ' + JSON.stringify(badRun.rows));
+  });
+
+  await test('٣٠٤. تعديل رسالة الحالة لما المفتاح مش معروف: مفيش رسالة زيادة، ومفيش خطأ بيوصل لصاحبه', async () => {
+    const { createProgress } = require('../src/services/progress');
+    const calls = [];
+    const tg = {
+      sendMessage: async (chatId, text) => { calls.push({ op: 'send', text }); return { message_id: 900 }; },
+      editMessage: async (chatId, id, text, opts = {}) => {
+        calls.push({ op: 'edit', id, text, allowResend: opts.allowResend });
+        if (opts.allowResend === false) throw new Error('مفتاح الرسالة مش معروف ومفيش إعادة إرسال');
+        return { message_id: id };
+      },
+      deleteMessage: async () => { calls.push({ op: 'delete' }); return true; }
+    };
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const p = createProgress({ tg, logger: quiet, config: { notifyProgress: true, progress: { minEditMs: 0 } } }).begin('111');
+    await p.status('بشتغل');
+    await p.finish('خلصت.');   // مفيش throw بيطلع من هنا
+    const ops = calls.map((c) => c.op);
+    assert.ok(!ops.includes('delete'), 'فيه مسح: ' + ops.join(','));
+    assert.strictEqual(calls.filter((c) => c.op === 'send').length, 2, 'الرد + رسالة الحالة بس: ' + JSON.stringify(calls.map((c) => c.op)));
+    const settle = calls[calls.length - 1];
+    assert.strictEqual(settle.op, 'edit');
+    assert.strictEqual(settle.allowResend, false, 'نهاية المهمة لازم تمنع إعادة الإرسال: ' + JSON.stringify(settle));
+  });
+
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';
@@ -4311,10 +4631,11 @@ module.exports = {
       // والسقف هنا سقف شغل الخلفية على مستوى الحساب — فالشغل لازم يتطلب من
       // أربع شاتات عشان السقف هو اللي يمسك، مش طابور الشات.
       for (const tag of ['a', 'b', 'c', 'd']) {
+        // من غير فاصل: الطلبات الأربعة لازم تكون موجودة قبل أول تيك، وإلا
+        // التست بيقيس التوقيت مش السقف.
         tg.pushMessage(`اعمل شغل ${tag} في الخلفية من خطوتين`, { chatId: 'g' + tag, fromId: '111', chatType: 'group', chatTitle: 'شغل ' + tag });
-        await sleep(150);
       }
-      const until = Date.now() + 25000;
+      const until = Date.now() + 45000;
       while (Date.now() < until) {
         await sleep(250);
         const rows = store.db.all('SELECT status FROM jobs');

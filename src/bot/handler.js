@@ -863,6 +863,16 @@ function createHandler({
         const newer = waiting || Number(lastTaskStarted.get(chatId)) > Number(task.id);
         const out = newer ? `(رد على: «${String(text).slice(0, 60)}»)\n${reply}` : reply;
         conversations.addMessage({ conversationId, chatId, role: 'assistant', content: out });
+        // سطر الملفات: المهمة اللي بعدها مابتشوفش استدعاءات الأدوات، فالسطر
+        // ده هو اللي بيقولها إن الملف اتكتب واتبعت — حتى لو الرد كان طويل
+        // ومقصوص في التاريخ.
+        try {
+          const artifacts = require('../services/artifacts');
+          const made = artifacts.list(task.id);
+          const line = made.length ? artifacts.line(task.id, made) : null;
+          if (line) conversations.addMessage({ conversationId, chatId, role: 'assistant', content: line });
+          artifacts.clear(task.id);
+        } catch (err) { logger.debug('artifacts line failed: ' + err.message); }
         await reporter.finish(out);
       }
     } catch (err) {
@@ -878,6 +888,9 @@ function createHandler({
         if (!live.size) chatTasks.delete(chatId);
       }
       control.clear(task.id);
+      // التنضيف في نهاية المهمة نفسها: مهمة بتخلص من غير ما توصل لسطر الرد
+      // كانت بتسيب مدخلاتها في الذاكرة لعمر العملية.
+      try { require('../services/artifacts').clear(task.id); } catch (_) {}
       // طلب كان مستني الدور: بيبدأ دلوقتي، واحد ورا التاني في نفس الشات.
       const queue = queuedRequests.get(String(chatId));
       if (queue && queue.length) {

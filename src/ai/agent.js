@@ -415,7 +415,20 @@ function createAgent(deps) {
     }
     if (result.documents && result.documents.length && tg) {
       for (const p of result.documents.slice(0, 3)) {
-        try { await tg.sendDocument(chatId, p, copy.agent.documentCaption); } catch (e) { logger.debug('sendDocument failed', e.message); }
+        let messageId = null;
+        try {
+          const sent = await tg.sendDocument(chatId, p, copy.agent.documentCaption);
+          // تليجرام بيرجّع {ok, result:{message_id}}، وواتساب بيرجّع {message_id}.
+          const raw = sent || {};
+          messageId = raw.message_id || (raw.result && raw.result.message_id) || null;
+        } catch (e) { logger.debug('sendDocument failed', e.message); }
+        // بس لو البعت رجع معرّف رسالة: الملف اللي ماطلعش من العملية مش
+        // بيتقال إنه اتبعت.
+        if (messageId) {
+          let size = null;
+          try { size = require('fs').statSync(p).size; } catch (_) {}
+          require('../services/artifacts').note(task.id, { name: require('path').basename(String(p)), size, messageId });
+        }
       }
     }
 
@@ -428,6 +441,9 @@ function createAgent(deps) {
     // الأدوات اللي بتتعرض على الموديل واللي بتتنفذ — مش نص في البرومبت.
     const role = task.audience || audience.ROLES.OWNER;
     const counters = { calls: new Map(), toolCalls: 0, toolOk: 0 };
+    // الملفات اللي المهمة دي طلّعتها فعلاً. بتتحوّل بعدين لسطر واحد في
+    // المحادثة، عشان المهمة اللي بعدها تعرف إن الملف موجود حتى لو الرد كان طويل.
+    const produced = [];
     // سجل الدليل بتاع المهمة دي: استدعاء واحد = صف واحد. لو المهمة مستكملة،
     // الاستدعاءات الناجحة اللي اتسجلت قبل القطع بتترجع للسجل.
     const evidence = createLedger();

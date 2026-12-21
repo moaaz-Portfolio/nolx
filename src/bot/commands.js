@@ -110,9 +110,8 @@ function createCommands({ config, tasks, facts, conversations, cost, registry, r
             else ctx.db.run("UPDATE jobs SET status = 'cancelled', last_error = ?, ended_at = ?, updated_at = ? WHERE id = ?",
               ['اتلغى بأمر صاحبه', new Date().toISOString(), new Date().toISOString(), j.id]);
             approvals.audit(j.task_id || null, 'job.cancelled', { jobId: j.id }, 'owner');
-            // رقم الشغل بيفضل زي ما هو: تيست ١٢٨ على main بيثبته، وتغييره
-            // قرار للمالك مش تصليح تلقائي.
-            stopped.push(`الشغل #${j.id}`);
+            // الشغل بالاسم زي المهمة: رقمه الداخلي مابيفيدهوش (قاعدة ٢ في copy).
+            stopped.push(`الشغل «${String(j.goal || '').slice(0, 60)}»`);
           }
         } catch (_) {}
         if (!stopped.length) return copy.commands.stopNone;

@@ -5001,7 +5001,9 @@ module.exports = {
       const before = tg.state.sent.length;
       tg.pushMessage('/stop');
       const reply = await tg.waitForSend((m) => /وقفت/.test(String(m.text || '')), 20000);
-      assert.ok(/الشغل #1/.test(String(reply.text)), 'الرسالة لازم تقول إن الشغل وقف: ' + String(reply.text).slice(0, 200));
+      // الشغل بقى بالاسم مش بالرقم: الرقم الداخلي مابيفيدش صاحب الحساب (قاعدة ٢ في copy).
+      assert.ok(/الشغل «شغل طويل»/.test(String(reply.text)), 'الرسالة لازم تقول إن الشغل وقف باسمه: ' + String(reply.text).slice(0, 200));
+      assert.ok(!/#\d+/.test(String(reply.text)), 'سطر الوقف فيه رقم داخلي: ' + String(reply.text).slice(0, 200));
       assert.ok(/بتخلص الأول|حدوة|نص كتابة/.test(String(reply.text)), 'لازم تقول إن الخطوة الحالية بتخلص الأول: ' + String(reply.text).slice(0, 200));
       await sleep(2500);
       const job = store.db.get('SELECT status, last_error, step_index FROM jobs WHERE id = 1');

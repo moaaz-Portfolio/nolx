@@ -3452,6 +3452,83 @@ module.exports = {
     h.store.db.close();
   });
 
+  await test('٢٩٥. «كمل ولا لأ؟» وسط مهمة: الموديل بيرجّع status، والرد من حالة المهمة مش إقرار طابور', async () => {
+    // سؤال عن الشغل الشغال سؤال حالة، مش طلب جديد. القرار بيقول كده (status)
+    // والرد بيتبنى من صف المهمة.
+    const h = steerHarness({
+      provider: { modelName: 'fake', chat: async ({ messages }) => {
+        const line = String(((messages || []).find((m) => m.role === 'user') || {}).content || '');
+        if (/كمل ولا لأ|وصلت لفين|إيه اللي حصل/.test(line)) return { message: { content: '{"intent":"status","answer":"text","pending":"","why":"asks_about_running_task"}' } };
+        return { message: { content: '{"intent":"request","answer":"text","pending":"","why":"work"}' } };
+      } }
+    });
+    const first = h.inbound('اعمل بحث عن الأسعار');
+    await fakes.waitUntil(() => h.runs.length === 1, 8000);
+    const task = h.store.db.get('SELECT * FROM tasks ORDER BY id DESC LIMIT 1');
+
+    const before = h.texts.length;
+    const out = await h.inbound('كمل ولا لأ؟');
+    assert.strictEqual(out.handled, 'status', 'سؤال عن الشغل اتعامل كطلب جديد: ' + JSON.stringify(out));
+    const said = h.texts.slice(before).map((t) => String(t.text || '')).join(' | ');
+    assert.ok(!/هبدأه لما المهمة الحالية/.test(said), 'إقرار طابور بدل إجابة: ' + said);
+    assert.ok(said.includes(String(task.objective).slice(0, 15)) || /خطوة|دقيقة|شغال على/.test(said), 'الرد مش من حالة المهمة: ' + said);
+    assert.strictEqual(h.runs.length, 1, 'السؤال عمل مهمة تانية');
+    const row = h.store.db.get('SELECT status FROM tasks WHERE id = ?', [task.id]);
+    assert.strictEqual(row.status, 'running', 'السؤال وقّف المهمة');
+
+    h.release();
+    await first;
+    h.store.db.close();
+  });
+
+  await test('٢٩٦. تصحيح وسط مهمة في بوت متشغّل: بيتضاف للشغل الشغال والنتيجة بتطلع فيه', async () => {
+    // الفجوة اللي المشرف سمّاها: التوجيه متغطي على مستوى الهاندلر بس. هنا
+    // البوت كامل: مهمة شغالة، تصحيح بيوصل في نصها، والموديل بيشوفه في النداء
+    // اللي بعده، والنتيجة النهائية فيها التصحيح.
+    const tg = await fakes.startFakeTelegram();
+    const seen = [];
+    const model = await fakes.startFakeModel([async ({ messages }) => {
+      const texts = messages.filter((m) => m.role === 'user').map((m) => String(m.content || ''));
+      const all = texts.join('\n');
+      if (/زود الأسعار القديمة/.test(all)) {
+        seen.push('correction-seen');
+        return { role: 'assistant', content: 'خلصت، ومعايا التعديل: زود الأسعار القديمة.' };
+      }
+      const used = messages.filter((m) => m.role === 'tool').length;
+      if (used < 2) { await sleep(700); return fakes.toolCall('r' + used, 'read_url', { url: 'https://example.com' }); }
+      return { role: 'assistant', content: 'خلصت من غير تعديل.' };
+    }]);
+    // قرار الرد: «زود الأسعار القديمة» تعليمة على الشغل الشغال.
+    model.state.decisionReply = async (messages) => {
+      const line = String(((messages || []).find((m) => m.role === 'user') || {}).content || '');
+      if (/زود الأسعار/.test(line)) return { role: 'assistant', content: '{"intent":"correct","answer":"text","pending":"","why":"correction"}' };
+      return { role: 'assistant', content: '{"intent":"request","answer":"text","pending":"","why":"work"}' };
+    };
+    const dbFile = path.join(tmpdir('steer-e2e-'), 's.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    const store = openStore(dbFile);
+    try {
+      tg.pushMessage('اعمل بحث عن الأسعار');
+      await fakes.waitUntil(() => store.db.get("SELECT id FROM tasks WHERE status = 'running'"), 20000);
+      tg.pushMessage('زود الأسعار القديمة');
+      const done = await tg.waitForSend((m) => String(m.text || '').includes('زود الأسعار القديمة'), 30000);
+      assert.ok(String(done.text).includes('معايا التعديل'), 'النتيجة مش فيها التصحيح: ' + String(done.text).slice(0, 160));
+      assert.ok(seen.includes('correction-seen'), 'التصحيح ماحصلش للموديل في نداء لاحق: ' + JSON.stringify(seen));
+      const tasks = store.db.all('SELECT id FROM tasks');
+      assert.strictEqual(tasks.length, 1, 'التصحيح عمل مهمة تانية: ' + JSON.stringify(tasks));
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 90))).slice(0, 1000));
+      try { const o = bot.getOutput ? bot.getOutput() : ''; debugBag.push('stderr=' + (typeof o === 'string' ? o : JSON.stringify(o)).slice(-900)); } catch (_) {}
+      store.db.close();
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';

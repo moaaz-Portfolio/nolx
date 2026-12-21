@@ -554,9 +554,11 @@ function createHandler({
     // تعليمة على نفس المهمة — مش وقف. قبل كده أي رسالة الموديل شافها إيقاف
     // كانت بتلغي الشغل الشغال، حتى لو كانت تعديل على الطلب.
     if (decision.intent === 'stop' || decision.intent === 'cancel') {
-      const byWords = decision.intent === 'cancel' ? cancelFloor(text) : stopFloor(text);
+      // كلام الإيقاف نفسه اتقرا قبل الموديل (فوق، stopFloor/cancelFloor)،
+      // فلو وصلنا هنا والشغل شغال يبقى الكلام مش كلام إيقاف: القرار بس هو
+      // اللي قاله. الحالة دي بتتحول تعليمة، والشغل بيكمّل.
       const runningNow = tasks.current(chatId);
-      if (!byWords && runningNow && String(runningNow.status) === 'running') {
+      if (runningNow && String(runningNow.status) === 'running') {
         const steered = await steerTask(runningNow, text, chatId, role);
         if (steered) return steered;
       }
@@ -651,6 +653,11 @@ function createHandler({
         const forced = decision.source === 'structural' && !decision.modelIntent;
         let intent = decision.intent || '';
         if ((!intent || forced) && isCasual(text)) intent = 'chat';
+        // سؤال عن الشغل الشغال: بيتجاوب من حالة المهمة نفسها، مش إقرار طابور.
+        if (intent === 'status') {
+          await channels.sendMessage(chatId, statusLine(running));
+          return { handled: 'status', taskId: running.id, source: 'model' };
+        }
         // تصحيح أو إضافة للطلب الشغال، أو كلمة إيقاف: بتتضاف لنفس المهمة.
         if (intent === 'correct' || intent === 'stop' || intent === 'cancel') {
           const steered = await steerTask(running, text, chatId, role);

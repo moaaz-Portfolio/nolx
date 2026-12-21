@@ -349,6 +349,16 @@ CREATE TABLE IF NOT EXISTS group_actions (
 
 CREATE INDEX IF NOT EXISTS idx_group_actions_pending ON group_actions(group_jid, sender_jid, status);
 
+-- عدّاد فحص الصور: كم صورة اتفحصت وكم فحص فشل، يوم بيوم. الغرض إن الفلتر
+-- الميت ميبقاش ساكت: الصورة بتعدي، والجروب مبيقولش حاجة، وصاحبه بياخد سطر
+-- واحد في اليوم بالأرقام. reported_at بيقفل اليوم بعد ما السطر يتبعت.
+CREATE TABLE IF NOT EXISTS image_scan_stats (
+  day TEXT PRIMARY KEY,
+  scanned INTEGER NOT NULL DEFAULT 0,
+  failed INTEGER NOT NULL DEFAULT 0,
+  reported_at TEXT
+);
+
 -- إعدادات لكل جروب على حدة. السبب إنها في الداتابيز مش في .env: صاحب البوت
 -- بيقفل حاجة ويشغّلها بكلامه، والقفلة لازم تفضل بعد إعادة التشغيل. فلتر بيرجع
 -- لوحده بعد كراش بيمسح حاجة هو ما كانش عايزها تتمسح.

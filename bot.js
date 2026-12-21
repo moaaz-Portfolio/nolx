@@ -44,6 +44,7 @@ const { createPendingQuestions } = require('./src/bot/pending-questions');
 const { qrToPng } = require('./src/bot/whatsapp-auth');
 const { deleteQuietly } = require('./src/utils/files');
 const { createImageGuard } = require('./src/security/image-guard');
+const { createImageStats } = require('./src/memory/image-stats');
 const fs = require('fs');
 const { RISK } = require('./src/security/permissions');
 const copy = require('./src/bot/copy');
@@ -55,10 +56,12 @@ function fail(message) {
 }
 
 
-// فلتر الصور: عامل واحد لكل عملية، بيتعمل أول صورة ويفضل شغال.
+// فلتر الصور: عامل واحد لكل عملية، بيتعمل أول صورة ويفضل شغال. العدّاد
+// بيتفتح جوّه main (محتاج قاعدة البيانات)، فالمرجع بيتحط قبل أول صورة.
 let imageGuardRef = null;
+let imageStatsRef = null;
 function imageGuard() {
-  if (!imageGuardRef) imageGuardRef = createImageGuard({ config, logger });
+  if (!imageGuardRef) imageGuardRef = createImageGuard({ config, logger, stats: imageStatsRef });
   return imageGuardRef;
 }
 
@@ -144,6 +147,8 @@ async function main() {
   if (!config.model.apiKey) logger.warn('مفيش MODEL_API_KEY — البوت هيشتغل بس مش هيرد على المهام.');
 
   const db = database.open(config.storage.db);
+  // عدّاد فحص الصور: بيتفتح مع القاعدة، والفلتر بيكتب فيه مع كل صورة.
+  imageStatsRef = createImageStats({ db });
   logger.info(`قاعدة البيانات: ${config.storage.db} (${db.driver})`);
   // قاعدة تالفة: بنسجلها ونحط علم، والرسالة بتطلع لصاحبه مرة واحدة بعد ما القنوات تقوم
   if (db.corruption) {
@@ -211,6 +216,8 @@ async function main() {
       // نفس عدّاد التحذيرات اللي أمر التحذير بيكتب فيه: إنذار فلتر الصور
       // بيدخل فيه، وتلاتة بيطردوا.
       warnings: groupWarnings,
+      // نفس العامل اللي مسار تليجرام بيستخدمه: موديل واحد محمّل مرة واحدة.
+      imageGuard: imageGuard(),
       // حذف رسالة فيها شتيمة أو صورة مرفوضة: بيتبلغ في الخاص، ومفيش أي كلمة في الجروب.
       onModerated: async (info) => {
         const to = config.whatsapp.ownerNumbers[0];
@@ -375,6 +382,27 @@ async function main() {
       }
     } catch (err) { logger.warn('interrupted notice failed: ' + err.message); }
   }
+
+  // تقرير فحص الصور: سطر واحد في اليوم، عن يوم كامل عدّى. لو الفحص فشل في
+  // صورة، السطر بيقول كده صريح — الفلتر الميت مش بيسيب أثر تاني.
+  async function reportImageStats() {
+    try {
+      const stats = imageStatsRef;
+      if (!stats) return;
+      const rows = stats.dueBefore(stats.day());
+      if (!rows.length) return;
+      const scanned = rows.reduce((a, r) => a + r.scanned, 0);
+      const failed = rows.reduce((a, r) => a + r.failed, 0);
+      await notifyOwner(copy.services.imageScanDaily({ scanned, failed, days: rows.length }));
+      for (const r of rows) stats.markReported(r.day);
+      logger.info(`تقرير فحص الصور: ${scanned} اتفحصت، ${failed} فشل، ${rows.length} يوم`);
+    } catch (err) {
+      logger.warn('تقرير فحص الصور فشل —', err && err.message);
+    }
+  }
+  setTimeout(() => { reportImageStats(); }, 20000);
+  const imageStatsTimer = setInterval(() => { reportImageStats(); }, 60 * 60 * 1000);
+  if (imageStatsTimer.unref) imageStatsTimer.unref();
 
   // ---------------------------------------------------------------- واتساب
   const qrFile = path.join(config.storage.output, 'wa-qr.png');

@@ -177,7 +177,7 @@ function createWorker({ pythonBin, scriptPath, modelPath, timeoutMs = 20000, log
 }
 
 // الواجهة اللي البوت بينادي عليها. scorer ممكن يتحقن في الاختبارات.
-function createImageGuard({ config = {}, logger = null, scorer = null } = {}) {
+function createImageGuard({ config = {}, logger = null, scorer = null, stats = null } = {}) {
   const cfg = config.imageGuard || config.image_guard || {};
   const thresholds = { ...DEFAULTS, ...(cfg.thresholds || {}) };
   const list = (v) => new Set((Array.isArray(v) ? v : String(v || '').split(',')).map((s) => String(s).trim()).filter(Boolean));
@@ -210,10 +210,14 @@ function createImageGuard({ config = {}, logger = null, scorer = null } = {}) {
     if (minor) return { level: null, action: 'skip-minor', skipped: 'سياق فيه أطفال', matched: minor };
     try {
       const res = await run(filePath);
+      // عدّاد: صورة اتفحصت فعلاً. الفشل ليه عدّاد لوحده لأن معناه إن الصورة
+      // عدّت من غير فحص.
+      if (stats) { try { stats.bump('scanned'); } catch (_) {} }
       return { ...decide(res, thresholds), raw: { max: res.max, exposed: res.exposed, ms: res.ms } };
     } catch (err) {
       // فشل الفحص مش سبب لمسح صورة حد، ومش سبب يوقف الرسالة: بتبقى ماشية
       // زي ما هي وصاحبه بياخد خبر بالخطأ.
+      if (stats) { try { stats.bump('failed'); } catch (_) {} }
       if (logger) logger.warn({ err: err.message }, 'image-guard check failed');
       return { level: null, action: 'none', error: err.message };
     }

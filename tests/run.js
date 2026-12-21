@@ -6952,6 +6952,63 @@ module.exports = {
     store.db.close();
   });
 
+  await test('١٩٨. عدّاد فحص الصور: الفشل بيتحسب، والتقرير اليومي بيطلع مرة واحدة', async () => {
+    const { createImageStats } = require('../src/memory/image-stats');
+    const { createImageGuard } = require('../src/security/image-guard');
+    const copy = require('../src/bot/copy');
+    const store = openStore(path.join(tmpdir('img-stats-'), 's.db'));
+    const stats = createImageStats({ db: store.db });
+
+    // ١) العدّاد بيفرّق بين صورة اتفحصت وفحص فشل.
+    stats.bump('scanned');
+    stats.bump('scanned');
+    stats.bump('failed');
+    const today = stats.get(stats.day());
+    assert.strictEqual(today.scanned, 2, 'عدد الصور المفحوصة غلط');
+    assert.strictEqual(today.failed, 1, 'عدد الفحوصات اللي فشلت غلط');
+
+    // ٢) اليوم اللي عدّى ولسه ما اتبلّغش بيظهر مرة واحدة، وبعد التبليغ بيختفي.
+    const day = '2026-12-20';
+    store.db.run('INSERT INTO image_scan_stats (day, scanned, failed) VALUES (?,?,?)', [day, 9, 3]);
+    const due = stats.dueBefore(stats.day());
+    assert.strictEqual(due.length, 1, 'اليوم المستحق ما ظهرش');
+    assert.strictEqual(due[0].scanned, 9);
+    assert.strictEqual(due[0].failed, 3);
+    stats.markReported(day);
+    assert.strictEqual(stats.dueBefore(stats.day()).length, 0, 'اليوم اتقرر مرتين');
+    // النهاردة نفسه مش مستحق: التقرير عن يوم كامل.
+    assert.ok(!stats.dueBefore(stats.day()).some((r) => r.day === stats.day()), 'النهاردة اتحسب يوم كامل');
+
+    // ٣) البوابة بتحسب: نجاح = مفحوصة، فشل = فشل، وسياق أطفال = ولا حاجة.
+    const s2 = createImageStats({ db: store.db });
+    const before = s2.get(s2.day());
+    const okGuard = createImageGuard({
+      scorer: async () => ({ max: { porn: 0, hentai: 0, sexy: 0 }, exposed: [] }),
+      stats: s2
+    });
+    await okGuard.check('/tmp/x.jpg');
+    const badGuard = createImageGuard({ scorer: async () => { throw new Error('العامل وقع'); }, stats: s2 });
+    await badGuard.check('/tmp/x.jpg');
+    const minorGuard = createImageGuard({
+      scorer: async () => { throw new Error('ما ينفعش يتنادى'); },
+      stats: s2,
+      config: { imageGuard: { minorChats: ['g1'] } }
+    });
+    await minorGuard.check('/tmp/x.jpg', { chatJid: 'g1' });
+    const after = s2.get(s2.day());
+    assert.strictEqual(after.scanned - before.scanned, 1, 'الصورة الناجحة ما اتحسبتش');
+    assert.strictEqual(after.failed - before.failed, 1, 'الفحص الفاشل ما اتحسبش');
+    assert.strictEqual(after.scanned - before.scanned + after.failed - before.failed, 2, 'صورة سياق الأطفال اتحسبت');
+
+    // ٤) السطر نفسه: بيقول الأرقام، وبيقول الفشل صريح.
+    const line = copy.services.imageScanDaily({ scanned: 12, failed: 1, days: 1 });
+    assert.ok(line.includes('12') && line.includes('1'), 'السطر مش فيه الأرقام: ' + line);
+    assert.ok(line.includes('فشل'), 'السطر مش بيقول إن فيه فشل');
+    const clean = copy.services.imageScanDaily({ scanned: 5, failed: 0, days: 1 });
+    assert.ok(clean.includes('مفيش فحص فشل'), 'السطر النضيف مش بيقول إن مفيش فشل');
+    store.db.close();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

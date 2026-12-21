@@ -479,6 +479,10 @@ const services = {
     const who = from && number && from !== number ? `${from} (${number})` : (from || number || 'حد');
     return `مسحت رسالة من ${who} في الجروب: فيها «${word}».`;
   },
+  // سطر واحد في اليوم عن صحة الفلتر. الفشل معناه صور عدّت من غير فحص.
+  imageScanDaily: ({ scanned = 0, failed = 0, days = 1 } = {}) => (failed
+    ? `فحص الصور (${days} يوم): ${scanned} صورة اتفحصت، و${failed} فحص فشل — يعني ${failed} صورة عدّت من غير فحص.`
+    : `فحص الصور (${days} يوم): ${scanned} صورة اتفحصت، ومفيش فحص فشل.`),
   // بلاغ صورة في الجروب. الحذف ساكت في الجروب، والكلام هنا لصاحبه بس —
   // نص من غير الصورة: مين، الدرجات، اللي حصل، والوقت.
   groupImage: ({ from = '', number = '', level = '', action = '', scores = null, error = null, at = null } = {}) => {
@@ -542,6 +546,7 @@ const SAMPLES = {
   'chat.imageSuggestive': {},
   'chat.imageSkippedMinor': {},
   'chat.imageCheckFailed': { reason: 'timeout' },
+  'services.imageScanDaily': { scanned: 12, failed: 1, days: 1 },
   'services.groupImage': { from: 'محمد', number: '201000000002', level: 'porn', action: 'kick', scores: { porn: 0.93, sexy: 0.03, hentai: 0.03 }, at: 1766260000000 },
   'services.groupImageWarning': { name: 'محمد' },
   'chat.greetingWhileBusy': { objective: 'بحث' },

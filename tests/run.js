@@ -917,7 +917,10 @@ module.exports = {
     assert.ok(/من غير مقدمات/.test(prompt), 'قاعدة الاختصار ناقصة');
     assert.ok(prompt.includes('browser_fill_form'), 'قائمة الأدوات ناقصة');
     assert.ok(prompt.includes('القاهرة'), 'الحقائق المحفوظة ناقصة');
-    assert.ok(prompt.length < 4000, 'البرومبت رجع طويل: ' + prompt.length);
+    // الحد ده على أداة واحدة: بيحرس الجزء الثابت من البرومبت (قدرة، ترتيب
+    // شغل، أمثلة نداء، قواعد) من أي زيادة غير محسوبة. ميزانية الحالة الحقيقية
+    // (٣٧ أداة) في اختبار ٢٠٢.
+    assert.ok(prompt.length < 6000, 'البرومبت رجع طويل: ' + prompt.length);
   });
 
   // --------------------------------------------------- 24) /stop بيوقف فعلاً
@@ -7395,6 +7398,364 @@ module.exports = {
       const honest = String(res.text).includes(copy.agent.noEvidence) || String(res.text).includes(copy.agent.noSource) || String(res.text).includes('مش قادر أتأكد');
       assert.ok(honest, 'لازم يقول الحقيقة بدل الأرقام: ' + res.text);
     } finally { h.close(); }
+  });
+
+  // ------------------------------------- 199) اللي الموديل شايفه عن كل أداة
+  await test('١٩٩. كل أداة ليها سطر بيقول إمتى تختارها بدل جارتها، وكل وسيط مشروح', async () => {
+    const registryLib = require('../src/tools');
+    const { tools } = registryLib.load(path.join(ROOT, 'src', 'tools'), null);
+    assert.strictEqual(tools.size, 37, 'عدد الأدوات اتغير: ' + tools.size);
+
+    // خانة من غير شرح = الموديل مش عارف يبعت فيها إيه، فالنداء بييجي ناقص.
+    const blind = [];
+    for (const t of tools.values()) {
+      for (const [name, prop] of Object.entries(t.parameters.properties || {})) {
+        if (!prop || !prop.description || String(prop.description).trim().length < 3) blind.push(`${t.name}.${name}`);
+      }
+    }
+    assert.deepStrictEqual(blind, [], 'وسائط من غير شرح: ' + blind.join(', '));
+
+    // كل وصف بيسمّي الجارة اللي بيتلخبط معاها في الحالات اللي بتتلخبط.
+    const NEIGHBOUR = {
+      browser_open: /read_url/, browser_click: /browser_type/, browser_type: /browser_fill_form/,
+      browser_fill_form: /browser_type/, browser_read: /ref/, browser_snapshot: /browser_read/,
+      browser_wait_for: /browser_expect/, browser_expect: /نجحت/, browser_extract: /browser_read/,
+      browser_select: /browser_type/, read_url: /browser_open/, read_document: /view_image/,
+      read_file: /read_document/, web_search: /read_url/, ask_user: /بديل/, remember: /recall/,
+      run_command: /sysinfo/, start_job: /job/, plan: /خطوات/
+    };
+    const vague = [];
+    for (const [name, re] of Object.entries(NEIGHBOUR)) {
+      const t = tools.get(name);
+      assert.ok(t, 'أداة ناقصة: ' + name);
+      if (!re.test(t.description)) vague.push(name);
+    }
+    assert.deepStrictEqual(vague, [], 'وصف مبيسيّش الجارة اللي بيتلخبط معاها: ' + vague.join(', '));
+
+    // السطر اللي بيوصل للبرومبت قصير كفاية: القايمة كلها تفضل جزء صغير من البرومبت.
+    const firstLines = [...tools.values()].map((t) => t.description.split('\n')[0]);
+    const listChars = firstLines.join('\n').length;
+    assert.ok(listChars < 9000, 'قايمة الأدوات اتخنت: ' + listChars + ' حرف');
+    debugBag.push('tool list chars=' + listChars);
+  });
+
+  // --------------------------------------- 139) القدرة، والكلام العادي
+  await test('٢٠٠. القدرة مكتوبة صريح، والرد العادي مبيدّعيش إن عنده أدوات', async () => {
+    const { buildSystemPrompt } = require('../src/ai/prompts');
+    const registryLib = require('../src/tools');
+    const { tools } = registryLib.load(path.join(ROOT, 'src', 'tools'), null);
+    const schemas = registryLib.schemas(tools);
+    const full = buildSystemPrompt({ config: {}, facts: [], tools: schemas });
+
+    assert.ok(/اللي بتقدر تعمله/.test(full), 'مفيش سطر قدرة في البرومبت');
+    assert.ok(/تفتح أي موقع/.test(full) && /تسجل دخول/.test(full) && /تشتغل على مهمة طويلة/.test(full), 'القدرة ناقصة');
+    assert.ok(/مينفعش تقول "مش قادر"/.test(full), 'البرومبت مش بيمنع نفي القدرة');
+    assert.ok(/الشغل على موقع بالترتيب/.test(full), 'ترتيب أدوات المتصفح مش مكتوب');
+    assert.ok(full.includes('browser_open {"url":'), 'القايمة مش بتقول شكل النداء');
+    for (const t of tools.values()) assert.ok(full.includes(`- ${t.name}`), 'أداة مش في القايمة: ' + t.name);
+
+    // الكلام العادي: مفيش أدوات، ومفيش ادعاء إن عنده أدوات.
+    const casual = buildSystemPrompt({ config: {}, facts: [], tools: [] });
+    assert.ok(/كلام عادي مش مهمة/.test(casual), 'البرومبت مش بيقول إن ده كلام عادي');
+    assert.ok(!/اللي بتقدر تعمله/.test(casual), 'القدرة لسه في برومبت الكلام العادي');
+    assert.ok(!casual.includes('browser_open'), 'أدوات مكتوبة في برومبت الكلام العادي');
+
+    // والحلقة نفسها: طلب الكلام العادي مبياخدش أدوات، والبرومبت بتاعه مبيقولوش
+    // إن عنده ٣٦ أداة. ده كان بيحصل في نفس الطلب: قايمة كاملة + «من غير أدوات».
+    const { createAgent } = require('../src/ai/agent');
+    const store = openStore(path.join(tmpdir('cap-'), 'c.db'));
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const seen = [];
+    const provider = {
+      chat: async ({ messages, tools: sent }) => {
+        seen.push({ messages, tools: sent });
+        return { message: { role: 'assistant', content: 'تمام' }, usage: {} };
+      }
+    };
+    const registry = { get: () => undefined, schemas: () => schemas, list: () => [...tools.values()], tools };
+    const outDir = tmpdir('cap-out-');
+    const agent = createAgent({
+      config: {
+        limits: { maxSteps: 3, maxMinutes: 5, maxSameCallRepeats: 3, maxToolCalls: 5 },
+        model: { name: 'fake-model' },
+        budget: {}, storage: { output: outDir, sandbox: path.join(outDir, 'sandbox') }
+      },
+      logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+      provider, registry, approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+      tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} }, ask: async () => ({ ok: false })
+    });
+    const task = store.tasks.create({ chatId: '111', objective: 'ازيك', grantLevel: 1 });
+    await agent.run({ task, chatId: '111', userText: 'ازيك', casual: true });
+    const req = seen[seen.length - 1];
+    assert.ok(req, 'الموديل ما اتنداش أصلاً');
+    assert.strictEqual((req.tools || []).length, 0, 'طلب الكلام العادي بياخد أدوات');
+    const sys = req.messages.filter((m) => m.role === 'system').map((m) => String(m.content)).join('\n');
+    assert.ok(!/browser_open/.test(sys), 'البرومبت بيقول عنده أدوات في نفس الطلب اللي من غير أدوات');
+    store.db.close();
+  });
+
+  // --------------------------------- 140) «مش قادر» من غير محاولة
+  await test('٢٠١. «مش قادر» من غير ولا أداة بترجع مرة واحدة، والسؤال العادي لأ', async () => {
+    const { createAgent } = require('../src/ai/agent');
+    const registryLib = require('../src/tools');
+    const { tools } = registryLib.load(path.join(ROOT, 'src', 'tools'), null);
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+
+    async function runWith(replies, { casual = false, userText = 'شوف الموقع ده' } = {}) {
+      const store = openStore(path.join(tmpdir('cap2-'), 'c2.db'));
+      const seen = [];
+      let i = 0;
+      const provider = {
+        chat: async ({ messages }) => {
+          seen.push(messages);
+          const content = replies[Math.min(i, replies.length - 1)];
+          i++;
+          return { message: { role: 'assistant', content }, usage: {} };
+        }
+      };
+      const registry = { get: () => undefined, schemas: () => registryLib.schemas(tools), list: () => [...tools.values()], tools };
+      const outDir = tmpdir('cap2-out-');
+      const agent = createAgent({
+        config: {
+          limits: { maxSteps: 5, maxMinutes: 5, maxSameCallRepeats: 3, maxToolCalls: 5 },
+          model: { name: 'fake-model' },
+          budget: {}, storage: { output: outDir, sandbox: path.join(outDir, 'sandbox') }
+        },
+        logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+        provider, registry, approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+        tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} }, ask: async () => ({ ok: false })
+      });
+      const task = store.tasks.create({ chatId: '111', objective: userText, grantLevel: 1 });
+      const res = await agent.run({ task, chatId: '111', userText, casual });
+      const nudges = seen.slice(1).flatMap((msgs) => msgs.filter((m) => m.role === 'user').map((m) => String(m.content)))
+        .filter((t) => t.includes('لسه ما جربت ولا أداة'));
+      store.db.close();
+      return { calls: seen.length, nudges, text: res.text };
+    }
+
+    // نفي القدرة: مرة واحدة، وبعدها الرد التاني هو اللي بيوصل.
+    const denied = await runWith(['أنا مقدرش أفتح مواقع أو أتصفح الإنترنت.', 'الموقع عنده عرضين.']);
+    assert.strictEqual(denied.calls, 2, 'الحاجز ما رجّعش الموديل يجرّب');
+    assert.strictEqual(denied.nudges.length, 1, 'الدفعة اتبعتت ' + denied.nudges.length + ' مرة');
+    assert.strictEqual(denied.text, 'الموقع عنده عرضين.');
+
+    // كلام عادي: مفيش دفع. الرد زي ما هو.
+    const chat = await runWith(['مش قادر أساعدك في ده.'], { casual: true, userText: 'ازيك' });
+    assert.strictEqual(chat.calls, 1, 'الحاجز اشتغل في الكلام العادي');
+    assert.strictEqual(chat.text, 'مش قادر أساعدك في ده.');
+
+    // سؤال عادي مش نفي قدرة: كان ده اللي الحاجز القديم بيمسكه (أي «؟»).
+    const asked = await runWith(['فين الملف؟'], { userText: 'هات الملف' });
+    assert.strictEqual(asked.calls, 1, 'سؤال عادي اتحسب نفي قدرة');
+
+    // «مش عارف» بعد محاولة فاشلة جواب شرعي، مش نفي قدرة.
+    const dunno = await runWith(['مش عارف، مش لاقي حاجة في البحث.'], { userText: 'دور على سعر الحاجة دي' });
+    assert.strictEqual(dunno.calls, 1, '«مش عارف» اتحسبت نفي قدرة');
+  });
+
+  // ------------------------------------------- 141) ميزانية البرومبت
+  await test('٢٠٢. ٣٧ أداة بتفضل في حدود معقولة من البرومبت', async () => {
+    const { buildSystemPrompt } = require('../src/ai/prompts');
+    const registryLib = require('../src/tools');
+    const { tools } = registryLib.load(path.join(ROOT, 'src', 'tools'), null);
+    const schemas = registryLib.schemas(tools);
+    const prompt = buildSystemPrompt({ config: {}, facts: [{ key: 'city', value: 'القاهرة' }], tools: schemas });
+    const toolsJson = JSON.stringify(schemas);
+    // الحدود دي مقاسة: قبل التغيير كان البرومبت 7025 حرف وتعريفات الأدوات
+    // 21041. بعد الأوصاف والوسائط والقدرة والترتيب: 9827 و23684. وبعد أمثلة
+    // النداء: 10809 و23741. وبعد شكل النداء لكل أداة (٣٧ سطر JSON مولّد من
+    // الـschema): 11555 و25447 — الحدود اترفعت مع الزيادة المقاسة دي، مش
+    // عشان تيست حمرا تعدي. أي زيادة كبيرة بعد كده (وصف بيطول، أداة بتتضاف،
+    // مثال جديد) لازم تبان هنا مش في فاتورة الموديل.
+    assert.ok(prompt.length < 12500, 'البرومبت كبر: ' + prompt.length + ' حرف');
+    assert.ok(toolsJson.length < 27000, 'تعريفات الأدوات كبرت: ' + toolsJson.length + ' حرف');
+    debugBag.push(`prompt=${prompt.length} chars, tools=${toolsJson.length} chars`);
+  });
+
+  // -------------------------------- 204) أمثلة شكل النداء
+  await test('٢٠٤. أمثلة النداء في البرومبت بتسمّي أدوات موجودة فعلًا، وبس', async () => {
+    const { buildSystemPrompt } = require('../src/ai/prompts');
+    const registryLib = require('../src/tools');
+    const { tools } = registryLib.load(path.join(ROOT, 'src', 'tools'), null);
+    const prompt = buildSystemPrompt({ config: {}, facts: [], tools: registryLib.schemas(tools) });
+
+    const start = prompt.indexOf('شكل النداء');
+    assert.ok(start > 0, 'مفيش أمثلة نداء في البرومبت');
+    const block = prompt.slice(start, prompt.indexOf('الكلام:', start));
+    assert.ok(/أمثلة للشكل بس/.test(block), 'الأمثلة مش مكتوب إنها شكل بس مش قواعد');
+
+    // أي اسم أداة في الأمثلة لازم يكون في السجل. اسم مخترع هنا = الموديل
+    // بينده على أداة مش موجودة، والرد اللي بيوصله «مفيش أداة اسمها كذا».
+    const named = [...new Set([...block.matchAll(/\b([a-z][a-z0-9_]{2,40})\s*\{/g)].map((m) => m[1]))];
+    assert.ok(named.length >= 6, 'الأمثلة قليلة: ' + named.join(', '));
+    const invented = named.filter((n) => !tools.has(n));
+    assert.deepStrictEqual(invented, [], 'أدوات مش موجودة في الأمثلة: ' + invented.join(', '));
+
+    // العيلات المطلوبة: المتصفح (فتح/ضغط/كتابة)، البحث، قراءة ملف، توصيل ملف
+    // له، والجدولة. مفيش أداة إرسال رسالة ولا تقويم في السجل، فالتوصيل بـ
+    // write_file والجدولة بـschedule_task — وده اللي الأمثلة بتوريه.
+    for (const family of ['browser_open', 'browser_click', 'browser_type', 'web_search', 'read_document', 'write_file', 'schedule_task']) {
+      assert.ok(named.includes(family), 'مفيش مثال لعيلة ' + family);
+    }
+    assert.ok(/(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}|YYYY-MM-DDTHH:MM:SS)/.test(block), 'صيغة وقت الجدولة مش في المثال');
+    debugBag.push('example tools=' + named.join(','));
+  });
+
+  // ---------------------------- 205) شكل النداء لكل أداة في البرومبت
+  await test('٢٠٥. كل أداة في القايمة معاها شكل ندائها: كائن JSON بمفاتيحها هي', async () => {
+    const { buildSystemPrompt } = require('../src/ai/prompts');
+    const registryLib = require('../src/tools');
+    const { tools } = registryLib.load(path.join(ROOT, 'src', 'tools'), null);
+    const prompt = buildSystemPrompt({ config: {}, facts: [], tools: registryLib.schemas(tools) });
+
+    // الشكل بيتقري من السطر نفسه: كائن JSON متوازن بعد اسم الأداة.
+    function shapeOf(line) {
+      const start = line.indexOf('{');
+      if (start < 0) return null;
+      let depth = 0;
+      let inString = false;
+      for (let i = start; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '"' && line[i - 1] !== '\\') inString = !inString;
+        if (inString) continue;
+        if (ch === '{') depth++;
+        if (ch === '}') {
+          depth--;
+          if (depth === 0) return line.slice(start, i + 1);
+        }
+      }
+      return null;
+    }
+
+    const seen = new Map();
+    for (const line of prompt.split('\n')) {
+      const m = /^- ([a-z][a-z0-9_]{2,40}) \{/.exec(line);
+      if (!m) continue;
+      const json = shapeOf(line);
+      assert.ok(json, `شكل ${m[1]} مش متوازن: ${line.slice(0, 120)}`);
+      let shape;
+      assert.doesNotThrow(() => { shape = JSON.parse(json); }, `شكل ${m[1]} مش JSON: ${json}`);
+      assert.ok(shape && typeof shape === 'object' && !Array.isArray(shape), `شكل ${m[1]} مش كائن`);
+      seen.set(m[1], shape);
+    }
+
+    const withoutShape = [...tools.keys()].filter((n) => !seen.has(n));
+    assert.deepStrictEqual(withoutShape, [], 'أدوات من غير شكل نداء: ' + withoutShape.join(', '));
+
+    for (const t of tools.values()) {
+      const shape = seen.get(t.name);
+      const props = Object.keys((t.parameters && t.parameters.properties) || {});
+      const required = (t.parameters && t.parameters.required) || [];
+      const keys = Object.keys(shape);
+      // مفتاح مخترع = الموديل بيبعت خانة مش في الـschema، والنداء بيرجع خطأ.
+      const invented = keys.filter((k) => !props.includes(k));
+      assert.deepStrictEqual(invented, [], `مفاتيح مش في ${t.name}: ` + invented.join(', '));
+      // وسيط مطلوب مش في الشكل = الشكل بيعلّم نداءً ناقص.
+      const missing = required.filter((k) => !keys.includes(k));
+      assert.deepStrictEqual(missing, [], `وسائط مطلوبة مش في شكل ${t.name}: ` + missing.join(', '));
+      // أداة من غير أي وسيط (زي sysinfo) شكلها {} وده صح؛ أداة ليها وسائط
+      // وشكلها فاضي يعني الشكل مش بيعلم حاجة.
+      if (props.length) assert.ok(keys.length > 0, `شكل ${t.name} فاضي`);
+    }
+    debugBag.push('shapes=' + seen.size);
+  });
+
+  // ------------------- 206) إجبار الشكل لما الجولة اللي فاتت كانت غلط
+  await test('٢٠٦. النداء الغلط الشكل بيجبر الجولة اللي بعده تبقى نداء أداة، والرد العادي لأ', async () => {
+    const { createAgent } = require('../src/ai/agent');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+
+    const echo = {
+      name: 'echo_text',
+      description: 'ترجيع النص زي ما هو، للاختبار.',
+      parameters: { type: 'object', properties: { text: { type: 'string', description: 'النص' } }, required: ['text'] },
+      risk: 0,
+      handler: async () => ({ text: 'ok' })
+    };
+    const toolMap = new Map([[echo.name, echo]]);
+    const registry = {
+      get: (n) => toolMap.get(n),
+      schemas: () => [{ type: 'function', function: { name: echo.name, description: echo.description, parameters: echo.parameters } }],
+      list: () => [echo],
+      tools: toolMap
+    };
+
+    async function run(replies, { casual = false, userText = 'شوف الموقع ده' } = {}) {
+      const store = openStore(path.join(tmpdir('shape-'), 's.db'));
+      const calls = [];
+      let i = 0;
+      const provider = {
+        chat: async ({ messages, tools: sent, toolChoice }) => {
+          calls.push({ toolChoice, tools: (sent || []).length, messages: messages.map((m) => String(m.content || '')) });
+          const reply = replies[Math.min(i, replies.length - 1)];
+          i++;
+          return { message: reply, usage: {} };
+        }
+      };
+      const outDir = tmpdir('shape-out-');
+      const agent = createAgent({
+        config: {
+          limits: { maxSteps: 6, maxMinutes: 5, maxSameCallRepeats: 3, maxToolCalls: 6 },
+          model: { name: 'fake-model' },
+          budget: {}, storage: { output: outDir, sandbox: path.join(outDir, 'sandbox') }
+        },
+        logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+        provider, registry, approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+        tg: null, cost: { budgetStatus: () => ({ exceeded: false }), record() {} }, ask: async () => ({ ok: false })
+      });
+      const task = store.tasks.create({ chatId: '111', objective: userText, grantLevel: 1 });
+      const res = await agent.run({ task, chatId: '111', userText, casual });
+      store.db.close();
+      return { calls, res };
+    }
+
+    let n = 0;
+    const call = (args) => ({
+      role: 'assistant',
+      content: '',
+      tool_calls: [{ id: 'c' + (++n), type: 'function', function: { name: 'echo_text', arguments: args } }]
+    });
+
+    // ١) JSON بايظ: الجولة اللي بعده بتتبعت بـrequired، وبعدها بترجع auto.
+    const bad = await run([call('{"text":'), call('{"text":"hi"}'), { role: 'assistant', content: 'تم.' }]);
+    assert.strictEqual(bad.calls[0].toolChoice, undefined, 'أول جولة اتفرضت');
+    assert.strictEqual(bad.calls[1].toolChoice, 'required', 'التصحيح مش مفروض: ' + bad.calls[1].toolChoice);
+    assert.strictEqual(bad.calls[2].toolChoice, undefined, 'الإجبار فضل شغال بعد جولة واحدة');
+    assert.strictEqual(bad.res.text, 'تم.');
+
+    // ٢) وسيط مطلوب ناقص: نفس الحكاية.
+    const missing = await run([call('{}'), call('{"text":"hi"}'), { role: 'assistant', content: 'تم.' }]);
+    assert.strictEqual(missing.calls[1].toolChoice, 'required', 'الوسيط الناقص مش مفروض');
+
+    // ٣) «مش قادر» من غير أداة: الدفعة اللي بعدها نداء مفروض.
+    const denied = await run([
+      { role: 'assistant', content: 'أنا مقدرش أفتح مواقع.' },
+      call('{"text":"hi"}'),
+      { role: 'assistant', content: 'الموقع عنده عرضين.' }
+    ]);
+    assert.strictEqual(denied.calls[1].toolChoice, 'required', 'الدفعة مش مفروضة');
+    assert.strictEqual(denied.res.text, 'الموقع عنده عرضين.');
+
+    // ٤) نفي قدرة بعد حاجز: مفيش حاجز تاني فوقه. الرد اللي جه بعد تصحيح هو
+    // نتيجة التصحيح؛ دفع تاني عليه بيضاعف ميزانية نفس الرد (اختبار ٢١٣
+    // بيقيس الميزانية دي). الحاجز الأول هنا حاجز الأرقام: رد بأرقام جهاز من
+    // غير sysinfo.
+    const stacked = await run(
+      [
+        { role: 'assistant', content: 'عندك 16 جيجا رام.' },
+        { role: 'assistant', content: 'أنا مقدرش أفتح مواقع.' }
+      ],
+      { userText: 'كام رام عندي في الجهاز؟' }
+    );
+    const nudgedTwice = stacked.calls.some((c) => c.messages.some((t) => t.includes('لسه ما جربت ولا أداة')));
+    assert.ok(!nudgedTwice, 'حاجز نفي القدرة اشتغل فوق حاجز تاني');
+    assert.strictEqual(stacked.calls.length, 2, 'عدد الجولات بعد حاجز: ' + stacked.calls.length);
+    assert.strictEqual(stacked.res.text, 'أنا مقدرش أفتح مواقع.');
+
+    // ٥) الرد العادي: مفيش إجبار في أي جولة، ومفيش أدوات في الطلب.
+    const plain = await run([{ role: 'assistant', content: 'تمام.' }], { casual: true, userText: 'ازيك' });
+    assert.ok(plain.calls.every((c) => c.toolChoice === undefined), 'الكلام العادي اتفرض');
+    assert.strictEqual(plain.calls[0].tools, 0, 'الكلام العادي بياخد أدوات');
   });
 
   // ------------------------------------------------------------ التقرير

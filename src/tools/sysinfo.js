@@ -20,7 +20,7 @@ function disk() {
 
 module.exports = {
   name: 'sysinfo',
-  description: 'أرقام الجهاز اللي البوت شغال عليه: الرام، المساحة، عدد الأنوية، النظام، نسخة نود. أي رقم عن الجهاز لازم ييجي من هنا.',
+  description: 'أرقام الجهاز اللي البوت شغال عليه: الرام، المساحة، عدد الأنوية، النظام، نسخة نود. أي رقم عن الجهاز لازم ييجي من هنا، مش من دماغك.',
   risk: 0,
   retryable: true,
   parameters: { type: 'object', properties: {}, required: [] },

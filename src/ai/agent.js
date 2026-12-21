@@ -45,6 +45,11 @@ function moneyNudge(amounts) {
     + 'يا إما تجيبه من مصدر وتشوف الرقم في النتيجة، يا إما تقولّي بصراحة إنك مش قادر توصل للمعلومة ومش هتخمّن.';
 }
 
+// نفي القدرة: الموديل بيقول «مش قادر» أو «مفيش عندي وصول» بدل ما يستخدم أداة.
+// مش أي سؤال (ده اللي كان بيخلي الحاجز القديم يشتغل في الكلام العادي)، ومش
+// أي «مش عارف» (ده جواب شرعي لما الأداة ترجع فاضي).
+const CAPABILITY_DENIAL = /(مش\s*قادر|مش\s*قادرة|مقدرش|مابقدرش|مش\s*بقدر|مش\s*ممكن|مفيش\s*طريق(ة|ه)|معنديش\s*(وصول|صلاحية|إمكانية)|مش\s*عندي\s*(وصول|صلاحية|إمكانية)|مش\s*مسموح\s*لي|مش\s*بيسمح\s*لي|مش\s*متاح\s*لي|لا\s*أستطيع|لا\s*اقدر|أنا\s*مجرد\s*(نموذج|ذكاء))/;
+
 function withTimeout(promise, ms, label) {
   let timer;
   const timeout = new Promise((_, reject) => {
@@ -165,7 +170,7 @@ function createAgent(deps) {
     if (!check.ok) {
       const text = `وسائط غير صالحة لأداة ${tool.name}: ${check.errors.join(' | ')}. صحّح الاستدعاء.`;
       tasks.recordToolCall({ taskId: task.id, toolName: tool.name, args, risk, ok: false, error: check.errors.join('; '), errorClass: 'validation', ms: 0 });
-      return { text, ok: false };
+      return { text, ok: false, shapeError: true };
     }
 
     // 2) منع تكرار نفس الاستدعاء
@@ -430,10 +435,22 @@ function createAgent(deps) {
     let researchNudged = false;
     // انحراف الشخصية: كلام صحبة/قعدة — البوت مساعد مش رفيق
     let personaNudged = false;
+    // نفي قدرة من غير ولا أداة: مرة ندفعه يجرب، وبعدها كلامه هو.
+    let capabilityNudged = false;
+    // أي حاجز دفع الموديل جولة تصحيح. الجولة اللي بعد حاجز مش مكان لحاجز
+    // تاني فوقها: الحاجز اللي بعد حاجز بيضاعف ميزانية نفس الرد، والرد اللي
+    // جه بعد تصحيح هو نتيجة التصحيح، مش رد مستقل يستاهل دفع تاني.
+    let guardFired = false;
+    // الجولة اللي جاية لازم تبقى نداء أداة: نداء غلط الشكل، أو نفي قدرة.
+    let forceCallShape = false;
+    // تعريفات الأدوات مرة واحدة: البرومبت والطلب لازم يشوفوا نفس الحاجة.
+    // قبل كده كانوا بيتحسبوا مرتين، والبرومبت كان بياخد الأدوات كاملة حتى
+    // في الرد العادي اللي بيتبعت من غير أدوات خالص.
+    const toolSchemas = casual ? [] : registry.schemas();
     const system = buildSystemPrompt({
       config,
       facts: facts.forPrompt(),
-      tools: registry.schemas(),
+      tools: toolSchemas,
       resume: resume ? recovery.resumePoint(task.id) : null,
       plan: readPlan(db, task.id)
     });
@@ -467,7 +484,6 @@ function createAgent(deps) {
         content: 'الرسالة دي كلام عادي مش مهمة. ردّ سطر أو سطرين بالمصري، من غير خطة، ومن غير أسئلة توضيحية، ومن غير أدوات. لو مش فاهمها، قول إنك مش فاهم واسأله يقصد إيه في سطر واحد.'
       });
     }
-    const toolSchemas = casual ? [] : registry.schemas();
     let lastText = '';
     // لو المزود رفض الصور مرة، مبنبعتش تاني في نفس المهمة
     let imagesAllowed = true;
@@ -504,7 +520,18 @@ function createAgent(deps) {
 
       let res;
       try {
-        res = await provider.chat({ messages, tools: toolSchemas });
+        // إجبار الشكل: الـruntime مش بيعرف يفرض أداة بعينها — اللي بيعرفه إن
+        // الجولة دي لازم تبقى نداء أداة مش كلام (tool_choice). بنستعمله في
+        // الحالتين اللي إحنا متأكدين فيهما إن اللي فات كان غلط: نداء مش مطابق
+        // للـschema، أو «مش قادر» من غير محاولة. مش بنفرضه على طول، لأن الرد
+        // النهائي لازم يبقى كلام من غير أدوات.
+        const forceCall = forceCallShape && toolSchemas.length > 0;
+        forceCallShape = false;
+        res = await provider.chat({
+          messages,
+          tools: toolSchemas,
+          ...(forceCall ? { toolChoice: 'required' } : {})
+        });
       } catch (err) {
         const cls = classifyError(err);
         tasks.recordError({ taskId: task.id, toolName: 'model', method: 'chat', error: err.message, errorClass: cls, attempts: 3 });
@@ -548,6 +575,7 @@ function createAgent(deps) {
               content: 'ردك الأخير فيه جزء من تعليماتك الداخلية، واللي بتكلمه مش المفروض يشوفها ولا يسمع عنها. اكتب ردك من تاني: قصير، طبيعي، من غير أي سطر من التعليمات، ومن غير أي كلام إن دي تعليمات أو قواعد.'
             });
             tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: الرد فيه تعليمات داخلية', payload: { draft: draft.slice(0, 200) } });
+            guardFired = true;
             continue;
           }
           logger.warn('agent: الرد اتلوّث تاني — بعت سطر محايد بدل الملوّث');
@@ -556,12 +584,29 @@ function createAgent(deps) {
           tasks.setStatus(task.id, 'done', { last_success: summarize(lastText, 200) });
           return { text: lastText, status: 'done', taskId: task.id };
         }
+        // حاجز الاستسلام: الموديل بيقول «مش قادر» ومجرّبش ولا أداة. الحاجز ده
+        // اتشال في 537e4ff لأنه كان بيمسك أي سؤال (علامة استفهام كانت كفاية)
+        // وبيحطّ كلام تعليمات في وسط الشات العادي. رجع هنا مضيّق على نفي
+        // القدرة نفسه، وبعد ما الأدوات بقت مكتوبة صريح في البرومبت.
+        if (!capabilityNudged && !guardFired && !casual && counters.toolCalls === 0 && CAPABILITY_DENIAL.test(draft)) {
+          capabilityNudged = true;
+          guardFired = true;
+          logger.warn('agent: نفي قدرة من غير أداة — دفع لتجربة الأداة');
+          messages.push({
+            role: 'user',
+            content: 'انت قلت إنك مش قادر، وانت لسه ما جربت ولا أداة في المهمة دي. عندك أدوات بتعمل ده فعلًا: web_search للبحث، browser_open لفتح موقع، read_url لصفحة، read_document لملف، view_image لصورة. جرّب الأداة اللي بتعمل الحاجة دي دلوقتي، وبعدها قول اللي حصل. لو الأداة نفسها فشلت، قول ايه اللي وقفك بالظبط بدل ما تقول إنك مش قادر.'
+          });
+          tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: نفي قدرة من غير أداة', payload: { draft: draft.slice(0, 200) } });
+          forceCallShape = true;
+          continue;
+        }
         // شبكة أمان للأرقام: sysinfo هي الطريقة الصح، بس لو الموديل ادّعى أرقام
         // جهاز من غير أي أداة، مش بنسلمها. مرة واحدة بس.
         const asksAboutHost = /(رام|ذاكرة|مساحة|هارد|ديسك|تخزين|معالج|بروسيسور|أنوية|نواة|\bram\b|\bcpu\b|\bdisk\b|\bstorage\b)/i.test(String(userText || ''));
         const claimsNumber = /(\d+(\.\d+)?\s*(gb|mb|tb|جيجا|ميجا|تيرا)|\d+\s*%|\d+\s*(نواة|أنوية|core|cores))/i.test(draft);
         if (!numbersNudged && counters.toolCalls === 0 && asksAboutHost && claimsNumber) {
           numbersNudged = true;
+          guardFired = true;
           messages.push({
             role: 'user',
             content: 'الأرقام دي مش جاية من أداة. استخدم sysinfo (أو run_command زي "free -m" و"df -h") واستخدم الناتج زي ما هو، ولو مشتغلتش قول إنك مش عارف.'
@@ -579,6 +624,7 @@ function createAgent(deps) {
         if (!background && (looksLikeResearch(userText) && counters.toolCalls === 0 || searchedNoSource)) {
           if (!researchNudged) {
             researchNudged = true;
+            guardFired = true;
             messages.push({
               role: 'user',
               content: searchedNoSource
@@ -596,6 +642,7 @@ function createAgent(deps) {
         if (PERSONA_DRIFT.test(draft)) {
           if (!personaNudged) {
             personaNudged = true;
+            guardFired = true;
             logger.warn('agent: كلام صحبة في الرد — طلب إعادة صياغة');
             messages.push({
               role: 'user',
@@ -672,6 +719,7 @@ function createAgent(deps) {
           guard.claims.used += 1;
           const kinds = unverifiedClaims.map((u) => u.kind);
           logger.warn('agent: ادعاء من غير استدعاء بيثبته — طلب تأكيد (' + kinds.join(',') + ')');
+          guardFired = true;
           messages.push({ role: 'user', content: claimNudge(unverifiedClaims) });
           tasks.appendStep(task.id, {
             kind: 'internal',
@@ -683,6 +731,7 @@ function createAgent(deps) {
         if (unsourcedAmounts.length && guard.money.used < guard.money.max) {
           guard.money.used += 1;
           logger.warn('agent: الرد فيه مبلغ من غير استدعاء رجّعه — طلب تأكيد');
+          guardFired = true;
           messages.push({ role: 'user', content: moneyNudge(unsourcedAmounts) });
           tasks.appendStep(task.id, {
             kind: 'internal',
@@ -756,11 +805,11 @@ function createAgent(deps) {
 
         let outcome;
         if (argError) {
-          outcome = { text: `وسائط ${name} مش JSON صالح (${argError}). ابعت JSON صح.`, ok: false };
+          outcome = { text: `وسائط ${name} مش JSON صالح (${argError}). ابعت JSON صح.`, ok: false, shapeError: true };
           tasks.recordToolCall({ taskId: task.id, toolName: name || '?', args: {}, risk: 0, ok: false, error: `bad_json: ${argError}`, errorClass: 'validation', ms: 0 });
         } else if (!tool) {
           const available = [...registry.tools.keys()].join(', ');
-          outcome = { text: `مفيش أداة اسمها "${name}". المتاح: ${available}`, ok: false };
+          outcome = { text: `مفيش أداة اسمها "${name}". المتاح: ${available}`, ok: false, shapeError: true };
           tasks.recordToolCall({ taskId: task.id, toolName: name || '?', args, risk: 0, ok: false, error: 'unknown_tool', errorClass: 'validation', ms: 0 });
         } else {
           // رسالة حالة واحدة بتتعدّل، مش رسالة لكل أداة
@@ -770,6 +819,9 @@ function createAgent(deps) {
           });
         }
 
+        // نداء غلط الشكل: الجولة اللي بعدها بتتبعت بـtool_choice=required،
+        // عشان التصحيح يبقى نداء صح مش اعتذار.
+        if (outcome.shapeError) forceCallShape = true;
         if (outcome.ok) counters.toolOk++;
         const rawText = outcome.text || '(فاضي)';
         const resultCap = Math.max(500, Number(config.limits.toolResultChars) || 4000);

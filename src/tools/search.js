@@ -254,7 +254,7 @@ module.exports = {
   normalizeArabic,
   scoreResult: arabic.scoreResult,
   name: 'web_search',
-  description: 'بحث في الويب وإرجاع نتائج بعناوين وروابط ومقتطفات. استخدمه لأي معلومة خارجية حديثة. يقبل أكتر من استعلام.',
+  description: 'بحث في الويب وإرجاع عناوين وروابط ومقتطفات. ابدأ بيها أي معلومة خارجية (سعر، شركة، خبر، لينك تحميل، مقارنة)، وتقدر تبعت أكتر من استعلام في نفس النداء. بعدها افتح المصدر بـread_url أو browser_open لو محتاج التفاصيل.',
   risk: 0,
   parameters: {
     type: 'object',

@@ -594,7 +594,7 @@ module.exports = [
   {
     riskFor: openRisk,
     name: 'browser_open',
-    description: 'فتح رابط في متصفح حقيقي ظاهر (patchright + كروم) والحصول على نص الصفحة. استخدمه لما read_url يفشل أو لما الصفحة محتاجة جافاسكريبت. بيحتفظ بجلسة تسجيل الدخول.',
+    description: 'فتح رابط في متصفح حقيقي وقراءة الصفحة: نصها، والعناصر اللي بتتداس، وخانات الإدخال. ابدأ بيها أي شغل على موقع، وخصوصًا لو read_url رجّع فاضي أو الصفحة محتاجة جافاسكريبت. بتحتفظ بالجلسة وبتسجيل الدخول بين النداءات.\nبيرجّع: نص الصفحة + العناصر بأرقام ref + خانات الإدخال بأرقام.',
     risk: 1,
     parameters: {
       type: 'object',
@@ -611,7 +611,7 @@ module.exports = [
   {
     riskFor: clickRisk,
     name: 'browser_click',
-    description: 'ضغط على عنصر في الصفحة المفتوحة. بيحاول بالـrole، بعدها بالنص الظاهر، بعدها بالـCSS.',
+    description: 'ضغط على زرار أو لينك أو أيقونة في الصفحة المفتوحة، بالرقم اللي شفته في browser_read أو browser_snapshot أو بنصه الظاهر. للكتابة في خانة استخدم browser_type، ولفورم كامل browser_fill_form.\nبعد الضغط استخدم browser_wait_for أو browser_expect قبل ما تقول إن حاجة حصلت.',
     risk: 1,
     parameters: {
       type: 'object',
@@ -623,7 +623,7 @@ module.exports = [
         intent: { type: 'string', maxLength: 40, description: 'اللي الضغطة بتعمله: pay/order/buy/confirm/delete/transfer أو read/navigate. لو الفعل بيدفع أو بيأكد أو بيحذف، لازم تقولها.' },
         text: { type: 'string', maxLength: 200, description: 'النص الظاهر على العنصر' },
         session: baseProps.session,
-        wait_ms: { type: 'integer', minimum: 0, maximum: 15000 }
+        wait_ms: { type: 'integer', minimum: 0, maximum: 15000, description: 'انتظار إضافي بعد الضغط بالمللي' }
       },
       required: []
     },
@@ -632,7 +632,7 @@ module.exports = [
   {
     riskFor: typeRisk,
     name: 'browser_type',
-    description: 'كتابة نص في خانة إدخال في الصفحة المفتوحة، مع إمكانية الضغط على Enter.',
+    description: 'كتابة نص في خانة واحدة في الصفحة المفتوحة، مع Enter لو عايز. لخانة واحدة بس: لو الفورم فيه كذا خانة استخدم browser_fill_form، ولو قايمة منسدلة browser_select.',
     risk: 1,
     parameters: {
       type: 'object',
@@ -640,11 +640,11 @@ module.exports = [
         value: { type: 'string', maxLength: 2000, description: 'النص اللي هيتكتب' },
         ref: { type: 'string', maxLength: 8, acceptsNumber: true, description: 'رقم العنصر من الشجرة' },
         field_index: { type: 'integer', minimum: 0, maximum: 200, description: 'رقم خانة الإدخال من قائمة الخانات' },
-        placeholder: { type: 'string', maxLength: 200 },
-        selector: { type: 'string', maxLength: 300 },
-        role: { type: 'string', maxLength: 40 },
-        name: { type: 'string', maxLength: 200 },
-        text: { type: 'string', maxLength: 200 },
+        placeholder: { type: 'string', maxLength: 200, description: 'النص اللي جوه الخانة (بديل لرقم الخانة)' },
+        selector: { type: 'string', maxLength: 300, description: 'CSS selector للخانة (بديل لرقم الخانة)' },
+        role: { type: 'string', maxLength: 40, description: 'دور العنصر: textbox أو searchbox…' },
+        name: { type: 'string', maxLength: 200, description: 'الاسم المرئي للعنصر مع role' },
+        text: { type: 'string', maxLength: 200, description: 'النص الظاهر على الخانة' },
         submit: { type: 'boolean', description: 'يدوس Enter بعد الكتابة' },
         session: baseProps.session
       },
@@ -655,7 +655,7 @@ module.exports = [
   {
     riskFor: fillFormRisk,
     name: 'browser_fill_form',
-    description: 'تعبئة فورم كامل مرة واحدة (تسجيل دخول، بحث متقدم، أي فورم). بتاخد قائمة خانات بالرقم اللي شفته في browser_read، وبتدوس زرار الإرسال. استخدمها بدل سلسلة browser_type متكررة.',
+    description: 'تعبئة فورم كامل مرة واحدة (دخول، بحث، أي فورم) بأرقام الخانات اللي شفتها في browser_read، وضغط زرار الإرسال. استخدمها بدل سلسلة browser_type متكررة.',
     risk: 2,
     parameters: {
       type: 'object',
@@ -676,7 +676,7 @@ module.exports = [
         },
         submit_text: { type: 'string', maxLength: 200, description: 'نص زرار الإرسال زي "سجل دخول"' },
         submit_role: { type: 'string', maxLength: 40, description: 'أو دوره زي button' },
-        submit_selector: { type: 'string', maxLength: 300 },
+        submit_selector: { type: 'string', maxLength: 300, description: 'CSS selector لزرار الإرسال (بديل عن النص والدور)' },
         submit: { type: 'boolean', description: 'يدوس Enter في آخر خانة لو مفيش زرار' },
         session: baseProps.session
       },
@@ -686,7 +686,7 @@ module.exports = [
   },
   {
     name: 'browser_screenshot',
-    description: 'تصوير الصفحة الحالية: بتوصل لصاحبك على تليجرام وبتوصلك انت كمان كصورة تشوفها. استخدمها لما الشكل هو المهم أو لما الشجرة مش كفاية.',
+    description: 'تصوير الصفحة الحالية كصورة: بتوصل لصاحبك على تليجرام وبتوصلك انت كمان تشوفها. استخدمها لما الشكل هو المهم (تصميم، كابتشا، ترتيب عناصر) أو لما النص والشجرة مش كفاية.',
     risk: 1,
     parameters: {
       type: 'object',
@@ -701,14 +701,14 @@ module.exports = [
   },
   {
     name: 'browser_read',
-    description: 'قراءة نص الصفحة المفتوحة حالياً في المتصفح من غير تنقل. بترجّع كمان شجرة العناصر وخانات الإدخال، ولو عايز تشوف الشكل ابعت image=true.',
+    description: 'قراءة الصفحة المفتوحة دلوقتي من غير تنقل: نصها، شجرة العناصر، وخانات الإدخال بأرقام. ده اللي بتاخد منه أرقام ref للضغط والكتابة. لو الشكل نفسه مهم ابعت image=true.',
     risk: 0,
     parameters: {
       type: 'object',
       properties: {
         session: baseProps.session,
         image: { type: 'boolean', description: 'تبعت صورة الصفحة للموديل مع النص (مفيدة لما الشكل هو المهم)' },
-        max_chars: { type: 'integer', minimum: 500, maximum: 20000 }
+        max_chars: { type: 'integer', minimum: 500, maximum: 20000, description: 'أقصى حروف من نص الصفحة (افتراضي كله)' }
       },
       required: []
     },
@@ -716,7 +716,7 @@ module.exports = [
   },
   {
     name: 'browser_snapshot',
-    description: 'شجرة كل العناصر القابلة للضغط في الصفحة (أزرار، روابط، أيقونات، خانات) بأرقام ref وأسماء. استخدمها لما تدوّر على حاجة مش لاقيها بالكلام، زي أيقونة تسجيل الدخول.',
+    description: 'شجرة كل حاجة بتتداس في الصفحة (زرار، لينك، أيقونة) بأرقام ref وأسماء. استخدمها لما browser_read ما لاقاش اللي بتدور عليه بالكلام، زي أيقونة دخول من غير نص.',
     risk: 0,
     parameters: {
       type: 'object',
@@ -740,7 +740,7 @@ module.exports = [
   },
   {
     name: 'browser_wait_for',
-    description: 'استنى لحد ما حاجة تحصل في الصفحة: نص يظهر، نص يختفي، عنصر يبقى موجود، الرابط يتغير، أو التحميل يخلص. استخدمه بعد أي ضغطة بدل ما تقرا الصفحة بسرعة وتفتكر إنها فاضية.',
+    description: 'استنى لحد ما حاجة تحصل في الصفحة: نص يظهر أو يختفي، عنصر يبقى موجود، الرابط يتغير، أو التحميل يخلص. استخدمه بعد أي ضغطة أو تنقل بدل ما تقرا الصفحة بسرعة وتفتكر إنها فاضية. للتحقق اللي بيرجع دليل استخدم browser_expect.',
     risk: 0,
     parameters: {
       type: 'object',
@@ -759,7 +759,7 @@ module.exports = [
   },
   {
     name: 'browser_expect',
-    description: 'تحقق من حالة الصفحة الحالية وارجع النتيجة والدليل اللي شافه. لازم تستخدمه قبل ما تقول إن أي حاجة نجحت: النص اللي بتقوله لازم يكون جاي من هنا.',
+    description: 'يتأكد إن حاجة في الصفحة بقت كده فعلًا ويرجّع الدليل اللي شافه. لازم تستخدمه قبل ما تقول إن خطوة نجحت أو حاجة اتسجلت: الكلام اللي بتقوله لازم ييجي من هنا، مش من الضغطة.',
     risk: 0,
     parameters: {
       type: 'object',
@@ -791,7 +791,7 @@ module.exports = [
   },
   {
     name: 'browser_extract',
-    description: 'استخراج منظم: بدل ما تقرا الصفحة كلها، حدد حاوية متكررة (زي كارت إعلان) والحقول اللي عايزها، وارجعلك صفوف. مثالي للقوايم والأسعار والنتايج.',
+    description: 'استخراج صفوف من صفحة فيها عناصر متكررة (كروت إعلانات، نتايج بحث، جداول): حدد الحاوية والحقول وارجعلك قايمة. استخدمها بدل browser_read لما عايز قايمة أو أسعار، مش نص الصفحة كله.',
     risk: 0,
     parameters: {
       type: 'object',
@@ -812,18 +812,18 @@ module.exports = [
   },
   {
     name: 'browser_select',
-    description: 'اختيار قيمة من قائمة منسدلة (select أو قائمة مخصصة) بالنص الظاهر أو القيمة. بيرجع القيمة اللي اتثبتت فعلاً في القائمة.',
+    description: 'اختيار قيمة من قائمة منسدلة (select أو قايمة مخصصة) بالنص الظاهر أو القيمة، وبيرجّع اللي اتثبت فعلًا. للكتابة في خانة نص استخدم browser_type.',
     risk: 1,
     parameters: {
       type: 'object',
       properties: {
         selector: { type: 'string', maxLength: 300, description: 'CSS selector للقائمة' },
         field_index: { type: 'integer', minimum: 0, maximum: 200, description: 'رقم الخانة من browser_read' },
-        placeholder: { type: 'string', maxLength: 200 },
-        ref: { type: 'string', maxLength: 8, acceptsNumber: true },
-        role: { type: 'string', maxLength: 40 },
-        name: { type: 'string', maxLength: 200 },
-        text: { type: 'string', maxLength: 200 },
+        placeholder: { type: 'string', maxLength: 200, description: 'النص اللي جوه القايمة (بديل عن رقم الخانة)' },
+        ref: { type: 'string', maxLength: 8, acceptsNumber: true, description: 'رقم القايمة من browser_read' },
+        role: { type: 'string', maxLength: 40, description: 'دور العنصر: combobox أو listbox' },
+        name: { type: 'string', maxLength: 200, description: 'الاسم المرئي للقايمة مع role' },
+        text: { type: 'string', maxLength: 200, description: 'النص الظاهر على القايمة' },
         value: { type: 'string', maxLength: 200, description: 'قيمة الخيار (value)' },
         option_text: { type: 'string', maxLength: 200, description: 'النص الظاهر للخيار' },
         session: baseProps.session
@@ -834,16 +834,16 @@ module.exports = [
   },
   {
     name: 'browser_upload',
-    description: 'رفع ملف على خانة ملفات في الصفحة. الملفات لازم تكون في مجلد المخرجات (اللي بتكتب فيه بـwrite_file).',
+    description: 'رفع ملف على خانة ملفات في الصفحة. الملف لازم يكون في مجلد المخرجات (اللي بتكتب فيه بـwrite_file أو اللي صاحبك بعته).',
     risk: 2,
     parameters: {
       type: 'object',
       properties: {
         paths: { type: 'array', maxItems: 5, description: 'مسارات الملفات (اسم الملف في مجلد المخرجات أو مساره الكامل)' },
         selector: { type: 'string', maxLength: 300, description: 'CSS selector لخانة الملفات' },
-        field_index: { type: 'integer', minimum: 0, maximum: 200 },
-        placeholder: { type: 'string', maxLength: 200 },
-        ref: { type: 'string', maxLength: 8, acceptsNumber: true },
+        field_index: { type: 'integer', minimum: 0, maximum: 200, description: 'رقم خانة الملفات من browser_read' },
+        placeholder: { type: 'string', maxLength: 200, description: 'النص اللي جوه خانة الملفات' },
+        ref: { type: 'string', maxLength: 8, acceptsNumber: true, description: 'رقم خانة الملفات من browser_read أو browser_snapshot' },
         session: baseProps.session
       },
       required: ['paths']
@@ -852,7 +852,7 @@ module.exports = [
   },
   {
     name: 'browser_scroll',
-    description: 'سكرول في الصفحة لتحت أو لفوق، أو لحد عنصر. الصفحات اللي بتحمّل محتوى وهي بتنزل مش هتشوفه غير كده.',
+    description: 'سكرول لتحت أو لفوق أو لحد عنصر. المواقع اللي بتحمّل محتوى وهي بتنزل (نتايج، تعليقات) مش هتشوف الباقي غير بالسكرول.',
     risk: 1,
     parameters: {
       type: 'object',
@@ -869,7 +869,7 @@ module.exports = [
   },
   {
     name: 'browser_tabs',
-    description: 'التابات المفتوحة: اعرضها، بدّل بينها، أو اقفل واحدة. تسجيل الدخول والدفع بيفتحوا تاب جديد، فلازم تعرف تتنقل بينهم.',
+    description: 'التابات المفتوحة: اعرضها، بدّل بينها، أو اقفل واحدة. تسجيل الدخول والدفع بيفتحوا تاب جديد، فلو الصفحة اتغيرت فجأة اعرض التابات الأول.',
     risk: 1,
     parameters: {
       type: 'object',
@@ -884,7 +884,7 @@ module.exports = [
   },
   {
     name: 'browser_close',
-    description: 'قفل جلسة المتصفح وتحرير البروفايل.',
+    description: 'قفل جلسة المتصفح وتحرير البروفايل. استخدمها في آخر الشغل على موقع، أو لو المتصفح اتهنج وقررت تبدأ من جديد.',
     risk: 0,
     parameters: { type: 'object', properties: { session: baseProps.session }, required: [] },
     handler: closeBrowser

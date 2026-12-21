@@ -20,7 +20,7 @@ function isReadOnly(command, list) {
 
 module.exports = {
   name: 'run_command',
-  description: 'تنفيذ أمر. أوامر التشخيص للقراءة بس (free, df, du, ls, nproc, uname, uptime, ps) بتشتغل من غير موافقة. أي أمر تاني محتاج موافقتك.',
+  description: 'تنفيذ أمر على الجهاز اللي البوت شغال عليه. أوامر التشخيص للقراءة بس (free, df, du, ls, nproc, uname, uptime, ps) بتشتغل من غير موافقة، وأي أمر تاني بيطلب موافقة صاحبك. لأرقام الجهاز استخدم sysinfo.',
   risk: 3,
   // خطر الاستدعاء: أمر قراءة بحت = صفر، فمفيش طلب موافقة عليه.
   riskFor(args, config) {

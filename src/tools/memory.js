@@ -3,7 +3,7 @@
 module.exports = [
   {
     name: 'remember',
-    description: 'حفظ حقيقة عن صاحبك أو عن شغله في الذاكرة، عشان تفتكرها بعدين من غير ما تسأله تاني.',
+    description: 'حفظ حقيقة عن صاحبك أو عن شغله في الذاكرة، عشان تفتكرها بعدين من غير ما تسأله تاني. للبحث في المحفوظ استخدم recall.',
     // خطر 2: الذاكرة بتتحقن في البرومبت بعد كده، فأي حاجة بتتكتب هنا لازم
     // تمر على موافقته — الحفظ بيغيّر سلوك البوت في المهام الجاية.
     risk: 2,
@@ -29,11 +29,11 @@ module.exports = [
   },
   {
     name: 'recall',
-    description: 'بحث في الذاكرة المحفوظة عن حقيقة أو معلومة قديمة.',
+    description: 'بحث في الذاكرة المحفوظة عن حقيقة أو معلومة قديمة (اسم، سعر، قرار، تفاصيل من كلام سابق). استخدمها قبل ما تسأله عن حاجة يمكن تكون محفوظة.',
     risk: 0,
     parameters: {
       type: 'object',
-      properties: { query: { type: 'string', minLength: 1, maxLength: 200 } },
+      properties: { query: { type: 'string', minLength: 1, maxLength: 200, description: 'الكلمة أو السؤال اللي بتدور عليه في المحفوظ' } },
       required: ['query']
     },
     async handler(args, ctx) {

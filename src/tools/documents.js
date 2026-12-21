@@ -37,13 +37,13 @@ async function docxText(file) {
 module.exports = [
   {
     name: 'read_document',
-    description: 'قراءة ملف PDF أو Word أو نص من مجلد المخرجات وإرجاع نصه. للصور استخدم view_image.',
+    description: 'قراءة ملف PDF أو Word أو نص من مجلد المخرجات وإرجاع نصه. استخدمها لأي مستند صاحبك بعته. للصور استخدم view_image، وللينك read_url.',
     risk: 0,
     parameters: {
       type: 'object',
       properties: {
         filename: { type: 'string', minLength: 1, maxLength: 200, description: 'مسار الملف نسبةً لمجلد المخرجات، مثال: sandbox/123-تقرير.pdf' },
-        max_chars: { type: 'integer', minimum: 500, maximum: 20000 }
+        max_chars: { type: 'integer', minimum: 500, maximum: 20000, description: 'أقصى حروف ترجع من الملف (افتراضي 6000)' }
       },
       required: ['filename']
     },

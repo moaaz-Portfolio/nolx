@@ -8,13 +8,13 @@ const { runProcess, ensureDir } = require('../security/sandbox');
 
 module.exports = {
   name: 'run_python',
-  description: 'تنفيذ كود Python وحفظ مخرجاته. مقفول افتراضياً، وبيطلب موافقتك قبل التنفيذ.',
+  description: 'تنفيذ كود Python وحفظ مخرجاته. مقفول افتراضياً وبيطلب موافقة صاحبك قبل التنفيذ. استخدمها للحسابات ومعالجة الملفات اللي مالهاش أداة جاهزة.',
   risk: 2,
   parameters: {
     type: 'object',
     properties: {
       code: { type: 'string', minLength: 1, maxLength: 20000, description: 'كود Python' },
-      timeout_ms: { type: 'integer', minimum: 1000, maximum: 120000 }
+      timeout_ms: { type: 'integer', minimum: 1000, maximum: 120000, description: 'أقصى وقت تنفيذ بالمللي' }
     },
     required: ['code']
   },

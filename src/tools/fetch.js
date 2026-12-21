@@ -125,7 +125,7 @@ function excerpts(text, find, { radius = 260, max = 5 } = {}) {
 
 module.exports = {
   name: 'read_url',
-  description: 'قراءة صفحة ويب وإرجاع محتواها كنص. بيحاول Fetch API الأول وبعدها fetch عادي. لو محجوبة، بيقولك.',
+  description: 'قراءة صفحة ويب ثابتة وإرجاع نصها من غير متصفح: أسرع من browser_open للأخبار والمقالات. لو الصفحة محتاجة جافاسكريبت أو رجّعت محجوبة، استخدم browser_open.',
   risk: 0,
   parameters: {
     type: 'object',

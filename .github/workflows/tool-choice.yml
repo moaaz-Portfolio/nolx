@@ -1,0 +1,45 @@
+name: tool-choice
+
+# اختيار الأداة: هل الموديل، وهو شايف اللي شايفه فعلًا، بينده على الأداة الصح؟
+#
+# الحالات من رسايله الحقيقية في tests/fixtures/replay، والبرومبت وتعريفات
+# الأدوات بيتولّدوا من الكود اللي في الفرع ده. يعني نفس السكربت على نسختين
+# بيقيس الفرق بينهم بنفس الموديل ونفس الحالات.
+#
+# تشغيل يدوي بس (بيصرف من حصة المفتاح)، ومفيش أي سر بيتطبع في اللوج.
+on:
+  workflow_dispatch:
+    inputs:
+      label:
+        description: 'اسم التشغيل في التقرير (before / after)'
+        type: string
+        default: 'after'
+      model:
+        description: 'الموديل (يفضى = BENCH_MODEL_NAME)'
+        type: string
+        default: ''
+
+jobs:
+  tool-choice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: install deps
+        run: npm install --no-audit --no-fund --omit=optional
+      - name: which tool does it pick
+        env:
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          MODEL_NAME: ${{ inputs.model || vars.BENCH_MODEL_NAME || 'gemini-3.5-flash-lite' }}
+          MODEL_BASE_URL: ${{ vars.BENCH_MODEL_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
+        run: node tests/bench/tool-choice.js --label '${{ inputs.label }}' --out tool-choice.json
+      - name: upload the result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tool-choice-${{ inputs.label }}
+          path: tool-choice.json
+          if-no-files-found: warn

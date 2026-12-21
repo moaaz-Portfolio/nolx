@@ -11,7 +11,7 @@ const MAX_WRITE = 300000;
 module.exports = [
   {
     name: 'write_file',
-    description: 'كتابة ملف نصي (md, txt, csv, json, html) في مجلد المخرجات وإرساله لصاحبك. استخدمه للتقارير والجداول البسيطة.',
+    description: 'كتابة ملف نصي (md, txt, csv, json, html) في مجلد المخرجات، وإرساله لصاحبك لو عايز. للتقارير والجداول البسيطة، ولصفحة HTML.',
     risk: 1,
     parameters: {
       type: 'object',
@@ -35,13 +35,13 @@ module.exports = [
   },
   {
     name: 'read_file',
-    description: 'قراءة ملف نصي من مجلد المخرجات.',
+    description: 'قراءة ملف نصي من مجلد المخرجات (اللي كتبته انت أو صاحبك بعته). للPDF وWord استخدم read_document، وللصور view_image.',
     risk: 0,
     parameters: {
       type: 'object',
       properties: {
-        filename: { type: 'string', minLength: 1, maxLength: 200 },
-        max_chars: { type: 'integer', minimum: 200, maximum: 20000 }
+        filename: { type: 'string', minLength: 1, maxLength: 200, description: 'اسم الملف في مجلد المخرجات' },
+        max_chars: { type: 'integer', minimum: 200, maximum: 20000, description: 'أقصى حروف ترجع من الملف (افتراضي 6000)' }
       },
       required: ['filename']
     },
@@ -54,11 +54,11 @@ module.exports = [
   },
   {
     name: 'view_image',
-    description: 'تشوف صورة محفوظة عندك (صورة بعتها صاحبك أو لقطة من المتصفح). الصورة نفسها بترجع ليك.',
+    description: 'تشوف صورة محفوظة عندك: صورة بعتها صاحبك أو لقطة من المتصفح. الصورة نفسها بترجع لك، فتقدر توصفها أو تقرا اللي فيها.',
     risk: 0,
     parameters: {
       type: 'object',
-      properties: { filename: { type: 'string', minLength: 1, maxLength: 200 } },
+      properties: { filename: { type: 'string', minLength: 1, maxLength: 200, description: 'اسم الصورة في مجلد المخرجات (jpg, png, webp, gif)' } },
       required: ['filename']
     },
     async handler(args, ctx) {
@@ -75,9 +75,9 @@ module.exports = [
   },
   {
     name: 'list_files',
-    description: 'عرض الملفات الموجودة في مجلد المخرجات.',
+    description: 'عرض الملفات اللي في مجلد المخرجات أو مجلد جواه، بأسمائها وأحجامها. استخدمها لما تكون مش متأكد من اسم ملف أو محتاج تعرف الموجود.',
     risk: 0,
-    parameters: { type: 'object', properties: { subdir: { type: 'string', maxLength: 100 } }, required: [] },
+    parameters: { type: 'object', properties: { subdir: { type: 'string', maxLength: 100, description: 'مجلد جوه مجلد المخرجات (سيبه فاضي للمجلد نفسه)' } }, required: [] },
     async handler(args, ctx) {
       const dir = resolveSafe(ctx.config.storage.output, args.subdir || '');
       if (!fs.existsSync(dir)) return 'المجلد فاضي.';

@@ -89,6 +89,9 @@ function listen(server) {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address();
+      // نفس آلية الاستثناء الوحيدة: منفذ فتحته العملية دي بنفسها، على
+      // loopback بس. hosts.js هو اللي بيقرر، مش check تاني هنا.
+      try { require('../security/hosts').allowLoopbackPort(addr.port); } catch (_) {}
       resolve(`http://127.0.0.1:${addr.port}/`);
     });
   });

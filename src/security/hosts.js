@@ -69,14 +69,33 @@ function isPrivateHost(host) {
   return false;
 }
 
+// استثناء loopback محدود: منافذ بعينها فتحتها العملية دي (سيرفر الفيكستشر
+// في التيستات، ومعاينة الموقع). مش افتراضي، ومش نطاق خاص، ومش 169.254/16.
+let loopbackPorts = new Set();
+function allowLoopbackPort(port) {
+  const n = Number(port);
+  if (Number.isInteger(n) && n > 0 && n < 65536) loopbackPorts.add(n);
+}
+function resetLoopbackPorts() { loopbackPorts = new Set(); }
+
+function isAllowedLoopback(host, url) {
+  const h = String(host || '').toLowerCase();
+  if (!['127.0.0.1', 'localhost', '::1'].includes(h)) return false;
+  try {
+    const u = new URL(url);
+    const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+    return loopbackPorts.has(port);
+  } catch (_) { return false; }
+}
+
 // بوابة كاملة لوجهة: البروتوكول + القايمة المسموحة + منع الداخلي.
 function checkDestination(url, opts = {}) {
   const base = checkUrl(url, opts);
   if (!base.ok) return base;
-  if (isPrivateHost(base.host)) {
+  if (isPrivateHost(base.host) && !isAllowedLoopback(base.host, url)) {
     return { ok: false, host: base.host, private: true, reason: `العنوان ${base.host} داخلي/محلي — مش هفتحه من هنا.` };
   }
   return base;
 }
 
-module.exports = { checkUrl, parseAllowed, hostMatches, isPrivateHost, checkDestination };
+module.exports = { checkUrl, parseAllowed, hostMatches, isPrivateHost, checkDestination, allowLoopbackPort, resetLoopbackPorts };

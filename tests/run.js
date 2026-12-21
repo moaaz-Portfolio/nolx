@@ -3933,6 +3933,33 @@ module.exports = {
     assert.ok(/اتظبط|اتغير|غيّر/.test(String(res2.text)), 'الاسم اتغيّر في السكوت: ' + res2.text);
   });
 
+  await test('٣١٨. تصحيح جوّه مهمة شغالة بيتنفذ حتى لو التصنيف قال كلام — «وصلني» مش رد على تعديل', async () => {
+    // المشكلة الحقيقية: «صلّح الأسباب دي في نفس الملفات…» وهو شغال، القرار
+    // رجّع كلام، والرد كان «تمام، وصلني» — والشغل ماتغيّرش.
+    const h = steerHarness({
+      provider: { modelName: 'fake', chat: async ({ messages }) => {
+        const line = String(((messages || []).find((m) => m.role === 'user') || {}).content || '');
+        // الأول شغل، والتعديل بيتصنّف «كلام» بالغلط — ده اللي حصل فعلًا.
+        if (line.includes('صلّح الأسباب')) return { message: { content: '{"intent":"chat","answer":"text","pending":"","why":"misclassified"}' } };
+        return { message: { content: '{"intent":"request","answer":"text","pending":"","why":"work"}' } };
+      } }
+    });
+    const control = require('../src/services/control');
+    const first = h.inbound('ابني الموقع');
+    await fakes.waitUntil(() => h.runs.length === 1, 8000);
+    const task = h.store.db.get('SELECT * FROM tasks ORDER BY id DESC LIMIT 1');
+    const msg = 'صلّح الأسباب دي في نفس الملفات وبعدين ابعتلي النسخة التانية';
+    const out = await h.inbound(msg);
+    assert.strictEqual(out.handled, 'steered', 'التعديل اتعامل ككلام: ' + JSON.stringify(out));
+    const notes = control.takeNotes(task.id);
+    assert.ok(notes.length === 1 && String(notes[0]).includes('صلّح الأسباب'), 'التعديل ماحصلش للمهمة: ' + JSON.stringify(notes));
+    const said = h.texts.map((t) => String(t.text || '')).join(' | ');
+    assert.ok(!/تمام، وصلني|وصلني\./.test(said), 'رد استلام بدل تنفيذ: ' + said);
+    h.release();
+    await first;
+    h.store.db.close();
+  });
+
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';

@@ -674,6 +674,9 @@ function createHandler({
         const forced = decision.source === 'structural' && !decision.modelIntent;
         let intent = decision.intent || '';
         if ((!intent || forced) && isCasual(text)) intent = 'chat';
+        // تصنيف «كلام» على رسالة مش كلام وهو شغال = تعليمة ضاعت. رسالة في
+        // مهمة شغالة ومش كلام عادي بتتحول تعليمة على نفس المهمة، مش رد كلام.
+        if (intent === 'chat' && !isCasual(text)) intent = 'correct';
         // سؤال عن الشغل الشغال: بيتجاوب من حالة المهمة نفسها، مش إقرار طابور.
         if (intent === 'status') {
           await channels.sendMessage(chatId, statusLine(running));

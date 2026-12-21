@@ -3529,6 +3529,65 @@ module.exports = {
     }
   });
 
+  await test('٢٩٧. طلب بحث بالعربي بيتحوّل لاستعلامات بلغة المصادر قبل البحث — والكلام الزايد مابيوصلش للمحرك', async () => {
+    // اللي بيتقاس هنا الاستعلام اللي بيخرج من العملية، مش النتايج — النت
+    // بتخلي الحكم على النتايج متقلب.
+    const search = require('../src/tools/search');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const captured = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      captured.push(String(url));
+      return {
+        ok: true,
+        text: async () => '{}',
+        json: async () => ({ AbstractText: '', RelatedTopics: [{ FirstURL: 'https://github.com/x/y', Text: 'CSI sensing wifi repo' }], Results: [] })
+      };
+    };
+    const asked = [];
+    const provider = {
+      modelName: 'fake',
+      chat: async ({ messages }) => {
+        const sys = String((messages && messages[0] && messages[0].content) || '');
+        if (sys.includes(search.QUERY_REWRITE_MARKER)) {
+          asked.push(String(messages[1].content));
+          return { message: { content: '{"queries":["CSI sensing wifi github repository","CSI sensing wifi github"]}' } };
+        }
+        return { message: { content: '{"relevant":[1]}' } };
+      }
+    };
+    const ctx = {
+      config: { search: { provider: 'duckduckgo', count: 5 }, browser: { enabled: false } },
+      task: { id: 1 }, provider, logger: quiet, cost: null
+    };
+    try {
+      await search.handler({ query: 'تعرف تجيبلي ريبوهات عن CSI sensing wifi' }, ctx);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+
+    assert.strictEqual(asked.length, 1, 'التحويل اتنادى ' + asked.length + ' مرة');
+    assert.ok(asked[0].includes('CSI sensing wifi'), 'الطلب الأصلي ماحصلش للتحويل: ' + asked[0].slice(0, 120));
+
+    const urls = captured.join('\n');
+    assert.ok(urls.includes('CSI+sensing+wifi+github+repository') || urls.includes('CSI%20sensing%20wifi%20github%20repository'),
+      'المصطلح التقني ماخرجش للمحرك: ' + urls.slice(0, 300));
+    assert.ok(!/%D8|%D9/.test(urls.split('\n')[0]), 'الاستعلام الأول اللي خرج لسه فيه عربي: ' + urls.split('\n')[0].slice(0, 200));
+    assert.ok(!urls.includes('kl=eg-ar'), 'المنطقة العربية اتقفلت على استعلام مش عربي: ' + urls.slice(0, 200));
+
+    // وطلب إنجليزي: مفيش تحويل خالص
+    const before = asked.length;
+    const captured2 = captured.length;
+    globalThis.fetch = async (url) => { captured.push(String(url)); return { ok: true, text: async () => '{}', json: async () => ({ AbstractText: '', RelatedTopics: [], Results: [] }) }; };
+    try {
+      await search.handler({ query: 'CSI sensing wifi github repository' }, ctx);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    assert.strictEqual(asked.length, before, 'التحويل اتنادى على طلب إنجليزي');
+    assert.ok(captured.length > captured2, 'البحث الإنجليزي ماخرجش للمحرك');
+  });
+
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';

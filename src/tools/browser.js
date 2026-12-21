@@ -9,7 +9,7 @@ const typing = require('../browser/typing');
 const imageLib = require('../browser/image');
 const dom = require('../browser/dom');
 const hosts = require('../security/hosts');
-const { resolveSafe } = require('../security/sandbox');
+const { resolveSafe, ensureDir } = require('../security/sandbox');
 const { truncate } = require('../utils/text');
 const { scopeOf, assertScope } = require('../state/chat-state');
 
@@ -47,6 +47,57 @@ function browserMissingMessage(err) {
   if (/ERR_HTTP_RESPONSE_CODE_FAILURE|ERR_CONNECTION|ERR_NAME_NOT_RESOLVED|ERR_ABORTED/.test(raw)) return 'المتصفح مقدرش يوصل للصفحة (الموقع رفض الطلب أو الشبكة قطعت). متعتمدش على أي محتوى قديم.';
   if (/intercepts pointer events/.test(raw)) return 'فيه طبقة فوق العنصر (كوكيز/مودال) بتمنع الضغط. اقفلها الأول.';
   return raw;
+}
+
+
+// تنزيل من المتصفح: الملف اللي الصفحة بتنزّله بيتحفظ ببايتاته وبيتبعت.
+// الحالة اللي محتاجة ده: لينكات تنزيل مابتنفعش مع fetch (بتقفل على كوكيز أو
+// على جلسة تسجيل دخول)، أو الملف بيتبعت بعد ضغطة زرار.
+const MAX_BROWSER_DOWNLOAD = 20 * 1024 * 1024;
+
+function safeDownloadName(name) {
+  const base = String(name == null ? '' : name).trim() || 'download.bin';
+  return base.replace(/[\\/:*?"<>|]/g, '_').slice(0, 120) || 'download.bin';
+}
+
+async function browserDownload(args, ctx) {
+  try {
+    const session = await sessionFor(args, ctx);
+    const page = session.page;
+    const timeout = Number(ctx.config.browser && ctx.config.browser.timeoutMs) || 30000;
+    // الضغطة أو التنقل لازم يحصلوا مع انتظار حدث التنزيل في نفس اللحظة، وإلا
+    // الحدث بييجي قبل ما نسمعه ويضيع.
+    const trigger = async () => {
+      if (args.url) {
+        const verdict = hosts.checkUrl(args.url, { allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || [] });
+        if (!verdict.ok) throw new Error(`مش هفتح الرابط: ${verdict.reason}`);
+        await page.goto(args.url, { waitUntil: 'domcontentloaded', timeout });
+        return;
+      }
+      const found = await nav.findLocator(page, args, timeout);
+      if (!found.locator) throw new Error('مش لاقي العنصر اللي بيتنزّل منه — استخدم browser_snapshot وشوف الأرقام');
+      await found.locator.click({ timeout });
+    };
+    const [download] = await Promise.all([
+      page.waitForEvent('download', { timeout }),
+      trigger()
+    ]);
+    const target = resolveSafe(ctx.config.storage.output, safeDownloadName(args.filename || download.suggestedFilename()));
+    ensureDir(path.dirname(target));
+    await download.saveAs(target);
+    const size = fs.existsSync(target) ? fs.statSync(target).size : 0;
+    if (!size) return 'التنزيل بدأ بس الملف طلع فاضي — مفيش ملف اتبعت.';
+    if (size > Number((ctx.config.limits && ctx.config.limits.maxDownloadBytes) || MAX_BROWSER_DOWNLOAD)) {
+      try { fs.unlinkSync(target); } catch (_) {}
+      return `الملف أكبر من السقف: ${size} بايت — اتمسح ومش هيتبعت.`;
+    }
+    return {
+      text: `نزّلت الملف من المتصفح: ${path.basename(target)} — ${size} بايت. بعته لصاحبك.`,
+      documents: [target]
+    };
+  } catch (err) {
+    return browserMissingMessage(err);
+  }
 }
 
 async function openUrl(args, ctx) {
@@ -936,7 +987,28 @@ module.exports = [
 // كل أداة متصفح بتعدي من صف الشات: مهمتين في شات واحد مايقدروش يدوسوا
 // ويقروا نفس الصفحة في نفس اللحظة. اللف بيحصل مرة واحدة عند التحميل،
 // والهاندلر نفسه ما اتغيرش.
+
+// أداة التنزيل: بعد اللف بتاع الصف، فبتاخد نفس الصف بتاع الشات زي أي أداة متصفح.
+module.exports.push({
+  name: 'browser_download',
+  description: 'تنزيل ملف من المتصفح (PDF، صورة، zip، صوت) وحفظه وإرساله لصاحبك. استخدمها لما لينك التنزيل محتاج جلسة أو كوكيز، أو لما التنزيل بيبدأ بعد ضغطة زرار. لصفحة عادية استخدم read_url مع save.',
+  risk: 1,
+  parameters: {
+    type: 'object',
+    properties: {
+      url: { type: 'string', minLength: 8, maxLength: 2000, description: 'رابط التنزيل المباشر (اختياري لو هتضغط على عنصر)' },
+      ref: { type: 'string', maxLength: 8, acceptsNumber: true, description: 'رقم العنصر اللي بيبدأ التنزيل' },
+      selector: { type: 'string', maxLength: 300, description: 'CSS selector للعنصر' },
+      text: { type: 'string', maxLength: 200, description: 'النص الظاهر على العنصر' },
+      filename: { type: 'string', maxLength: 120, description: 'اسم الملف بعد الحفظ' },
+      session: baseProps.session
+    },
+    required: []
+  },
+  handler: browserDownload
+});
 module.exports = module.exports.map((tool) => (
   tool && typeof tool.handler === 'function' ? { ...tool, handler: lock.wrap(tool.handler) } : tool
 ));
+
 

@@ -7625,7 +7625,7 @@ module.exports = {
   await test('١٩٩. كل أداة ليها سطر بيقول إمتى تختارها بدل جارتها، وكل وسيط مشروح', async () => {
     const registryLib = require('../src/tools');
     const { tools } = registryLib.load(path.join(ROOT, 'src', 'tools'), null);
-    assert.strictEqual(tools.size, 38, 'عدد الأدوات اتغير: ' + tools.size);
+    assert.strictEqual(tools.size, 39, 'عدد الأدوات اتغير: ' + tools.size);
 
     // خانة من غير شرح = الموديل مش عارف يبعت فيها إيه، فالنداء بييجي ناقص.
     const blind = [];
@@ -7787,11 +7787,13 @@ module.exports = {
     // النداء: 10809 و23741. وبعد شكل النداء لكل أداة (٣٨ سطر JSON مولّد من
     // الـschema): 11555 و25447. وبعد أداة check_image: 12454 و26197 — الأداة
     // الجديدة خدت سطرها من وصفها هي (الوصف بيقول للموديل يستخدمها لما توصله
-    // صورة)، وشيلت السطر الزيادة من الأمثلة عشان تفضل تحت الحد. أي زيادة
+    // صورة)، وشيلت السطر الزيادة من الأمثلة عشان تفضل تحت الحد. وبعد أداة
+    // browser_download: 12676 و27385 — نفس القاعدة: وصف الأداة بيقول للموديل
+    // إمتى يستخدمها بدل read_url save، والحد اتظبط على المقاس الجديد. أي زيادة
     // كبيرة بعد كده (وصف بيطول، أداة بتتضاف، مثال جديد) لازم تبان هنا مش في
     // فاتورة الموديل.
-    assert.ok(prompt.length < 12500, 'البرومبت كبر: ' + prompt.length + ' حرف');
-    assert.ok(toolsJson.length < 27000, 'تعريفات الأدوات كبرت: ' + toolsJson.length + ' حرف');
+    assert.ok(prompt.length < 12900, 'البرومبت كبر: ' + prompt.length + ' حرف');
+    assert.ok(toolsJson.length < 27800, 'تعريفات الأدوات كبرت: ' + toolsJson.length + ' حرف');
     debugBag.push(`prompt=${prompt.length} chars, tools=${toolsJson.length} chars`);
   });
 
@@ -9959,6 +9961,65 @@ module.exports = {
     const idx = agentSrc.indexOf('audience.requireRole(ctx)');
     const callIdx = agentSrc.indexOf('tool.handler(args, ctx)');
     assert.ok(idx !== -1 && callIdx !== -1 && idx < callIdx, 'القفل بعد تنفيذ الأداة مش قبله');
+  });
+
+  // ------------------------ 286) تنزيل من المتصفح: ملف حقيقي، مسار محصور
+  await test('٢٨٦. browser_download: بينزّل ملف من المتصفح ويبعته، والاسم من الصفحة مايطلعش بره المجلد، والملف الفاضي مابيتبعتش', async () => {
+    const manager = require('../src/browser/manager');
+    const tools = require('../src/tools/browser');
+    const dl = tools.find((x) => x.name === 'browser_download').handler;
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const bytes = Buffer.from('%PDF-1.4\nملف تجريبي للتنزيل\n%%EOF\n', 'utf8');
+    const makePage = ({ suggested = 'report.pdf', body = bytes, fail = null } = {}) => ({
+      goto: async () => { if (fail) throw fail; },
+      waitForEvent: async (name) => {
+        if (fail) throw fail;
+        assert.strictEqual(name, 'download');
+        return {
+          suggestedFilename: () => suggested,
+          saveAs: async (target) => { fs.writeFileSync(target, body); }
+        };
+      }
+    });
+    const orig = manager.getSession;
+    const ctxFor = (dir) => ({
+      chatId: '111', channel: 'telegram', role: 'owner', task: { id: 1 }, logger: quiet,
+      config: { security: { allowedHosts: [] }, storage: { output: dir }, limits: {}, browser: { timeoutMs: 5000 } }
+    });
+    try {
+      // ١) تنزيل عادي من رابط
+      const dir = tmpdir('bd-');
+      manager.getSession = async () => ({ page: makePage() });
+      const out = await dl({ url: 'https://example.com/report.pdf' }, ctxFor(dir));
+      assert.ok(out && Array.isArray(out.documents), 'التنزيل مارجعش مستند: ' + JSON.stringify(out));
+      const saved = fs.readFileSync(out.documents[0]);
+      assert.ok(saved.equals(bytes), 'الملف المحفوظ مش نفس اللي المتصفح نزّله');
+      assert.ok(/report\.pdf/.test(out.text), 'النتيجة مابتقولش اسم الملف: ' + out.text);
+
+      // ٢) اسم مقترح فيه مسار: بيتحفظ جوه المجلد
+      const dir2 = tmpdir('bd2-');
+      manager.getSession = async () => ({ page: makePage({ suggested: '../../etc/passwd' }) });
+      const out2 = await dl({ url: 'https://example.com/x' }, ctxFor(dir2));
+      const p2 = path.resolve(out2.documents[0]);
+      assert.ok(p2.startsWith(path.resolve(dir2) + path.sep), 'الملف طلع بره المجلد: ' + p2);
+      assert.ok(!/[\\/]/.test(path.basename(p2)), 'اسم الملف فيه فاصل مسار: ' + p2);
+
+      // ٣) ملف فاضي: مفيش مستند
+      const dir3 = tmpdir('bd3-');
+      manager.getSession = async () => ({ page: makePage({ body: Buffer.alloc(0) }) });
+      const out3 = await dl({ url: 'https://example.com/empty.pdf' }, ctxFor(dir3));
+      assert.strictEqual(typeof out3, 'string', 'ملف فاضي اتبعت: ' + JSON.stringify(out3));
+      assert.ok(/فاضي/.test(out3), 'الرفض مابيقولش إن الملف فاضي: ' + out3);
+
+      // ٤) فشل التنزيل: رسالة واضحة، مفيش مستند
+      const dir4 = tmpdir('bd4-');
+      manager.getSession = async () => ({ page: makePage({ fail: new Error('Timeout 30000ms exceeded') }) });
+      const out4 = await dl({ url: 'https://example.com/slow' }, ctxFor(dir4));
+      assert.strictEqual(typeof out4, 'string', 'فشل التنزيل رجّع مستند: ' + JSON.stringify(out4));
+      assert.strictEqual(fs.readdirSync(dir4).length, 0, 'اتحفظ ملف رغم إن التنزيل فشل');
+    } finally {
+      manager.getSession = orig;
+    }
   });
 
   // ------------------------------------------------------------ التقرير

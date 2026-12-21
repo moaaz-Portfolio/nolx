@@ -161,7 +161,6 @@ function buildSystemPrompt({ config, facts = [], tools = [], resume = null, plan
       `- «دوس على زرار تسجيل الدخول» → browser_click {"text":"تسجيل الدخول"}، ولو الرقم من browser_read يبقى {"ref":"3"}.`,
       `- «دور على سعر الخاتم ده» → web_search {"query":"iqibla zikr ring price"}.`,
       `- «اقرا الملف اللي بعتهولي» → list_files {}، بعدها read_document {"filename":"sandbox/تقرير.pdf"}.`,
-      `- «شوف الصورة دي» أو صورة من غير كلام → check_image {"path":"sandbox/photo.jpg"}، وبعدها رد على اللي فيها. الصورة اللي بتوصل بتتحفظ ومسارها بيوصلك، متقولش مفيش حاجة وصلت.`,
       `- «ابعتلي التقرير ده ملف» → write_file {"filename":"report.md","content":"...","send_to_telegram":true}.`,
       `- «فكرني بكرة ٨ الصبح» → schedule_task {"prompt":"فكرني بالحاجة","at":"YYYY-MM-DDTHH:MM:SS"} (بالصيغة دي بالظبط، والتاريخ والوقت تحسبهم من الساعة اللي فوق — متكتبش حروف زي YYYY في النداء الحقيقي).`,
       ``

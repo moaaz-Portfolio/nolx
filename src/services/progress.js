@@ -41,7 +41,7 @@ function createProgress({ tg, logger, config = {} }) {
       const mins = Math.max(0, Math.round((Date.now() - startedAt) / 60000));
       const finalLine = mins >= 1 ? `✅ تم في ${mins} دقيقة` : '✅ تم';
       try {
-        await tg.editMessage(chatId, id, finalLine);
+        await tg.editMessage(chatId, id, finalLine, { allowResend: false });
       } catch (err) {
         if (logger) logger.debug('progress: تعديل رسالة الحالة الأخير فشل — ' + ((err && err.message) || err));
       }

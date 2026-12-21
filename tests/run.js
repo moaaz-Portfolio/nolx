@@ -954,8 +954,12 @@ module.exports = {
       const statusSent = tg.state.sent.filter((m) => String(m.text || '').startsWith('⏳'));
       assert.strictEqual(statusSent.length, 1, 'رسالة حالة واحدة بس');
       assert.ok(tg.state.edits.length >= 1, 'رسالة الحالة لازم تتعدّل مع الخطوات مش تتبعت من جديد');
-      assert.ok(tg.state.deleted.length >= 1, 'رسالة الحالة لازم تتمسح بعد الرد النهائي');
-      assert.strictEqual(Number(tg.state.deleted[0].messageId), Number(statusSent[0].message_id), 'اللي بيتمسح هو رسالة الحالة نفسها');
+      // القاعدة الجديدة: رسالة الحالة مابتتمسحش (المسح في واتساب بيبان
+      // «تم حذف هذه الرسالة» تحت رسالة صاحبك) — بتتحول لحالتها الأخيرة.
+      assert.strictEqual(tg.state.deleted.length, 0, 'فيه مسح في الشات: ' + JSON.stringify(tg.state.deleted));
+      const finalEdit = tg.state.edits[tg.state.edits.length - 1];
+      assert.ok(finalEdit && String(finalEdit.text).includes('تم'), 'رسالة الحالة ماتحولتش لحالتها الأخيرة: ' + JSON.stringify(tg.state.edits).slice(0, 300));
+      assert.strictEqual(Number(finalEdit.messageId), Number(statusSent[0].message_id), 'التعديل الأخير مش على رسالة الحالة');
     } finally {
       debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 50))).slice(0, 800));
       debugBag.push('edits=' + JSON.stringify(tg.state.edits.map((e) => String(e.text).slice(0, 40))).slice(0, 500));
@@ -983,11 +987,13 @@ module.exports = {
     await p.finish('النتيجة النهائية');
 
     const ops = calls.map((c) => c.op);
-    assert.deepStrictEqual(ops, ['send', 'edit', 'send', 'delete'], `العمليات: ${ops.join(',')}`);
+    // مفيش delete خالص: رسالة الحالة بتتحول لحالتها الأخيرة بتعديل.
+    assert.deepStrictEqual(ops, ['send', 'edit', 'send', 'edit'], `العمليات: ${ops.join(',')}`);
     assert.ok(calls[0].text.startsWith('⏳'), 'أول رسالة حالة');
     assert.ok(calls[1].text.includes('browser_open'));
     assert.strictEqual(calls[2].text, 'النتيجة النهائية', 'الرد النهائي في رسالة واحدة');
-    assert.strictEqual(calls[3].id, 101, 'مسح رسالة الحالة اللي اتبعتت الأول');
+    assert.strictEqual(calls[3].id, 101, 'التعديل الأخير على رسالة الحالة اللي اتبعتت الأول');
+    assert.ok(String(calls[3].text).includes('تم'), 'حالة النهاية: ' + calls[3].text);
 
     // التهدئة: تعديلين بسرعة بيتشال واحد منهم
     const slow = [];
@@ -1001,7 +1007,7 @@ module.exports = {
     await p2.status('خطوة ٢');
     await p2.status('خطوة ٣');
     await p2.finish('تم');
-    assert.deepStrictEqual(slow.map((x) => x.op), ['send', 'send'], 'مع تهدئة كبيرة مفيش تعديلات متلاحقة');
+    assert.deepStrictEqual(slow.map((x) => x.op), ['send', 'send', 'edit'], 'مع تهدئة كبيرة مفيش تعديلات متلاحقة، ونهاية المهمة تعديل واحد: ' + slow.map((x) => x.op).join(','));
 
     // NOTIFY_PROGRESS=0: مفيش رسالة حالة خالص، والرد النهائي بيسيب برضه
     const off = [];
@@ -1733,10 +1739,15 @@ module.exports = {
     await fakes2.waitUntil(() => fake.sent.some((s) => s.content && s.content.text === 'شفت رسالتك'), 8000);
 
     const texts = fake.sent.filter((s) => s.content && s.content.text).map((s) => s.content.text);
-    const replies = texts.filter((t) => !t.startsWith('⏳'));
+    // تعديل رسالة الحالة بيمشي على نفس sendMessage في الفيك (بـedit)، فبيظهر
+    // هنا كنص. اللي بيتقاس: رد واحد، ورسالة الحالة انتهت بحالة «تم» مش بمسح.
+    const replies = texts.filter((t) => !t.startsWith('⏳') && !t.includes('تم'));
     assert.ok(sawReporter, 'رسالة الحالة لازم تتنده');
     assert.deepStrictEqual(replies, ['شفت رسالتك'], 'رد واحد بس: ' + JSON.stringify(texts));
     assert.ok(texts.some((t) => t.startsWith('⏳')), 'رسالة الحالة لازم تظهر');
+    assert.ok(texts.some((t) => String(t).includes('تم')), 'رسالة الحالة لازم تنتهي بحالة تم: ' + JSON.stringify(texts));
+    const deletes = fake.sent.filter((s) => s.content && s.content.delete);
+    assert.strictEqual(deletes.length, 0, 'فيه مسح في الشات: ' + JSON.stringify(deletes));
     const t = store.tasks.current('wa:201000000001@s.whatsapp.net');
     assert.ok(t && t.objective === 'قولي حاجة', 'المهمة اتسجلت بمفتاح واتساب');
     const msgs = store.conversations.messages('wa:201000000001@s.whatsapp.net', 10);

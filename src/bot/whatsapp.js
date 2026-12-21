@@ -939,13 +939,15 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
     return last;
   }
 
-  async function editMessage(chatKey, messageId, text) {
+  async function editMessage(chatKey, messageId, text, opts = {}) {
     const jid = jidOf(chatKey);
     chatScope.assertAllowed(jid, 'edit');
     const key = sentKeys.get(String(messageId));
     if (!key) {
       // بعد إعادة تشغيل، مفتاح الرسالة القديمة مش في الذاكرة. بدل ما التعديل
-      // يضيع، بنبعت النص كرسالة جديدة.
+      // يضيع، بنبعت النص كرسالة جديدة — إلا لو المستدعي قال مفيش إعادة إرسال
+      // (رسالة الحالة): هناك الأفضل نسيب الرسالة زي ما هي من رسالة زيادة.
+      if (opts.allowResend === false) throw new Error('مفتاح الرسالة مش معروف ومفيش إعادة إرسال');
       return sendMessage(chatKey, text);
     }
     const sent = await requireSock().sendMessage(jid, { text, edit: key });

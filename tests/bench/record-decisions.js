@@ -132,9 +132,12 @@ async function main() {
   }
 
   const payload = {
-    model: process.env.MODEL_NAME,
+    // model = الموديل اللي رد فعلًا، مش اللي طلبناه. لو أكتر من واحد رد،
+    // null — وmodels هي المرجع. requested_model للتاريخ بس، ومحدش يقيس عليه.
+    model: models.length === 1 ? models[0] : null,
     models,
     mixed: models.length > 1,
+    requested_model: process.env.MODEL_NAME,
     chain: chainOn ? chain : [branchModel],
     bot_model: branchModel,
     base_url: process.env.MODEL_BASE_URL,
@@ -148,6 +151,7 @@ async function main() {
   const total = Object.values(cases).reduce((n, rows) => n + rows.length, 0);
   const said = models.map((m) => `${m} (${byModel[m]})`).join('، ');
   console.log(`اتكتب: ${DECISIONS_PATH} — ${Object.keys(cases).length} حالة، ${total} قرار، الموديلات اللي ردت: ${said}`);
+  if (models.length > 1) console.log(`أكتر من موديل رد: model = null وmodels هي المرجع (${models.join(', ')})`);
 }
 
 if (require.main === module) {

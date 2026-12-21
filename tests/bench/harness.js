@@ -92,7 +92,13 @@ async function boot({ modelScript, env: extraEnv = {}, files = {}, chat = '111',
       const chain = botChain();
       const usedModels = decisionModels(decisions, recorded);
       const outsideChain = usedModels.filter((m) => chain.length && !chain.includes(m));
-      const modelStale = outsideChain.length > 0;
+      // الملف بيقول مين رد فعلًا في models. الشرط إن موديل البوت الحالي يكون
+      // فيهم — مش إن model (اللي ممكن يكون null لو أكتر من موديل رد) يساويه.
+      const recordingModels = (decisions && Array.isArray(decisions.models) && decisions.models.length)
+        ? decisions.models.map(String)
+        : (decisions && decisions.model ? [String(decisions.model)] : []);
+      const liveNotRecorded = !!(decisions && recordingModels.length && liveModel && !recordingModels.includes(liveModel));
+      const modelStale = outsideChain.length > 0 || liveNotRecorded;
       // بصمة السؤال: نفس الحالة، نفس النص، نفس التعليمات. القرار المسجّل
       // إجابة على سؤال بالظبط؛ لو نص الحالة اتغير، الإجابة دي بتاعة سؤال
       // تاني، ومينفعش تتحسب قرار الحالة الجديدة من غير ما حد ياخد باله.
@@ -106,8 +112,11 @@ async function boot({ modelScript, env: extraEnv = {}, files = {}, chat = '111',
       } else if (promptStale) {
         model.state.benchUnscored = `تسجيل قرار الرد قديم: بصمة التعليمات اتغيرت (${decisions.prompt_sha} → ${live})`;
         model.state.benchStale = true;
-      } else if (modelStale) {
+      } else if (outsideChain.length) {
         model.state.benchUnscored = `تسجيل قرار الرد اتعمل على موديل برّه سلسلة البوت (${outsideChain.join(', ')}) — السلسلة: ${chain.join(', ')}`;
+        model.state.benchStale = true;
+      } else if (liveNotRecorded) {
+        model.state.benchUnscored = `التسجيل اتعمل على ${recordingModels.join(', ')} والبوت دلوقتي على ${liveModel} — مش في التسجيل، سجّل تاني`;
         model.state.benchStale = true;
       } else if (questionChanged) {
         model.state.benchUnscored = `قرار ${key} مسجّل على سؤال تاني (نص الحالة اتغير بعد التسجيل) — سجّل تاني`;

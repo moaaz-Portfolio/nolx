@@ -8226,6 +8226,70 @@ module.exports = {
     }
   });
 
+  await test('٢٣٣. التسجيل بيتقبل لو موديل البوت الحالي في models، مش لازم يساوي model', async () => {
+    // model بقى الموديل اللي رد فعلًا، وnull لو أكتر من واحد رد. الشرط إن
+    // موديل البوت الحالي موجود في models — مش إن model يساويه.
+    const { botModel, replyModePromptSha } = require('./bench/harness');
+    const live = botModel();
+    const dir = tmpdir('bench-models-');
+    const decisionsPath = path.join(dir, 'decisions.json');
+    const entry = {
+      key: 'price-not-invented#0',
+      request_sha: null,
+      content: '{"intent":"request","answer":"text","emoji":"","why":"x"}',
+      model: live
+    };
+    const runCase = () => new Promise((resolve) => {
+      const child = spawn(process.execPath, [path.join(ROOT, 'tests', 'bench', 'case.js'), '--id', 'price-not-invented'], {
+        env: { ...process.env, BENCH_RECORD: '', BENCH_DECISIONS: decisionsPath },
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      let out = '';
+      child.stdout.on('data', (d) => { out += d.toString(); });
+      child.on('close', () => {
+        const line = out.trim().split('\n').pop();
+        try { resolve(JSON.parse(line)); } catch (_) { resolve({ parse_error: true, out }); }
+      });
+    });
+    try {
+      // (أ) أكتر من موديل رد: model = null وmodels هي المرجع.
+      fs.writeFileSync(decisionsPath, JSON.stringify({
+        model: null, models: [live], mixed: true, prompt_sha: replyModePromptSha(),
+        cases: { 'price-not-invented': [entry] }
+      }));
+      const mixed = await runCase();
+      assert.ok(!mixed.parse_error, 'الحالة ما طلعتش سطر JSON');
+      assert.strictEqual(mixed.unscored || null, null, 'تسجيل بـmodel=null وmodels فيها موديل البوت اترفض: ' + mixed.unscored);
+
+      // (ب) model اسم قديم مختلف، بس models فيها موديل البوت الحالي.
+      fs.writeFileSync(decisionsPath, JSON.stringify({
+        model: 'gemini-some-old-name', models: [live], prompt_sha: replyModePromptSha(),
+        cases: { 'price-not-invented': [entry] }
+      }));
+      const renamed = await runCase();
+      assert.strictEqual(renamed.unscored || null, null, 'التسجيل اترفض لأن model مش موديل البوت حتى مع وجوده في models: ' + renamed.unscored);
+
+      // (ج) موديل مش موجود في التسجيل خالص: لازم يترفض.
+      fs.writeFileSync(decisionsPath, JSON.stringify({
+        model: 'gemini-other', models: ['gemini-other'], prompt_sha: replyModePromptSha(),
+        cases: { 'price-not-invented': [{ ...entry, model: 'gemini-other' }] }
+      }));
+      const other = await runCase();
+      assert.ok(/مش في التسجيل|برّه سلسلة البوت/.test(String(other.unscored || '')), 'تسجيل على موديل تاني اتقبل: ' + other.unscored);
+    } finally {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+    }
+  });
+
+  await test('٢٣٤. التسجيل الموجود في الريبو بيخص موديل البوت الحالي — تغيير MODEL_NAME من غير رقم مرفوض', async () => {
+    const { botModel, DECISIONS_PATH } = require('./bench/harness');
+    assert.ok(fs.existsSync(DECISIONS_PATH), 'مفيش tests/bench/decisions.json في الريبو — مفيش رقم لأي دمج');
+    const payload = JSON.parse(fs.readFileSync(DECISIONS_PATH, 'utf8'));
+    const models = (payload.models && payload.models.length) ? payload.models : (payload.model ? [payload.model] : []);
+    assert.ok(models.length, 'التسجيل مش بيقول أي موديل رد');
+    assert.ok(models.includes(botModel()), `التسجيل على ${models.join(', ')} والبوت على ${botModel()} — أي تغيير في MODEL_NAME لازم معاه تسجيل جديد ورقم من نفس الـ12 حالة`);
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

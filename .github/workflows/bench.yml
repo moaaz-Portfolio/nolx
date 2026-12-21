@@ -12,6 +12,10 @@ on:
         description: 'سجّل قرارات reply-mode من الموديل الحقيقي وارفعها كـartifact'
         type: boolean
         default: true
+      chain:
+        description: 'لو الأساسي رجّع 503، كمّل على سلسلة MODEL_FALLBACKS من bot.yml (كل قرار بيتسجل بموديله)'
+        type: boolean
+        default: false
   pull_request:
     paths:
       - 'tests/bench/**'
@@ -47,6 +51,9 @@ jobs:
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
           MODEL_BASE_URL: ${{ vars.BENCH_MODEL_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
           BENCH_RECORD: '1'
+          # مفتاح صريح: افتراضيًا التسجيل على موديل البوت الأساسي بس، ولو وقع
+          # بيفشل بصوت عالي. chain=true هو اللي بيمشّيه على السلسلة.
+          BENCH_MODEL_CHAIN: ${{ inputs.chain && '1' || '0' }}
         run: node tests/bench/record-decisions.js
       - name: show what is unscored
         run: node tests/bench/run.js || true

@@ -16,7 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const { CASES } = require('./cases');
-const { DECISIONS_PATH, replyModePromptSha, botModel } = require('./harness');
+const { DECISIONS_PATH, replyModePromptSha, botModel, botChain } = require('./harness');
 
 function parseArgs(argv) {
   const out = {};
@@ -70,6 +70,19 @@ async function main() {
     process.exit(2);
   }
 
+  // السلسلة مفتاح صريح: من غيره التسجيل بيمشي على موديل البوت الأساسي، ولو
+  // وقع بيفشل بصوت عالي. مع BENCH_MODEL_CHAIN=1 بيمشي على سلسلة bot.yml
+  // (MODEL_NAME + MODEL_FALLBACKS) بنفس ترتيبها.
+  const chainOn = process.env.BENCH_MODEL_CHAIN === '1';
+  const chain = chainOn ? botChain() : [];
+  if (chainOn) {
+    if (chain.length < 2) {
+      console.error('BENCH_MODEL_CHAIN=1 ومفيش سلسلة في bot.yml (MODEL_NAME + MODEL_FALLBACKS).');
+      process.exit(2);
+    }
+    process.stderr.write(`السلسلة: ${chain.join(' → ')}\n`);
+  }
+
   const list = args.only ? CASES.filter((c) => c.id === args.only) : CASES;
   if (!list.length) {
     console.error(`مفيش حالة بالاسم ده: ${args.only}`);
@@ -103,10 +116,20 @@ async function main() {
   const byModel = {};
   for (const rows of Object.values(cases)) for (const r of rows) byModel[r.model] = (byModel[r.model] || 0) + 1;
   const models = Object.keys(byModel).sort();
+  // أي موديل رد لازم يكون من السلسلة اللي البوت بيمشي عليها، وإلا القرارات
+  // دي مش قرارات البوت.
+  const allowed = chainOn ? chain : [branchModel];
+  const stray = models.filter((m) => !allowed.includes(m));
+  if (stray.length) {
+    console.error(`قرارات اتسجلت على موديل برّه سلسلة البوت: ${stray.join(', ')} — السلسلة: ${allowed.join(', ')}`);
+    process.exit(3);
+  }
+
   const payload = {
     model: process.env.MODEL_NAME,
     models,
     mixed: models.length > 1,
+    chain: chainOn ? chain : [branchModel],
     bot_model: branchModel,
     base_url: process.env.MODEL_BASE_URL,
     prompt_sha: replyModePromptSha(),

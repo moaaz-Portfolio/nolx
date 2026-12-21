@@ -6,7 +6,7 @@
 // بتبقى نتيجة غلط مش نتيجة.
 const fs = require('fs');
 const path = require('path');
-const { boot, wrapModel } = require('./harness');
+const { boot, wrapModel, botChain } = require('./harness');
 
 const RECORD = process.env.BENCH_RECORD === '1';
 const recorded = [];
@@ -35,40 +35,61 @@ const RETRY_WAIT_MS = String(process.env.BENCH_RECORD_WAIT_MS || '2000,6000')
   .map((n) => Number(n.trim()))
   .filter((n) => Number.isFinite(n) && n >= 0);
 
+// السلسلة: مفتاح صريح (BENCH_MODEL_CHAIN=1)، ومن غير المفتاح التسجيل بيمشي
+// على موديل واحد زي ما هو. القايمة نفسها من bot.yml (MODEL_NAME +
+// MODEL_FALLBACKS) مش مكتوبة هنا، عشان تفضل هي اللي البوت بيمشي عليها.
+const RECORD_MODELS = (process.env.BENCH_MODEL_CHAIN === '1' ? botChain() : [])
+  .filter(Boolean);
+const MODELS_TO_TRY = RECORD_MODELS.length ? RECORD_MODELS : [RECORD_ENDPOINT.model];
+
+// موديل وقع في التسجيل ده بيفضل واقع لباقي القرارات: إعادة المحاولة عليه في
+// كل قرار بتضيّع وقت الجوب (٢٨ ثانية محاولات على حالة واحدة في أول dispatch).
+const DOWN = new Set();
+
 async function callRealModel(messages) {
   if (!RECORD_ENDPOINT.baseUrl || !RECORD_ENDPOINT.apiKey || !RECORD_ENDPOINT.model) {
     throw new Error('record: MODEL_BASE_URL و MODEL_API_KEY و MODEL_NAME لازم يكونوا موجودين قبل بدء العملية');
   }
   let lastError = null;
-  for (let attempt = 0; attempt <= RETRY_WAIT_MS.length; attempt++) {
-    if (attempt) await new Promise((r) => setTimeout(r, RETRY_WAIT_MS[attempt - 1]));
-    let res;
-    try {
-      res = await fetch(`${RECORD_ENDPOINT.baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${RECORD_ENDPOINT.apiKey}` },
-        body: JSON.stringify({ model: RECORD_ENDPOINT.model, messages, temperature: 0 }),
-        signal: AbortSignal.timeout(Number(process.env.BENCH_RECORD_TIMEOUT_MS || 60000))
-      });
-    } catch (err) {
-      lastError = new Error(`record: ${err && err.message}`);
-      continue;
+  for (const model of MODELS_TO_TRY) {
+    if (DOWN.has(model)) continue;
+    for (let attempt = 0; attempt <= RETRY_WAIT_MS.length; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, RETRY_WAIT_MS[attempt - 1]));
+      let res;
+      try {
+        res = await fetch(`${RECORD_ENDPOINT.baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${RECORD_ENDPOINT.apiKey}` },
+          body: JSON.stringify({ model, messages, temperature: 0 }),
+          signal: AbortSignal.timeout(Number(process.env.BENCH_RECORD_TIMEOUT_MS || 60000))
+        });
+      } catch (err) {
+        lastError = new Error(`record: ${model}: ${err && err.message}`);
+        continue;
+      }
+      const text = await res.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch (_) { json = null; }
+      if (!res.ok) {
+        lastError = new Error(`record: ${model}: HTTP ${res.status} ${String(text).slice(0, 200)}`);
+        // خطأ في الطلب نفسه مش في الموديل: السلسلة مش هتصلحه.
+        if (!RETRY_STATUS.has(res.status)) throw lastError;
+        continue;
+      }
+      const choice = ((json && json.choices) || [])[0] || {};
+      return {
+        content: String((choice.message || {}).content || ''),
+        model: String((json && json.model) || model)
+      };
     }
-    const text = await res.text();
-    let json = null;
-    try { json = JSON.parse(text); } catch (_) { json = null; }
-    if (!res.ok) {
-      lastError = new Error(`record: HTTP ${res.status} ${String(text).slice(0, 200)}`);
-      if (RETRY_STATUS.has(res.status)) continue;
-      throw lastError;
+    // الموديل ده خلّص محاولاته. لو فيه موديل بعده في السلسلة، بنجرب عليه.
+    DOWN.add(model);
+    if (MODELS_TO_TRY.indexOf(model) < MODELS_TO_TRY.length - 1) {
+      process.stderr.write(`record: ${model} واقع (${lastError && lastError.message}) — بجرب اللي بعده في السلسلة\n`);
     }
-    const choice = ((json && json.choices) || [])[0] || {};
-    return {
-      content: String((choice.message || {}).content || ''),
-      model: String((json && json.model) || RECORD_ENDPOINT.model)
-    };
   }
-  throw lastError || new Error('record: فشل من غير سبب');
+  // السلسلة كلها وقعت: التسجيل بيفشل بصوت عالي، مفيش رقم نص نص.
+  throw lastError || new Error('record: كل موديلات السلسلة وقعت');
 }
 
 // كل قرار بيتسجل مع بصمة السؤال اللي اترد عليه، عشان التسجيل يبقى مربوط

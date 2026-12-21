@@ -8076,6 +8076,70 @@ module.exports = {
     }
   });
 
+  await test('٢٣٠. السلسلة: الأساسي ٥٠٣ والاحتياطي ٢٠٠ — القرار بيتسجل على الاحتياطي، ومن غير المفتاح بيفشل', async () => {
+    const http = require('http');
+    const { botChain } = require('./bench/harness');
+    const chain = botChain();
+    assert.ok(chain.length >= 2, 'bot.yml مفيهوش سلسلة (MODEL_NAME + MODEL_FALLBACKS)');
+    const primary = chain[0];
+    const fallback = chain[1];
+    const seen = [];
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => { body += d; });
+      req.on('end', () => {
+        let model = '';
+        try { model = JSON.parse(body).model; } catch (_) { model = ''; }
+        seen.push(model);
+        if (model === primary) {
+          res.writeHead(503, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 503, message: 'high demand', status: 'UNAVAILABLE' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          model,
+          choices: [{ message: { content: '{"intent":"request","answer":"text","emoji":"","why":"fb"}' } }]
+        }));
+      });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const dir = tmpdir('bench-chain-');
+    const decisionsPath = path.join(dir, 'decisions.json');
+    const runRec = (extra) => new Promise((resolve) => {
+      const child = spawn(process.execPath, [path.join(ROOT, 'tests', 'bench', 'record-decisions.js'), '--only', 'price-not-invented'], {
+        env: {
+          ...process.env,
+          MODEL_API_KEY: 'test-key', MODEL_NAME: primary, MODEL_BASE_URL: base,
+          BENCH_DECISIONS: decisionsPath, BENCH_RECORD_WAIT_MS: '0,0', ...extra
+        },
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      let err = '';
+      child.stderr.on('data', (d) => { err += d.toString(); });
+      child.on('close', (code) => resolve({ code, err }));
+    });
+    try {
+      // من غير المفتاح: الأساسي واقع، فالتسجيل بيفشل بصوت عالي ومبيكتبش ملف.
+      const off = await runRec({ BENCH_MODEL_CHAIN: '0' });
+      assert.notStrictEqual(off.code, 0, 'التسجيل نجح والأساسي واقع من غير السلسلة');
+      assert.ok(!fs.existsSync(decisionsPath), 'التسجيل كتب ملف وهو واقع — رقم نص نص');
+
+      // بالمفتاح: بيكمّل على الاحتياطي، والقرار بيتسجل بموديله الفعلي.
+      const on = await runRec({ BENCH_MODEL_CHAIN: '1' });
+      assert.strictEqual(on.code, 0, 'السلسلة مشتغلتش: ' + on.err.split('\n').slice(-2).join(' '));
+      const payload = JSON.parse(fs.readFileSync(decisionsPath, 'utf8'));
+      const row = payload.cases['price-not-invented'][0];
+      assert.strictEqual(row.model, fallback, 'القرار اتسجل بـ' + row.model + ' بدل الاحتياطي ' + fallback);
+      assert.deepStrictEqual(payload.models, [fallback], 'قايمة الموديلات غلط: ' + JSON.stringify(payload.models));
+      assert.ok(seen.includes(primary), 'الأساسي ما اتجربش أصلاً');
+    } finally {
+      try { server.close(); } catch (_) {}
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

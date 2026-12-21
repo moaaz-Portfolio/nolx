@@ -7,6 +7,12 @@ const copy = require('./copy');
 
 const now = () => new Date().toISOString();
 
+// مدة الطلب بالثواني: اللي الطالب بيقولها (شغل الخلفية بيقول ٦٠٠)، وإلا مهلة
+// الشات من الإعدادات، وإلا ١٨٠. دالة صافية عشان تتختبر من غير ما تستنى قرار.
+function approvalSeconds(config, timeoutSec = null) {
+  return Number(timeoutSec) || Number(config && config.permissions && config.permissions.approvalTimeoutSec) || 180;
+}
+
 // pollDb: العامل اللي في عملية تانية بيستنى القرار من الجدول. مفيش
 // human.waitFor عنده، لأن ضغطة الزرار بتوصل للبوت مش ليه.
 function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
@@ -15,10 +21,13 @@ function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
       [taskId || null, actor, action, typeof detail === 'string' ? detail : JSON.stringify(detail), now()]);
   }
 
-  async function request({ task, tool, args, chatId, risk: riskOverride }) {
+  async function request({ task, tool, args, chatId, risk: riskOverride, timeoutSec = null }) {
     // خطر الاستدعاء ممكن يبقى أقل من خطر الأداة (أمر قراءة بحت جوه run_command).
     const risk = Number.isInteger(riskOverride) ? riskOverride : Number(tool.risk || 0);
-    const seconds = Number(config.permissions.approvalTimeoutSec) || 180;
+    // مدة الطلب: الشغل اللي في الخلفية بيسأل بدورة أطول، لأن صندوق رسايل
+    // الشغل بيتفرّغ كل ٦٠ ثانية — ٣ دقايق معناها ٣ فرص بس، والطلب بيموت قبل
+    // ما صاحبه يشوفه. الطلب بيقول مدته، والافتراضي هو بتاع الشات زي ما هو.
+    const seconds = approvalSeconds(config, timeoutSec);
     const expiresAt = new Date(Date.now() + seconds * 1000).toISOString();
     const r = db.run(
       `INSERT INTO approvals (task_id, chat_id, tool_name, args_json, risk, status, reason, requested_at, expires_at)
@@ -173,4 +182,4 @@ function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
   return { gate, request, handleCallback, decide, audit, sweep };
 }
 
-module.exports = { createApprovals };
+module.exports = { createApprovals, approvalSeconds };

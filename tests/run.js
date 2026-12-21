@@ -8300,7 +8300,7 @@ module.exports = {
   // الحادثة: صاحب الحساب كان فاتح موقع في محادثة واتساب، وسأل في تليجرام،
   // فالبوت رد بالصفحة اللي في واتساب. الاختبارات دي بتفشل من غير الإصلاح:
   // مفتاح الشات، ومتصفح لكل شات، وشغل بيفضل في شاته.
-  await test('٢٤٤. مفتاح الحالة: القناة + رقم الشات، وقراءة شات تاني بترفض', async () => {
+  await test('٢٦٠. مفتاح الحالة: القناة + رقم الشات، وقراءة شات تاني بترفض', async () => {
     const { scopeOf, assertScope, createChatState } = require('../src/state/chat-state');
     const wa = scopeOf({ chatId: 'wa:201156323742@s.whatsapp.net' });
     const tg = scopeOf({ chatId: '9281883187' });
@@ -8323,7 +8323,7 @@ module.exports = {
     assert.strictEqual(assertScope(tg, tg), tg, 'نفس الشات اترفض');
   });
 
-  await test('٢٤٥. المتصفح: صفحة فتحت في شات ما بتقراش من شات تاني', async () => {
+  await test('٢٦١. المتصفح: صفحة فتحت في شات ما بتقراش من شات تاني', async () => {
     requireBrowser();
     const site = await fakes.startTestSite();
     process.env.BROWSER_HEADLESS = '1';
@@ -8357,7 +8357,7 @@ module.exports = {
     }
   });
 
-  await test('٢٤٦. المتصفح: فتح موقع في شات مايغيّرش صفحة شات تاني', async () => {
+  await test('٢٦٢. المتصفح: فتح موقع في شات مايغيّرش صفحة شات تاني', async () => {
     requireBrowser();
     const siteA = await fakes.startTestSite();
     const siteB = await fakes.startStrictFormSite();
@@ -8386,7 +8386,7 @@ module.exports = {
     }
   });
 
-  await test('٢٤٧. اسم جلسة شات تاني بيترفض برسالة واضحة', async () => {
+  await test('٢٦٣. اسم جلسة شات تاني بيترفض برسالة واضحة', async () => {
     const browserTools = require('../src/tools/browser');
     const read = browserTools.find((t) => t.name === 'browser_read');
     const close = browserTools.find((t) => t.name === 'browser_close');
@@ -8407,7 +8407,7 @@ module.exports = {
     assert.ok(!same.includes('مرفوض'), 'اسم default اترفض وهو معناه الشات الحالي: ' + same.slice(0, 200));
   });
 
-  await test('٢٤٨. حالة الشغل في شات ما بتجيبش شغل شات تاني', async () => {
+  await test('٢٦٤. حالة الشغل في شات ما بتجيبش شغل شات تاني', async () => {
     const store = openStore(path.join(tmpdir('scope-jobs-'), 'j.db'));
     const { createJobs } = require('../src/memory/jobs');
     const jobs = createJobs({ db: store.db, config: { jobs: {} } });
@@ -8426,7 +8426,7 @@ module.exports = {
     }
   });
 
-  await test('٢٤٩. شغل اتطلب في واتساب بيتنفذ في شات واتساب مش في تليجرام', async () => {
+  await test('٢٦٥. شغل اتطلب في واتساب بيتنفذ في شات واتساب مش في تليجرام', async () => {
     const { jobScope } = require('../src/jobs/scope');
     const config = { telegram: { token: 'TEST:TOKEN', ownerId: '9281883187' } };
     const wa = jobScope({ job: { chat_id: 'wa:201156323742@s.whatsapp.net', channel: 'whatsapp' }, config });
@@ -8443,6 +8443,27 @@ module.exports = {
     const src = fs.readFileSync(path.join(ROOT, 'src', 'jobs', 'worker.js'), 'utf8');
     assert.ok(!/isWhatsAppKey\(originChat\)\s*\?/.test(src), 'العامل لسه بيحوّل شغل واتساب على تليجرام');
     assert.ok(/const chatId = originChat;/.test(src), 'شات الشغل مش شات الشغل الأصلي');
+  });
+
+  await test('٢٦٦. مهلة الموافقة: ١٠ دقايق في شغل الخلفية، والشات على مهلته', async () => {
+    const { jobApprovals, JOB_APPROVAL_TIMEOUT_SEC } = require('../src/jobs/approval-window');
+    const { approvalSeconds } = require('../src/bot/approvals');
+
+    // (أ) الغلاف بيوصّل المهلة الطويلة للطلب، مش بيسيبها للافتراضي.
+    const seen = [];
+    const wrapped = jobApprovals({ request: (args) => { seen.push(args); return Promise.resolve('ok'); } });
+    await wrapped.request({ task: { id: 1 }, tool: { name: 'browser_click' }, args: {}, chatId: '111' });
+    assert.strictEqual(seen.length, 1, 'الطلب ما وصلش للبوابة');
+    assert.strictEqual(seen[0].timeoutSec, JOB_APPROVAL_TIMEOUT_SEC, 'المهلة ما وصلتش: ' + JSON.stringify(seen[0]));
+    assert.ok(JOB_APPROVAL_TIMEOUT_SEC >= 600, 'مهلة الشغل أقل من ١٠ دقايق: ' + JOB_APPROVAL_TIMEOUT_SEC);
+
+    // (ب) الحساب نفسه: اللي الطالب بيقوله بيكسب، وبعده إعداد الشات، وبعده ١٨٠.
+    const chatConfig = { permissions: { approvalTimeoutSec: 180 } };
+    assert.strictEqual(approvalSeconds(chatConfig, JOB_APPROVAL_TIMEOUT_SEC), 600, 'مهلة الشغل ما اتحسبتش');
+    assert.strictEqual(approvalSeconds(chatConfig), 180, 'مهلة الشات اتغيرت');
+    assert.strictEqual(approvalSeconds({ permissions: { approvalTimeoutSec: 300 } }), 300, 'إعداد الشات مش هو اللي بيتحسب');
+    assert.strictEqual(approvalSeconds({ permissions: {} }), 180, 'الافتراضي مش ١٨٠');
+    assert.strictEqual(approvalSeconds({}, null), 180, 'الافتراضي مش ١٨٠ مع إعداد ناقص');
   });
 
   // ------------------------------------------------------------ التقرير

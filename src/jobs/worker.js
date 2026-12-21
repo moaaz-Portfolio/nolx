@@ -20,6 +20,7 @@ const { createAgent } = require('../ai/agent');
 const { createTelegram } = require('../bot/telegram');
 const { createChannels } = require('../bot/channels');
 const { createApprovals } = require('../bot/approvals');
+const { jobApprovals } = require('./approval-window');
 const { createCostTracker } = require('../services/cost_tracker');
 const { jobScope } = require('./scope');
 const registryLib = require('../tools');
@@ -182,6 +183,8 @@ async function main() {
   const asks = createAsks({ db });
   const cost = createCostTracker({ db, config, logger });
   const approvals = createApprovals({ db, config, tg: jobTg, human: null, logger, pollDb: true });
+  // مهلة الموافقة في شغل الخلفية ١٠ دقايق بدل ملة الشات (شوف approval-window.js).
+  const approvalsWithJobWindow = jobApprovals(approvals);
 
   const loaded = registryLib.load(config.tools.dir, logger);
   // بنقيس وقت المتصفح لوحده: هو اللي بياكل الوقت والرام في الشغل ده.
@@ -227,7 +230,7 @@ async function main() {
     return { ok: false, reason: 'timeout' };
   };
   const agent = createAgent({
-    config, logger, db, tasks, facts, recovery, provider, registry, approvals,
+    config, logger, db, tasks, facts, recovery, provider, registry, approvals: approvalsWithJobWindow,
     tg: jobTg, cost, loops, resume, asks, jobs,
     ask: askOwner
   });

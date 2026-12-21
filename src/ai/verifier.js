@@ -49,16 +49,23 @@ function ledgerDigest(ledger, limit = 12) {
   }).join('\n');
 }
 
-// الأرقام اللي مش مسنودة لأي استدعاء ناجح ولا لكلامه هو: دي اللي المراجع
-// بيقول عليها مبلغ ولا لأ.
+// الأرقام اللي مش مسنودة لأي استدعاء ناجح ولا لكلامه هو، ومش عدد شغل البوت
+// نفسه: دي اللي بتتشال.
 function unbackedNumbers({ draft, userText, ledger }) {
   const mine = numberTokens(userText || '');
   const out = [];
   // رقم في أول السطر (١. / 2) / -) ترقيم قايمة، مش ادعاء. وعلامة الاستدعاء
   // [[#2]] رقمها داخلي، مش رقم في الكلام.
   const clean = stripCitations(String(draft == null ? '' : draft)).replace(/^[ \t]*\d+[.)\-]\s+/gm, '');
+  // عدد شغل البوت نفسه: عدد العناصر اللي كتبها في الرد (سطور بقايمة أو نقاط).
+  // "٣ نقاط" في رد فيه ٣ سطور مش ادعاء عن الدنيا — ده عدّ للي هو كتبه.
+  const ownItems = new Set([
+    String((clean.match(/^[ \t]*(?:[•\-*]|\d+[.)])\s+/gm) || []).length),
+    String(clean.split(/\n/).map((l) => l.trim()).filter(Boolean).length)
+  ]);
   for (const key of numberTokens(clean)) {
     if (mine.has(key)) continue;
+    if (ownItems.has(key)) continue;
     const hit = ledger.ok().some((e) => moneyEvidence(e).has(key) || textHasNumber(e.text, key));
     if (!hit) out.push(key);
   }

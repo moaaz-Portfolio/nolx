@@ -2348,9 +2348,9 @@ module.exports = {
       if (isStep2 && firstTurn) {
         seen.step2++;
         if (opts.hangStep2 && seen.step2 === 1) return { __hang: true };
-        return { role: 'assistant', content: 'التقرير جاهز: ٣ نقاط.' };
+        return { role: 'assistant', content: 'التقرير جاهز: ٣ نقاط.\n1. السوق\n2. المنافسين\n3. الأسعار' };
       }
-      if (isStep2) return { role: 'assistant', content: 'التقرير جاهز: ٣ نقاط.' };
+      if (isStep2) return { role: 'assistant', content: 'التقرير جاهز: ٣ نقاط.\n1. السوق\n2. المنافسين\n3. الأسعار' };
       if (isStep1 && firstTurn) {
         seen.step1++;
         if (opts.countStep && seen.step1 === 1) {

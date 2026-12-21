@@ -3284,9 +3284,15 @@ module.exports = {
     await fakes.waitUntil(() => h.runs.length === 1, 8000);
 
     const before = h.texts.length;
-    const q = await h.inbound('إيه اللي بيحصل دلوقتي؟');
+    const q = await h.inbound('وصلت لفين؟');
     assert.ok(h.texts.length > before, 'سؤال الحالة عدّى من غير رد');
-    assert.ok(String(h.texts[h.texts.length - 1].text).length > 0, 'رد سؤال الحالة فاضي');
+    const stateReply = String(h.texts[h.texts.length - 1].text || '');
+    assert.ok(stateReply.length > 0, 'رد سؤال الحالة فاضي');
+    // رد حقيقي من حالة المهمة، مش سطر استلام: بيسمّي الشغل أو بيقول الخطوات.
+    const t96 = h.store.db.get('SELECT objective FROM tasks ORDER BY id DESC LIMIT 1');
+    assert.ok(stateReply.includes(String(t96.objective).slice(0, 15)) || /خطوة|دقيقة|شغال على/.test(stateReply),
+      'رد سؤال الحالة مش من الحالة: ' + stateReply);
+    assert.ok(!/هبدأه لما المهمة الحالية|ضفتها للشغل الجاري/.test(stateReply), 'رد استلام بدل إجابة: ' + stateReply);
 
     const before2 = h.texts.length;
     const req = await h.inbound('وهاتلي كمان ملخص');
@@ -4439,6 +4445,10 @@ module.exports = {
     await first;
     const done = await fakes.waitUntil(() => h.texts.slice(before).some((t) => String(t.text).includes('خلصت')), 8000);
     assert.ok(done, 'رد المهمة ماجاش لوحده: ' + JSON.stringify(h.texts.map((t) => String(t.text))));
+    // ورد المهمة معلّم إنه رد على إيه، لأن طلب مستني دوره في نفس الشات —
+    // من غير العلامة بيتقري كأنه إجابة على آخر رسالة كتبها.
+    const late = h.texts.slice(before).map((t) => String(t.text || '')).find((x) => x.includes('خلصت'));
+    assert.ok(/^\(رد على: «/.test(late), 'رد المهمة مش معلّم: ' + String(late).slice(0, 120));
     h.store.db.close();
   });
 

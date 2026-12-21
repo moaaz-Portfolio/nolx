@@ -838,7 +838,10 @@ function createHandler({
       } else {
         // لو بدأت مهمة تانية بعد المهمة دي، الرد بيقول هو رد على إيه — عشان
         // مايتقريش كأنه إجابة على آخر حاجة كتبها.
-        const newer = Number(lastTaskStarted.get(chatId)) > Number(task.id);
+        // طلب مستني دوره في نفس الشات بيخلي الرد يحتاج علامة زي مهمة جديدة:
+        // آخر حاجة كتبها كانت الطلب المستني، مش اللي الرد ده بيجاوب عليه.
+        const waiting = (queuedRequests.get(String(chatId)) || []).length > 0;
+        const newer = waiting || Number(lastTaskStarted.get(chatId)) > Number(task.id);
         const out = newer ? `(رد على: «${String(text).slice(0, 60)}»)\n${reply}` : reply;
         conversations.addMessage({ conversationId, chatId, role: 'assistant', content: out });
         await reporter.finish(out);

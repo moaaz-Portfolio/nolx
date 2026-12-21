@@ -344,6 +344,8 @@ function load() {
       enabled: env.IMAGE_GUARD !== '0',
       pythonBin: env.PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3'),
       modelPath: path.resolve(ROOT, env.IMAGE_GUARD_NSFW_MODEL || 'models/nsfw_mobilenet_v2_140.tflite'),
+      // مسار العامل نفسه: بيتغيّر في الاختبارات لعامل وهمي بيرجّع درجات ثابتة.
+      scriptPath: env.IMAGE_GUARD_SCRIPT ? path.resolve(ROOT, env.IMAGE_GUARD_SCRIPT) : undefined,
       timeoutMs: num(env.IMAGE_GUARD_TIMEOUT_MS, 20000),
       // سياق فيه أطفال: الصورة مش بتتحلل خالص (مفيش موديل، مفيش درجة)،
       // وصاحبه بياخد خبر بس. الكود ميعرفش عمر حد، فالمعروف هو اللي متسجل هنا.

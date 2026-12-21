@@ -180,7 +180,22 @@ function createWorker({ pythonBin, scriptPath, modelPath, timeoutMs = 20000, log
 function createImageGuard({ config = {}, logger = null, scorer = null, stats = null } = {}) {
   const cfg = config.imageGuard || config.image_guard || {};
   const thresholds = { ...DEFAULTS, ...(cfg.thresholds || {}) };
-  const list = (v) => new Set((Array.isArray(v) ? v : String(v || '').split(',')).map((s) => String(s).trim()).filter(Boolean));
+  // القايمة بتتخزن بشكليها: زي ما اتكتبت، وبالرقم المجرّد. اللي بييجي من
+  // واتساب ممكن يكون رقم، أو LID، أو جروب بـLID — والمقارنة لازم تلاقي
+  // الحالتين، وإلا القاعدة مش بتشتغل على الحالة اللي اتعملت عشانها.
+  const bare = (v) => String(v || '').split('@')[0].replace(/[^0-9]/g, '');
+  const list = (v) => {
+    const out = new Set();
+    for (const raw of (Array.isArray(v) ? v : String(v || '').split(','))) {
+      const s = String(raw || '').trim();
+      if (!s) continue;
+      out.add(s);
+      out.add(s.toLowerCase());
+      const d = bare(s);
+      if (d) out.add(d);
+    }
+    return out;
+  };
   // سياق فيه أطفال: مش بنحلل الصورة خالص. مفيش موديل بيتشغّل، مفيش درجة
   // بتتحسب، ومفيش قرار بيتاخد غير إن صاحبه ياخد خبر. القاعدة دي مش تقدير
   // من الكود: الكود ميعرفش عمر حد، فالمعروف هو اللي متسجل هنا (جروب عيلة،
@@ -196,11 +211,22 @@ function createImageGuard({ config = {}, logger = null, scorer = null, stats = n
   });
   const run = scorer || ((p) => worker.check(p));
 
+  function matches(set, value) {
+    if (!value) return false;
+    const v = String(value).trim();
+    if (!v) return false;
+    if (set.has(v) || set.has(v.toLowerCase())) return true;
+    const d = bare(v);
+    return !!d && set.has(d);
+  }
+
+  // أي شكل من أشكال الهوية بيمشي: الرقم، الـLID، والاتنين مع بعض. اللي
+  // بيتسجل في الإعدادات رقم، واللي بييجي من واتساب ساعات LID — لازم يطابقوا.
   function minorContext(ctx = {}) {
-    const chat = String(ctx.chatJid || ctx.chatKey || '').trim();
-    const sender = String(ctx.senderJid || ctx.senderId || '').trim();
-    if (chat && minorChats.has(chat)) return chat;
-    if (sender && minorSenders.has(sender)) return sender;
+    const chats = [ctx.chatJid, ctx.chatKey, ctx.chatAlt];
+    const senders = [ctx.senderJid, ctx.senderId, ctx.senderAlt];
+    for (const c of chats) if (matches(minorChats, c)) return String(c);
+    for (const s of senders) if (matches(minorSenders, s)) return String(s);
     return null;
   }
 

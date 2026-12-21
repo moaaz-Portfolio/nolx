@@ -6846,6 +6846,8 @@ module.exports = {
     const warnCounter = createGroupWarnings({ db: warnStore.db });
     const makeWa = (guard) => {
       const fake = newFake();
+      // مفيش «groups» هنا بالقصد: فلتر الصور لازم يعمل مسار الطرد بنفسه
+      // ويمشي على نفس فحص الأدمن وكود واتساب.
       const wa = createWhatsApp({
         config,
         logger: quiet,
@@ -6882,6 +6884,25 @@ module.exports = {
     assert.ok(moderated[0].scores && moderated[0].scores.porn > 0.9, 'البلاغ لازم فيه الدرجات');
     // البلاغ نص بس: مفيش صورة ولا مسار صورة جواه.
     assert.ok(!JSON.stringify(moderated[0]).includes('.jpg'), 'البلاغ فيه مسار صورة');
+    wa.stop();
+
+    // ١ج) واتساب رفض الطرد (403): الرسالة بتتمسح، والعضو بيفضل، والبلاغ بيقول
+    //     كده — ومفيش سجل رجوع لعضو ما خرجش.
+    moderated.length = 0;
+    kicked.length = 0;
+    ({ wa, fake } = makeWa(createImageGuard({ scorer })));
+    fake.state.participantStatus = '403';
+    await wa.start();
+    before = fake.sent.length;
+    image(fake);
+    await sleep(500);
+    assert.strictEqual(fake.sent.slice(before).filter((m) => m.content && m.content.delete).length, 1, 'الصورة ما اتمسحتش لما الطرد اترفض');
+    assert.strictEqual(kicked.length, 0, 'اتسجل طرد لعضو ما خرجش');
+    assert.strictEqual(moderated.length, 1, 'مفيش بلاغ');
+    assert.strictEqual(moderated[0].removed, false, 'البلاغ بيدّعي طرد حصل');
+    assert.ok(/مش قادر أشيله|اترفض/.test(copy.services.groupImage({
+      from: 'محمد', number: SENDER, level: moderated[0].level, action: moderated[0].action, removed: moderated[0].removed
+    })), 'نص البلاغ مش بيقول إن الطرد اترفض');
     wa.stop();
 
     // ١ب) ستيكر وصورة "تشاهد مرة واحدة": نفس الفحص ونفس القرار.
@@ -6938,6 +6959,28 @@ module.exports = {
     assert.strictEqual(warnCounter.count(GROUP, `${SENDER}@s.whatsapp.net`), 0, 'العدّاد ما اتقفلش بعد الطرد');
     assert.ok(three.some((m) => m.content && m.content.text === copy.services.groupWarnRemoved({ name: 'محمد', count: 3, limit: 3 })), 'رسالة الطرد بعد التلات إنذارات ما اتبعتتش');
     assert.ok(kicked.some((k) => k.level === 'suggestive'), 'الطرد بعد الإنذارات ما اتسجلش للرجوع');
+    wa.stop();
+
+    // ٢ج) الإنذار نفسه ما اتبعتش: العدّاد ما بيرتفعش، ومفيش طرد. عدّاد
+    //     بيرتفع على رسالة ما وصلتش بيطرد واحد ما اتنذرش.
+    warnCounter.reset(GROUP, `${SENDER}@s.whatsapp.net`);
+    moderated.length = 0;
+    kicked.length = 0;
+    ({ wa, fake } = makeWa(createImageGuard({ scorer })));
+    const realSend = fake.sock.sendMessage.bind(fake.sock);
+    fake.sock.sendMessage = async (jid, content) => {
+      if (content && content.text && content.text.includes('تحذير لـ')) throw new Error('send failed');
+      return realSend(jid, content);
+    };
+    await wa.start();
+    image(fake);
+    await sleep(300);
+    image(fake);
+    await sleep(300);
+    image(fake);
+    await sleep(500);
+    assert.strictEqual(warnCounter.count(GROUP, `${SENDER}@s.whatsapp.net`), 0, 'العدّاد اترفع على إنذار ما اتبعتش');
+    assert.strictEqual(fake.state.groupOps.filter((o) => o.action === 'remove').length, 0, 'فيه طرد من غير إنذار وصل');
     wa.stop();
     warnStore.db.close();
 
@@ -7108,7 +7151,27 @@ module.exports = {
     assert.strictEqual(after.failed - before.failed, 1, 'الفحص الفاشل ما اتحسبش');
     assert.strictEqual(after.scanned - before.scanned + after.failed - before.failed, 2, 'صورة سياق الأطفال اتحسبت');
 
-    // ٤) السطر نفسه: بيقول الأرقام، وبيقول الفشل صريح.
+    // ٤) قاعدة الأطفال بتلاقي الشخص في أي شكل: رقم، LID، أو الاتنين مع بعض.
+    //    اللي بيتسجل رقم، واللي بييجي من واتساب ساعات LID — والمقارنة بالحرف
+    //    كانت بتسيب الحالة اللي القاعدة اتعملت عشانها.
+    const mk = (cfg) => createImageGuard({
+      scorer: async () => { throw new Error('ما ينفعش يتنادى'); },
+      config: { imageGuard: cfg }
+    });
+    assert.strictEqual(
+      (await mk({ minorSenders: ['201000000001'] }).check('/tmp/x.jpg', { senderJid: '999@lid', senderAlt: '201000000001@s.whatsapp.net' })).action,
+      'skip-minor', 'قاعدة الأطفال ما لقتش الرقم لما وصل LID'
+    );
+    assert.strictEqual(
+      (await mk({ minorSenders: ['999@lid'] }).check('/tmp/x.jpg', { senderJid: '999@lid' })).action,
+      'skip-minor', 'قاعدة الأطفال ما لقتش الـLID نفسه'
+    );
+    assert.strictEqual(
+      (await mk({ minorChats: ['123-456@g.us'] }).check('/tmp/x.jpg', { chatAlt: '123-456@g.us' })).action,
+      'skip-minor', 'قاعدة الأطفال ما لقتش الجروب بالشكل التاني'
+    );
+
+    // ٥) السطر نفسه: بيقول الأرقام، وبيقول الفشل صريح.
     const line = copy.services.imageScanDaily({ scanned: 12, failed: 1, days: 1 });
     assert.ok(line.includes('12') && line.includes('1'), 'السطر مش فيه الأرقام: ' + line);
     assert.ok(line.includes('فشل'), 'السطر مش بيقول إن فيه فشل');
@@ -7807,6 +7870,42 @@ module.exports = {
       for (const f of written) { try { fs.unlinkSync(f); } catch (_) {} }
     }
   });
+
+  await test('٢٢٣. الدفتر: نوع الادعاء بيتقري زي ما هو، والنوع المجهول مش بيتثبت بأي أداة', async () => {
+    const { verifyReport } = require('../src/ai/verifier');
+    const { createLedger } = require('../src/ai/evidence');
+    const ledger = createLedger();
+    // استدعاء قراءة ناجح: نصه فيه كلمة sent، وده مش دليل إرسال.
+    ledger.record({ tool: 'read_url', args: { url: 'http://x' }, ok: true, text: 'HTTP 200: request already sent to queue' });
+    // استدعاء إرسال حقيقي: بيرجّع message_id.
+    ledger.record({ tool: 'send_whatsapp', args: { to: '2010' }, ok: true, text: 'sent', fields: { message_id: 'WAMID-1' } });
+
+    const run = (claims) => verifyReport({
+      report: { claims, numbers: [], unclassified: [], reliesOnMemory: false, memoryIds: [] },
+      ledger,
+      draft: 'تم الإرسال.',
+      userText: 'ابعت'
+    });
+
+    const out = run([
+      { text: 'أ', kind: 'Sent', call: 1, field: null },
+      { text: 'ب', kind: 'sent ', call: 1, field: null },
+      { text: 'ج', kind: 'message_sent', call: 1, field: null },
+      { text: 'د', kind: 'رسالة', call: 1, field: null },
+      { text: 'ه', kind: 'sent', call: 1, field: 'text' },
+      { text: 'و', kind: 'sent', call: 2, field: 'message_id' }
+    ]);
+    const byText = Object.fromEntries(out.claims.map((c) => [c.text, c]));
+    assert.strictEqual(byText['أ'].proven, false, '"Sent" بحرف كبير عدّى');
+    assert.strictEqual(byText['ب'].proven, false, '"sent " بمسافة عدّى');
+    assert.strictEqual(byText['ج'].proven, false, 'نوع مجهول عدّى');
+    assert.strictEqual(byText['ج'].reason, 'unknown_kind', 'النوع المجهول ليه حكم غير unknown_kind: ' + byText['ج'].reason);
+    assert.strictEqual(byText['د'].proven, false, 'نوع عربي مجهول عدّى');
+    assert.strictEqual(byText['ه'].proven, false, 'حقل text في استدعاء قراءة عدّى كدليل إرسال');
+    assert.strictEqual(byText['ه'].reason, 'tool_cannot', 'أداة مش قادرة على الفعل ليه حكم غلط: ' + byText['ه'].reason);
+    assert.strictEqual(byText['و'].proven, true, 'ادعاء إرسال حقيقي بحقل message_id ما اتحققش');
+  });
+
 
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;

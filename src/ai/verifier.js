@@ -129,15 +129,38 @@ function verifyReport({ report, ledger, draft, userText }) {
   const claims = [];
   for (const c of report.claims || []) {
     const text = String((c && c.text) || '').slice(0, 300);
-    const kind = String((c && c.kind) || 'claim').slice(0, 20);
+    // النوع بيتقري زي ما هو مكتوب: "Sent" و"sent " و" SENT" نفس النوع. قبل
+    // كده المقارنة بالحرف كانت بتخليهم أنواع مجهولة بتعدي.
+    const kind = String((c && c.kind) || 'claim').trim().toLowerCase().slice(0, 20);
     const callNum = Number(c && c.call);
-    const field = c && c.field ? String(c.field).slice(0, 40) : null;
+    const field = c && c.field ? String(c.field).trim().slice(0, 40) : null;
     const entry = Number.isFinite(callNum) ? ledger.cite(callNum) : null;
     const spec = CLAIM_SPECS.find((s) => s.kind === kind);
-    const capable = !spec || !entry ? !spec : spec.accepts.some((a) => a.tool.test(entry.tool));
+    // القدرة: الأداة لازم تكون من نوع بيقدر يعمل الفعل ده. النوع اللي مالوش
+    // مواصفة (زي "رسالة" أو "message_sent") مش مثبت بأي أداة — القاعدة اللي
+    // مش عارفين شكل دليلها مش بتعدي.
+    let capable = false;
+    let acceptedFields = [];
+    if (spec && entry) {
+      for (const a of spec.accepts || []) {
+        if (!a.tool.test(entry.tool)) continue;
+        if (typeof a.require === 'function' && !a.require(entry)) continue;
+        capable = true;
+        acceptedFields = acceptedFields.concat(a.fields || []);
+      }
+    }
     let proven = false;
-    if (entry && entry.ok && capable) {
-      proven = field ? fieldOk(entry.fields[field]) : Object.values(entry.fields).some((v) => fieldOk(v));
+    let why = null;
+    if (!spec) why = 'unknown_kind';
+    else if (!entry || !entry.ok) why = null;
+    else if (!capable) why = 'tool_cannot';
+    else {
+      // الحقل اللي بيتحقق: اللي المراجع سمّاه، أو الحقول اللي المواصفة قبلتها
+      // للأداة دي. مش أي حقل في الاستدعاء — "text" موجود في كل استدعاء ناجح
+      // ولو اتحسب دليل يبقى كل ادعاء مثبت بأي أداة.
+      const fields = field ? [field] : acceptedFields;
+      proven = fields.some((f) => fieldOk(entry.fields[f]));
+      if (!proven) why = 'no_field';
     }
     // اللي كان صحيح واتلغى بعد ما اتقرا مش دليل: الرد مايقولش حقيقة قديمة
     // كأنها قايمة. الحكم 'superseded'، مش فشل عادي.
@@ -157,7 +180,7 @@ function verifyReport({ report, ledger, draft, userText }) {
       text, kind, field,
       call: entry ? entry.ordinal : (Number.isFinite(callNum) ? callNum : null),
       tool: entry ? entry.tool : null,
-      proven, reason, ids
+      proven, reason: reason || why, ids
     });
   }
 

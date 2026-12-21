@@ -25,6 +25,7 @@ const { createChatScope } = require('../security/chat-scope');
 const { matchesWakeWord } = require('../security/wake-words');
 const { createProfanityFilter } = require('../security/profanity');
 const { createImageGuard } = require('../security/image-guard');
+const { createGroupApi } = require('./whatsapp-groups');
 const copy = require('./copy');
 
 const PREFIX = 'wa:';
@@ -61,7 +62,7 @@ function shouldAnnounceConnected({ ready, openedAt, now, stableMs = READY_STABLE
   return Number(now) - Number(openedAt) >= Math.max(0, Number(stableMs) || 0);
 }
 
-function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBlocked, onReady, onFatal, onLog, onGroupMessage, onModerated, onImageKicked, settings, messages, warnings, scope, socketFactory, imageGuard: guard, downloadMedia: downloadMediaOpt }) {
+function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBlocked, onReady, onFatal, onLog, onGroupMessage, onModerated, onImageKicked, settings, messages, warnings, groups: groupApi, scope, socketFactory, imageGuard: guard, downloadMedia: downloadMediaOpt }) {
   const baileys = loadBaileys();
   const { jidNormalizedUser, normalizeMessageContent } = baileys;
 
@@ -78,6 +79,15 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
   // فلتر الصور: بيتنفذ على صورة الجروب قبل أي حاجة تانية. الفحص محصور بوقت،
   // ولو وقع أو اتأخر الصورة بتعدي وصاحبه بياخد خبر بالخطأ — مفيش حذف ولا طرد.
   const imageGuard = guard || createImageGuard({ config, logger });
+  // مسار الطرد بتاع أوامر الجروب. بيتعمل هنا لو محدش مرّره، عشان فلتر الصور
+  // يمشي على نفس الطريق من غير ما يعتمد على اللي بينادي إنه يوصّله.
+  let groupsApi = groupApi || null;
+  const groupOps = () => {
+    if (!groupsApi) {
+      groupsApi = createGroupApi({ getSock: () => sock, logger, ownerNumbers });
+    }
+    return groupsApi;
+  };
   // عدّاد التحذيرات: إنذار فلتر الصور بيدخل فيه زي تحذير الأمر بالظبط،
   // وثلاثة إنذارات بيطردوا صاحبهم. نفس المخزن ونفس الحد.
   const warnLimit = Math.max(1, Number((waCfg.groups && waCfg.groups.warnLimit) || 3));
@@ -304,7 +314,7 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
           const content = normalizeMessageContent(msg.message) || {};
           const imageMsg = content.imageMessage || content.stickerMessage || null;
           if (imageMsg) {
-            const verdict = await checkGroupImage({ msg, jid, senderJid, key, senderName: msg.pushName || null });
+            const verdict = await checkGroupImage({ msg, jid, jidAlt: rawJid, senderJid, senderAlt: senderRaw, key, senderName: msg.pushName || null });
             if (verdict && (verdict.action === 'kick' || verdict.action === 'warn')) continue;
           }
           if (!text) continue;
@@ -409,21 +419,35 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
   //   إباحي/عُري صريح: حذف فوري + طرد.
   //   خادش للحياء: حذف فوري + إنذار في الجروب.
   //   فشل أو تأخير: الصورة تعدي زي ما هي، ومفيش فعل.
-  async function checkGroupImage({ msg, jid, senderJid, key, senderName }) {
+  async function checkGroupImage({ msg, jid, jidAlt, senderJid, senderAlt, key, senderName }) {
     let tmp = null;
     try {
       const buf = await downloadMedia(msg);
       tmp = path.join(require('os').tmpdir(), `nolx-img-${(key && key.id) || Date.now()}.jpg`);
       fs.writeFileSync(tmp, buf);
-      const verdict = await imageGuard.check(tmp, { chatJid: jid, senderJid });
+      // الاتنين بيتبعتوا: الرقم اللي اتحوّل، والشكل اللي واتساب بعته (ممكن
+      // يكون LID). قاعدة الأطفال لازم تلاقي أي واحد فيهم.
+      const verdict = await imageGuard.check(tmp, { chatJid: jid, chatAlt: jidAlt, senderJid, senderAlt });
       const who = chatScope.bareNumber(senderJid) || senderJid;
+      // «removed» بتتكتب من نتيجة الطرد الفعلية، مش من القرار.
+      let removed = false;
 
       // خادش للحياء: حذف فوري + إنذار بيدخل عدّاد التحذيرات. ثلاث إنذارات
       // = طرد، زي أي تحذير إداري تاني.
       if (verdict.action === 'warn') {
         await dropMessage(jid, key, senderJid);
         const name = senderName || who;
-        let count = 1;
+        // العدّاد بيتكتب بعد ما الإنذار يتبعت فعلاً. لو الإرسال وقع، مفيش
+        // تحذير اتسجل: عدّاد بيرتفع على رسالة ما وصلتش بيطرد واحد ما اتنذرش.
+        const next = warnings ? warnings.count(jid, senderJid) + 1 : 1;
+        try {
+          await sock.sendMessage(jid, { text: copy.services.groupWarn({ name, count: next, limit: warnLimit }) });
+        } catch (err) {
+          logger.warn('واتساب: إنذار الصورة ما اتبعتش —', err && err.message);
+          note('wa.image.warn_failed', who);
+          return verdict;
+        }
+        let count = next;
         if (warnings) {
           try {
             warnings.warn({
@@ -437,43 +461,23 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
             count = warnings.count(jid, senderJid);
           } catch (err) { logger.warn('واتساب: تسجيل إنذار الصورة فشل —', err && err.message); }
         }
-        try {
-          await sock.sendMessage(jid, { text: copy.services.groupWarn({ name, count, limit: warnLimit }) });
-        } catch (err) { logger.warn('واتساب: إنذار الصورة ما اتبعتش —', err && err.message); }
         note('wa.image.warned', `${who} ${count}/${warnLimit}`);
         if (count >= warnLimit) {
-          try {
-            await sock.groupParticipantsUpdate(jid, [senderJid], 'remove');
+          const gone = await kickByFilter({ jid, senderJid, who, level: 'suggestive', senderName });
+          removed = gone;
+          if (gone) {
             if (warnings) warnings.closedByRemoval(jid, senderJid);
-            await sock.sendMessage(jid, { text: copy.services.groupWarnRemoved({ name, count, limit: warnLimit }) });
-            note('wa.image.warn_removed', who);
-            if (onImageKicked) {
-              await onImageKicked({ groupJid: jid, senderJid, senderNumber: who, senderName: senderName || null, level: 'suggestive', ts: Date.now() });
-            }
-          } catch (err) {
-            logger.warn('واتساب: طرد بعد إنذارات الصور فشل —', err && err.message);
+            try {
+              await sock.sendMessage(jid, { text: copy.services.groupWarnRemoved({ name, count, limit: warnLimit }) });
+              note('wa.image.warn_removed', who);
+            } catch (err) { logger.warn('واتساب: رسالة الطرد ما اتبعتتش —', err && err.message); }
           }
         }
       }
 
       if (verdict.action === 'kick') {
         await dropMessage(jid, key, senderJid);
-        try {
-          await sock.groupParticipantsUpdate(jid, [senderJid], 'remove');
-          note('wa.image.kicked', `${who} ${verdict.level}`);
-          if (onImageKicked) {
-            await onImageKicked({
-              groupJid: jid,
-              senderJid,
-              senderNumber: who,
-              senderName: senderName || null,
-              level: verdict.level,
-              ts: Date.now()
-            });
-          }
-        } catch (err) {
-          logger.warn('واتساب: طرد صاحب صورة مرفوضة فشل —', err && err.message);
-        }
+        removed = await kickByFilter({ jid, senderJid, who, level: verdict.level, senderName });
       }
 
       const worthTelling = verdict.action === 'kick' || verdict.action === 'warn'
@@ -489,6 +493,7 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
             senderName,
             level: verdict.level,
             action: verdict.action,
+            removed,
             scores: verdict.scores || null,
             error: verdict.error || null,
             ts: Date.now()
@@ -501,6 +506,34 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
       return null;
     } finally {
       if (tmp) { try { fs.unlinkSync(tmp); } catch (_) {} }
+    }
+  }
+
+  // الطرد من فلتر الصور بيمشي على نفس مسار أمر الطرد: نفس فحص الأدمن
+  // (assertMayAct) ونفس قراءة كود واتساب (403 = اترفض). من غير كده البوت
+  // بيحاول يشيل أدمن أو صاحب البوت، ويقول لصاحبه «طردت» وهو لسه في الجروب.
+  async function kickByFilter({ jid, senderJid, who, level, senderName }) {
+    try {
+      await groupOps().kick(jid, senderJid);
+      note('wa.image.kicked', `${who} ${level}`);
+      if (onImageKicked) {
+        try {
+          await onImageKicked({
+            groupJid: jid,
+            senderJid,
+            senderNumber: who,
+            senderName: senderName || null,
+            level,
+            ts: Date.now()
+          });
+        } catch (err) { logger.warn('واتساب: تسجيل الطرد للرجوع فشل —', err && err.message); }
+      }
+      return true;
+    } catch (err) {
+      // مفيش «طردت» كدبة: الرسالة اتمسحت، والعضو فضل، وصاحبه هيقرا السبب.
+      logger.warn(`واتساب: طرد ${who} من فلتر الصور اترفض —`, err && err.message);
+      note('wa.image.kick_refused', `${who} ${String(err && err.message).slice(0, 80)}`);
+      return false;
     }
   }
 

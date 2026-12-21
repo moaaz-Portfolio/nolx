@@ -133,7 +133,7 @@ const model = {
   imageBlocked: ({ level = '' } = {}) => (level === 'nude'
     ? '[الصورة دي اتقفلت: فيها أجزاء مكشوفة. مسحتها ومش هحللها.]'
     : '[الصورة دي اتقفلت: الفلتر شافها إباحية. مسحتها ومش هحللها.]'),
-  imageSuggestive: () => '[الفلتر شاف الصورة دي مثير (مش إباحي) — مش مسحتها، بس قلتلك.]',
+  imageSuggestive: () => '[الفلتر شاف الصورة دي مثير (مش إباحي) — مسحتها ومش هحللها.]',
   imageSkippedMinor: () => '[الصورة دي في سياق فيه أطفال، فمش بفحصها خالص. مش عملت فيها حاجة.]',
   imageCheckFailed: ({ reason = '' } = {}) => `[فلتر الصور وقع وأنا بفحص الصورة (${String(reason).slice(0, 100)}) — سيبتها تعدي زي ما هي.]`
 };
@@ -489,7 +489,7 @@ const services = {
     : `فحص الصور (${days} يوم): ${scanned} صورة اتفحصت، ومفيش فحص فشل.`),
   // بلاغ صورة في الجروب. الحذف ساكت في الجروب، والكلام هنا لصاحبه بس —
   // نص من غير الصورة: مين، الدرجات، اللي حصل، والوقت.
-  groupImage: ({ from = '', number = '', level = '', action = '', scores = null, error = null, at = null } = {}) => {
+  groupImage: ({ from = '', number = '', level = '', action = '', removed = false, scores = null, error = null, at = null } = {}) => {
     const who = from && number && from !== number ? `${from} (${number})` : (from || number || 'حد');
     const when = at ? new Date(at).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Cairo' }) : '';
     const tail = when ? ` — ${when}` : '';
@@ -498,7 +498,13 @@ const services = {
     const sc = scores
       ? ` الدرجات: إباحي ${Number(scores.porn || 0).toFixed(2)}، مثير ${Number(scores.sexy || 0).toFixed(2)}، هنتاي ${Number(scores.hentai || 0).toFixed(2)}.`
       : '';
-    if (action === 'warn') return `مسحت صورة من ${who} في الجروب: خادشة للحياء، وإنذرته في الجروب.${sc}${tail}`;
+    if (action === 'warn') {
+      if (removed) return `مسحت صورة من ${who} في الجروب: خادشة للحياء، وده كان آخر إنذار فاتطرد.${sc}${tail}`;
+      return `مسحت صورة من ${who} في الجروب: خادشة للحياء، وإنذرته في الجروب.${sc}${tail}`;
+    }
+    // الطرد مش مضمون: أدمن، أو صاحب البوت، أو واتساب رفض. بنقول اللي حصل
+    // بالظبط، مش «طردته» وهو لسه في الجروب.
+    if (!removed) return `مسحت صورة من ${who} في الجروب، بس مش قادر أشيله (أدمن، أو واتساب رفض). لسه في الجروب.${sc}${tail}`;
     if (level === 'nude') return `مسحت صورة من ${who} في الجروب وطردته: فيها أجزاء مكشوفة.${sc}${tail}`;
     return `مسحت صورة من ${who} في الجروب وطردته: الفلتر شافها إباحية.${sc}${tail}`;
   },

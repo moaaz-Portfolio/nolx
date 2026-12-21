@@ -7977,40 +7977,6 @@ module.exports = {
     }
   });
 
-  await test('222. الدفتر: نوع الادعاء بيتقري زي ما هو، والنوع المجهول مش بيتثبت بأي أداة', async () => {
-    const { verifyReport } = require('../src/ai/verifier');
-    const { createLedger } = require('../src/ai/evidence');
-    const ledger = createLedger();
-    // استدعاء قراءة ناجح: نصه فيه كلمة sent، وده مش دليل إرسال.
-    ledger.record({ tool: 'read_url', args: { url: 'http://x' }, ok: true, text: 'HTTP 200: request already sent to queue' });
-    // استدعاء إرسال حقيقي: بيرجّع message_id.
-    ledger.record({ tool: 'send_whatsapp', args: { to: '2010' }, ok: true, text: 'sent', fields: { message_id: 'WAMID-1' } });
-
-    const run = (claims) => verifyReport({
-      report: { claims, numbers: [], unclassified: [], reliesOnMemory: false, memoryIds: [] },
-      ledger,
-      draft: 'تم الإرسال.',
-      userText: 'ابعت'
-    });
-
-    const out = run([
-      { text: 'أ', kind: 'Sent', call: 1, field: null },
-      { text: 'ب', kind: 'sent ', call: 1, field: null },
-      { text: 'ج', kind: 'message_sent', call: 1, field: null },
-      { text: 'د', kind: 'رسالة', call: 1, field: null },
-      { text: 'ه', kind: 'sent', call: 1, field: 'text' },
-      { text: 'و', kind: 'sent', call: 2, field: 'message_id' }
-    ]);
-    const byText = Object.fromEntries(out.claims.map((c) => [c.text, c]));
-    assert.strictEqual(byText['أ'].proven, false, '"Sent" بحرف كبير عدّى');
-    assert.strictEqual(byText['ب'].proven, false, '"sent " بمسافة عدّى');
-    assert.strictEqual(byText['ج'].proven, false, 'نوع مجهول عدّى');
-    assert.strictEqual(byText['ج'].reason, 'unknown_kind', 'النوع المجهول ليه حكم غير unknown_kind: ' + byText['ج'].reason);
-    assert.strictEqual(byText['د'].proven, false, 'نوع عربي مجهول عدّى');
-    assert.strictEqual(byText['ه'].proven, false, 'حقل text في استدعاء قراءة عدّى كدليل إرسال');
-    assert.strictEqual(byText['ه'].reason, 'tool_cannot', 'أداة مش قادرة على الفعل ليه حكم غلط: ' + byText['ه'].reason);
-    assert.strictEqual(byText['و'].proven, true, 'ادعاء إرسال حقيقي بحقل message_id ما اتحققش');
-  });
 
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;

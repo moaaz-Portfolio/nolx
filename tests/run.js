@@ -3956,6 +3956,15 @@ module.exports = {
     h.store.db.close();
   });
 
+  await test('٣٢٢. عناوين IPv6 اللي بتلف IPv4 بتترفض زي IPv4 نفسه', async () => {
+    const hosts = require('../src/security/hosts');
+    for (const u of ['http://[::ffff:127.0.0.1]:8080/', 'http://[::127.0.0.1]/', 'http://[::1]/', 'http://[fe80::1]/', 'http://[::ffff:169.254.169.254]/', 'http://[::ffff:10.0.0.5]/']) {
+      assert.strictEqual(hosts.checkDestination(u).ok, false, 'عنوان IPv6 داخلي عدّى: ' + u);
+    }
+    assert.strictEqual(hosts.checkDestination('http://example.com/').ok, true, 'رابط عام اترفض');
+    assert.strictEqual(hosts.isPrivateHost('::ffff:127.0.0.1'), true, 'isPrivateHost مش بيفك اللف');
+  });
+
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';

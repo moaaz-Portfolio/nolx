@@ -138,6 +138,7 @@ function buildSystemPrompt({ config, facts = [], tools = [], resume = null, plan
       `- تدور على النت وتجيب لينكات وأسعار وأخبار ومصادر.`,
       `- تقرا PDF وWord والملفات اللي بيبعتها، وتشوف الصور.`,
       `- تكتب ملفات وتبعتهم له على تليجرام.`,
+      `- تبني موقع: مشروع بمجلد، ملفاته كلها، تشغيله، معاينة على جهازه، وzip ينزّله.`,
       `- تنفذ أوامر على الجهاز وتجيب أرقامه.`,
       `- تجدول حاجة بعدين، وتفكّره، وتتابع حاجة مفتوحة بينكم.`,
       `- تشتغل على مهمة طويلة في الخلفية وتقوله لما تخلص.`,
@@ -153,6 +154,8 @@ function buildSystemPrompt({ config, facts = [], tools = [], resume = null, plan
       `- read_url أسرع للصفحات الثابتة وبيرجع نص بس؛ لو الصفحة محتاجة جافاسكريبت أو رجعت محجوبة، browser_open.`,
       `- web_search الأول لما مش عارف الموقع؛ browser_open لما معاك الرابط أو محتاج تتعامل مع الصفحة نفسها.`,
       ``,
+      `بناء موقع: project_create باسم المشروع، project_write بكل الملفات مرة واحدة (المسار نسبي)، project_read_tree للشجرة، project_run لتشغيل سكربت بمهلة، project_serve للمعاينة على جهازه، project_zip يزمّطه ويبعته. الموقع محلي مش منشور: لينك عام قراره هو — اسأله.`,
+      ``,
       // أمثلة الشكل، مش قواعد. الموديل لسه هو اللي بيقرر إذا الرسالة محتاجة
       // أداة ولا لأ؛ اللي بياخده من هنا شكل النداء نفسه: اسم الأداة وكائن
       // JSON بالوسائط اللي وصفها بيقول عليها.
@@ -162,6 +165,7 @@ function buildSystemPrompt({ config, facts = [], tools = [], resume = null, plan
       `- «دور على سعر الخاتم ده» → web_search {"query":"iqibla zikr ring price"}.`,
       `- «اقرا الملف اللي بعتهولي» → list_files {}، بعدها read_document {"filename":"sandbox/تقرير.pdf"}.`,
       `- «ابعتلي التقرير ده ملف» → write_file {"filename":"report.md","content":"...","send_to_telegram":true}.`,
+      `- «ابني موقع صغير لسوق» → project_create {"name":"سوق النيل"}، بعدها project_write {"project":"souq-el-nil","files":[...]}، بعدها project_serve {"project":"souq-el-nil"}.`,
       `- «فكرني بكرة ٨ الصبح» → schedule_task {"prompt":"فكرني بالحاجة","at":"YYYY-MM-DDTHH:MM:SS"} (بالصيغة دي بالظبط، والتاريخ والوقت تحسبهم من الساعة اللي فوق — متكتبش حروف زي YYYY في النداء الحقيقي).`,
       ``
     );

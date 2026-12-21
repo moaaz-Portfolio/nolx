@@ -1,0 +1,222 @@
+'use strict';
+// بناء المواقع: مشروع بمجلد، ملفات بتتكتب في نداء واحد، شجرة بتتقري، كود
+// بيتشغل بمهلة، معاينة محلية، وzip بينزل لصاحبه.
+//
+// الحصر: صاحب الحساب بس. مفيش `audience: 'guest'` في أي أداة هنا، والقاعدة
+// في security/audience إن الأداة اللي مش معلنة للعضو مقفولة عليه — والأدوات
+// دي كلها خطر ١ و٢، والعضو مسموح له خطر ٠ بس، فالقفل مزدوج.
+//
+// مفيش مسار بييجي من الموديل: اسم المشروع بيتحول لـslug بالكود (sites/store)،
+// وكل مسار ملف بيتحل بـresolveSafe جوه مجلد المشروع. والمجلد كله جوه
+// output/sites، اللي هو أصلًا مجلد المخرجات.
+//
+// مفيش حاجة بتشتغل بصلاحيات صاحب الحساب: الكود بيتشغل بعملية منفصلة بالبيئة
+// المنقّاة (security/sandbox.runProcess)، والمعاينة سيرفر ملفات على 127.0.0.1
+// بس من غير أي كوكيز ولا حساب.
+const fs = require('fs');
+const path = require('path');
+const { runProcess } = require('../security/sandbox');
+const { truncate } = require('../utils/text');
+const store = require('../sites/store');
+const preview = require('../sites/preview');
+
+const RUNTIMES = ['node', 'python'];
+const MAX_RUN_MS = 60000;
+const DEFAULT_RUN_MS = 30000;
+
+function refusal(err) {
+  // رفض واضح بيوصل للموديل كنص، مش استثناء: الأداة ما اشتغلتش، والسبب مكتوب.
+  const known = ['BAD_PROJECT', 'NO_PROJECT', 'BAD_PATH', 'ABSOLUTE_PATH', 'PATH_ESCAPE', 'BAD_FILES',
+    'FILE_TOO_BIG', 'TOTAL_TOO_BIG', 'TOO_MANY_FILES', 'ZIP_TOO_BIG', 'EMPTY_PROJECT', 'BAD_RUNTIME'];
+  if (err && known.includes(err.code)) return err.message;
+  return null;
+}
+
+function bytesLabel(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return '';
+  if (v < 1024) return `${v} بايت`;
+  return `${Math.round(v / 102.4) / 10} كيلو`;
+}
+
+module.exports = [
+  {
+    name: 'project_create',
+    description: 'يفتح مشروع موقع جديد بمجلد خاص بيه. استخدمه قبل أي كتابة، وبعده project_write. الاسم بيتحول لمجلد بالكود، ومفيش مسار بيتاخد منه.',
+    risk: 1,
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', minLength: 1, maxLength: 80, description: 'اسم المشروع (عربي أو إنجليزي)' }
+      },
+      required: ['name']
+    },
+    async handler(args, ctx) {
+      const { slug, dir, existed } = store.createProject(ctx.config, args.name);
+      return `${existed ? 'المشروع موجود بالفعل' : 'عملت مشروع جديد'}: ${slug}\nالمجلد: ${dir}\nاكتب ملفاته بـproject_write باسم المشروع "${slug}".`;
+    }
+  },
+  {
+    name: 'project_write',
+    description: 'يكتب ملفات الموقع في نداء واحد (HTML/CSS/JS وصور نصية). استخدمه بدل write_file لملفات المشروع. المسار نسبي جوه المشروع، والحجم بيتقاس قبل الكتابة.',
+    risk: 1,
+    parameters: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', minLength: 1, maxLength: 40, description: 'اسم المشروع اللي رجع من project_create' },
+        files: {
+          type: 'array',
+          minItems: 1,
+          maxItems: store.LIMITS.filesPerCall,
+          description: 'كل ملف {path, content} — مسار نسبي',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', minLength: 1, maxLength: 200, description: 'مسار نسبي' },
+              content: { type: 'string', maxLength: store.LIMITS.fileBytes, description: 'المحتوى' }
+            },
+            required: ['path', 'content']
+          }
+        }
+      },
+      required: ['project', 'files']
+    },
+    async handler(args, ctx) {
+      try {
+        const out = store.writeFiles(ctx.config, args.project, args.files);
+        const lines = out.files.map((f) => `- ${f.path} (${bytesLabel(f.bytes)})`);
+        return `كتبت ${out.files.length} ملف في المشروع ${path.basename(out.dir)} — ${bytesLabel(out.total)}:\n${lines.join('\n')}\n\nاقرا الشجرة بـproject_read_tree، وشوف الصفحة بـproject_serve.`;
+      } catch (err) {
+        const text = refusal(err);
+        if (text) return `مرفوض: ${text}`;
+        throw err;
+      }
+    }
+  },
+  {
+    name: 'project_read_tree',
+    description: 'يعرض شجرة ملفات المشروع بمساراتها وأحجامها. استخدمه لما تكون مش متأكد من اسم ملف أو محتاج تشوف الشكل الحالي قبل التعديل.',
+    risk: 0,
+    parameters: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', minLength: 1, maxLength: 40, description: 'اسم المشروع' }
+      },
+      required: ['project']
+    },
+    async handler(args, ctx) {
+      try {
+        const out = store.tree(ctx.config, args.project);
+        if (!out.entries.length) return `المشروع ${args.project} فاضي — اكتب ملفاته بـproject_write.`;
+        const lines = out.entries.map((e) => `${e.path}${e.bytes == null ? '' : ` — ${bytesLabel(e.bytes)}`}`);
+        return `شجرة المشروع ${args.project} (${out.entries.filter((e) => e.bytes != null).length} ملف):\n${lines.join('\n')}${out.truncated ? '\n…(في ملفات أكتر من كده)' : ''}`;
+      } catch (err) {
+        const text = refusal(err);
+        if (text) return `مرفوض: ${text}`;
+        throw err;
+      }
+    }
+  },
+  {
+    name: 'project_run',
+    description: 'يشغّل سكربت من ملفات المشروع (node أو python) ويجيب مخرجاته، بمهلة. استخدمه للبناء أو الاختبار أو سكربت بيولّد ملفات — مش لتشغيل سيرفر دائم.',
+    risk: 2,
+    parameters: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', minLength: 1, maxLength: 40, description: 'اسم المشروع' },
+        runtime: { type: 'string', enum: RUNTIMES, description: 'node أو python' },
+        script: { type: 'string', minLength: 1, maxLength: 200, description: 'مسار السكربت، زي build.js' },
+        args: { type: 'array', maxItems: 20, description: 'وسائط نصية', items: { type: 'string', maxLength: 200 } },
+        timeout_ms: { type: 'integer', minimum: 1000, maximum: MAX_RUN_MS, description: 'أقصى وقت بالمللي (افتراضي ٣٠٠٠٠)' }
+      },
+      required: ['project', 'runtime', 'script']
+    },
+    async handler(args, ctx) {
+      const runtime = String(args.runtime || '').toLowerCase();
+      if (!RUNTIMES.includes(runtime)) return `مرفوض: runtime لازم يكون واحد من: ${RUNTIMES.join(' / ')}`;
+      let dir;
+      let scriptPath;
+      try {
+        dir = store.requireProject(ctx.config, args.project);
+        scriptPath = store.safeRelPath(dir, args.script);
+      } catch (err) {
+        const text = refusal(err);
+        if (text) return `مرفوض: ${text}`;
+        throw err;
+      }
+      const bin = runtime === 'node'
+        ? process.execPath
+        : String((ctx.config.python && ctx.config.python.bin) || 'python3');
+      const extra = Array.isArray(args.args) ? args.args.map((a) => String(a).slice(0, 200)) : [];
+      const timeoutMs = Math.min(MAX_RUN_MS, Math.max(1000, Number(args.timeout_ms) || DEFAULT_RUN_MS));
+      const res = await runProcess(bin, [scriptPath, ...extra], {
+        cwd: dir,
+        timeoutMs,
+        maxOutput: Math.max(2000, Number(ctx.config.limits && ctx.config.limits.toolResultChars) || 8000)
+      });
+      const parts = [`${runtime} ${args.script} — exit ${res.code}${res.timedOut ? ` (اتقطع بعد ${timeoutMs} مللي)` : ''}`];
+      if (res.stdout) parts.push(`stdout:\n${truncate(res.stdout, 4000)}`);
+      if (res.stderr) parts.push(`stderr:\n${truncate(res.stderr, 4000)}`);
+      if (!res.stdout && !res.stderr) parts.push('(مفيش مخرجات)');
+      const ok = !res.timedOut && Number(res.code) === 0;
+      return { ok, text: parts.join('\n\n') };
+    }
+  },
+  {
+    name: 'project_serve',
+    description: 'يفتح معاينة للمشروع في المتصفح على جهاز صاحبه (127.0.0.1) ويرجع الرابط، أو يقفلها. استخدمها بعد ما تكتب index.html.',
+    risk: 1,
+    parameters: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', minLength: 1, maxLength: 40, description: 'اسم المشروع' },
+        action: { type: 'string', enum: ['start', 'stop'], description: 'start أو stop' }
+      },
+      required: ['project']
+    },
+    async handler(args, ctx) {
+      const action = String(args.action || 'start').toLowerCase();
+      let dir;
+      try {
+        dir = store.requireProject(ctx.config, args.project);
+      } catch (err) {
+        const text = refusal(err);
+        if (text) return `مرفوض: ${text}`;
+        throw err;
+      }
+      if (action === 'stop') {
+        return preview.stop(dir) ? `قفلت معاينة ${args.project}.` : `معاينة ${args.project} كانت مقفولة أصلًا.`;
+      }
+      const out = await preview.start(dir);
+      const hasIndex = fs.existsSync(path.join(dir, 'index.html'));
+      const note = hasIndex ? '' : '\n(مفيش index.html لسه — المعاينة هتقول كده لحد ما تكتبه.)';
+      return `المعاينة شغالة على جهازك: ${out.url}\nالمجلد: ${dir}${out.reused ? '\n(كانت شغالة، نفس الرابط)' : ''}${note}`;
+    }
+  },
+  {
+    name: 'project_zip',
+    description: 'يزمّط المشروع كله في ملف zip ويبعته لصاحبه ينزّله ويشغّله. استخدمه لما المشروع يبقى جاهز.',
+    risk: 1,
+    parameters: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', minLength: 1, maxLength: 40, description: 'اسم المشروع' }
+      },
+      required: ['project']
+    },
+    async handler(args, ctx) {
+      try {
+        const out = store.zipProject(ctx.config, args.project);
+        return {
+          text: `زمّطت المشروع ${args.project}: ${out.files} ملف، ${bytesLabel(out.bytes)} — ${path.basename(out.path)}. بعته لصاحبك.`,
+          documents: [out.path]
+        };
+      } catch (err) {
+        const text = refusal(err);
+        if (text) return `مرفوض: ${text}`;
+        throw err;
+      }
+    }
+  }
+];

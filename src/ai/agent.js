@@ -8,6 +8,12 @@ const { classifyError } = require('../utils/retry');
 const { truncate, summarize } = require('../utils/text');
 const control = require('../services/control');
 const { readPlan } = require('../memory/plans');
+// سجل الملفات: كل ملف مهمة بعته بيتسجل بصف في قاعدة البيانات، مش سطر في
+// المحادثة بيتقص مع الوقت.
+const { createArtifacts } = require('../memory/artifacts');
+// اللي الموديل بيشوفه من الشات اللي قبله: نافذة بدرجات وسجل شغل مبني من
+// الصفوف. القطع بالعمر والحجم، مفيش صيغة رسالة بتقرر حاجة.
+const { windowHistory, workLog } = require('./context');
 const { looksLikeInstructionDump, isCasual, sanitizeHistory, NEUTRAL, looksLikeResearch, NO_SOURCE_LINE, NO_EVIDENCE_LINE, PERSONA_DRIFT } = require('./guards');
 // الدليل المنظم: التحقق من الادعاء على استدعاء بعينه (اسم الأداة، نجحت ولا
 // لأ، وحقل مسمّى في نتيجتها) بدل نص حر بيتجمع من كل النتائج.
@@ -157,6 +163,9 @@ function storableMessage(msg) {
 
 function createAgent(deps) {
   const { config, logger, db, tasks, facts, recovery, provider, registry, approvals, tg, cost, loops, resume, asks, jobs, jobsRunner, whatsappGroups, imageGuard } = deps;
+  // سجل الملفات بيتبني على نفس القاعدة اللي الوكيل شغال عليها، فمفيش حالة في
+  // الرام بتضيع مع إعادة التشغيل.
+  const artifacts = deps.artifacts || createArtifacts(db);
 
   function sameCallKey(name, args) {
     return `${name}|${JSON.stringify(args || {})}`;
@@ -408,6 +417,7 @@ function createAgent(deps) {
     });
     tasks.setLastSuccess(task.id, `${tool.name}: ${summarize(result.text, 120)}`);
 
+    const sentIds = [];
     if (result.photos && result.photos.length && tg) {
       for (const p of result.photos.slice(0, 3)) {
         try { await tg.sendPhoto(chatId, p, copy.agent.photoCaption); } catch (e) { logger.debug('sendPhoto failed', e.message); }
@@ -423,13 +433,27 @@ function createAgent(deps) {
           messageId = raw.message_id || (raw.result && raw.result.message_id) || null;
         } catch (e) { logger.debug('sendDocument failed', e.message); }
         // بس لو البعت رجع معرّف رسالة: الملف اللي ماطلعش من العملية مش
-        // بيتقال إنه اتبعت.
+        // بيتقال إنه اتبعت. ونفس المعرّف بيتسجل في جدول الملفات (task_artifacts)
+        // اللي الشات اللي بعده بيقرا منه.
         if (messageId) {
+          sentIds.push(String(messageId));
           let size = null;
           try { size = require('fs').statSync(p).size; } catch (_) {}
           require('../services/artifacts').note(task.id, { name: require('path').basename(String(p)), size, messageId });
         }
       }
+    }
+    // سجل الملفات: الملف اللي الأداة رجّعته بيتسجل بصف — المسار، والحجم من
+    // القرص وقت التنفيذ، والمهمة، والاستدعاء، ورقم الرسالة اللي اتبعت تحتها.
+    // بيتسجل حتى لو مفيش قناة تبعته (شغل في الخلفية): الحقيقة إن الملف اتعمل،
+    // ورقم الرسالة بيبقى فاضي بدل ما يتخمن.
+    try {
+      artifacts.recordResult({
+        chatId, taskId: task.id, toolCallId: callRowId, toolName: tool.name,
+        documents: result.documents || [], photos: result.photos || [], messageIds: sentIds
+      });
+    } catch (err) {
+      logger.debug('artifacts: التسجيل وقع — ' + err.message);
     }
 
     return { text: content, ok: true, photos: result.photos, images: result.images, status: result.status };
@@ -513,11 +537,21 @@ function createAgent(deps) {
       // ذاكرة المحادثة: بنحمّل آخر الرسايل قبل الحالية عشان البوت يفتكر سياق الكلام.
       // أي رسالة قديمة فيها جزء من التعليمات مبتتبعتش تاني — وإلا الموديل يشوفها
       // كل جولة ويحسب إن دي حاجة بتتكرر في الشات.
-      for (const h of sanitizeHistory(history, system)) {
-        const role = h && h.role === 'assistant' ? 'assistant' : 'user';
-        const content = String(h && h.content == null ? '' : h.content).slice(0, 2000);
-        if (content) messages.push({ role, content });
+      // النافذة بدرجات (ai/context): أحدث رسالتين بياخدوا مساحتهم الكاملة،
+      // اللي بعدهم مساحة أقل، والأقدم بدايته بس. قبل كده كان كل رسالة
+      // مقصوصة عند ٢٠٠٠ حرف بنفس القدر، فرد طويل (خطة أو تقرير) كان بيوصل
+      // للدور اللي بعده نصّه.
+      for (const h of windowHistory(sanitizeHistory(history, system))) {
+        messages.push({ role: h.role, content: h.content });
       }
+      // سجل الشغل: مهام الشات دي اللي خلصت — الهدف والحالة والأدوات اللي
+      // اشتغلت والملفات اللي انتجتها بأحجامها وآخر رد. بيتحط قبل رسالة
+      // صاحبه، عشان «علمت الموقع ولا لسه؟» يتجاوب من السجل حتى لو رد المهمة
+      // نفسه خرج من نافذة المحادثة.
+      // سجل الشغل لصاحب الحساب بس: شغل الشات ده ملكه، ومش بيتحط في مهمة
+      // عضو في جروب حتى لو نفس الشات.
+      const work = role === audience.ROLES.OWNER ? workLog(db, { chatId, excludeTaskId: task.id }) : null;
+      if (work) messages.push({ role: 'system', content: work });
       if (userText) {
         messages.push({ role: 'user', content: userText });
         tasks.appendStep(task.id, { kind: 'user', summary: summarize(userText, 100), payload: { role: 'user', content: userText } });

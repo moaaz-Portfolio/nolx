@@ -718,6 +718,13 @@ function createHandler({
     // كانت بتعمل صف مهمة — «تمام» و«ازيك» بقوا مهام، وهو ده اللي بيشتكي منه.
     // خبر وحش مستثنى: القرار بيتحول لكلام بالقصد، والرد عليه محتاج المسار
     // الكامل مش سطر كلام عادي. القاعدة أمان، مش تفضيل.
+    // سؤال حالة ومفيش شغل شغال: الحقيقة إن مفيش حاجة شغالة، مش مهمة جديدة
+    // هدفها السؤال نفسه.
+    if (decision.intent === 'status') {
+      await channels.sendMessage(chatId, copy.chat.statusNothing);
+      return { handled: 'status', taskId: null, source: decision.source };
+    }
+
     if (decision.intent === 'chat' && decision.kind !== 'bad_news') {
       await replyChat({ chatId, text, conversationId: conversation.id, chat, role });
       return { handled: 'chat', source: decision.source };

@@ -3880,6 +3880,21 @@ module.exports = {
     h.store.db.close();
   });
 
+  await test('٣٠٧. سؤال حالة ومفيش شغل شغال: بيقول مفيش حاجة شغالة، ومبيعملش مهمة هدفها السؤال', async () => {
+    const h = steerHarness({
+      provider: { modelName: 'fake', chat: async () => ({ message: { content: '{"intent":"status","answer":"text","pending":"","why":"asks_status"}' } }) }
+    });
+    const before = h.store.db.get("SELECT count(*) AS n FROM tasks").n;
+    const out = await h.inbound('خلصت؟');
+    assert.strictEqual(out.handled, 'status', 'السؤال اتعامل كمهمة: ' + JSON.stringify(out));
+    const after = h.store.db.get("SELECT count(*) AS n FROM tasks").n;
+    assert.strictEqual(Number(after), Number(before), 'السؤال عمل مهمة جديدة');
+    const said = h.texts.map((t) => String(t.text || '')).join(' | ');
+    assert.ok(/مفيش حاجة شغالة/.test(said), 'الرد مش بيقول الحقيقة: ' + said);
+    assert.strictEqual(h.runs.length, 0, 'السؤال شغّل الوكيل');
+    h.store.db.close();
+  });
+
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';

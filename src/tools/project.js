@@ -16,7 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 const { runProcess } = require('../security/sandbox');
-const { truncate } = require('../utils/text');
+const { truncate, summarize } = require('../utils/text');
 const store = require('../sites/store');
 const preview = require('../sites/preview');
 const state = require('../sites/state');
@@ -334,6 +334,58 @@ module.exports = [
       const end = offset + slice.length;
       const more = end < text.length ? `\n\n[… الباقي ${text.length - end} حرف — كمّل بـoffset=${end}]` : '';
       return `ملف ${args.path} — ${text.length} حرف، من ${offset} لـ${end}:\n${slice}${more}`;
+    }
+  },
+  {
+    name: 'project_check',
+    description: 'يشغّل فحوصات القبول (site-check) على الصفحة اللي بناها ويرجّع اللي فشل بأرقامه. استخدمه بعد project_screenshot وقبل ما تقول إن الصفحة خلصت — اللي الفحص بيقيسه هو الحكم، مش إحساسك.',
+    risk: 1,
+    parameters: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', minLength: 1, maxLength: 40, description: 'اسم المشروع' },
+        profile: { type: 'string', enum: ['onepager', 'multipage', 'dashboard'], description: 'نوع البناء: صفحة هبوط، موقع متعدد، لوحة' },
+        pages: { type: 'array', maxItems: 20, description: 'صفحات الموقع المتعدد (أسماء ملفات)', items: { type: 'string', maxLength: 120 } }
+      },
+      required: ['project']
+    },
+    async handler(args, ctx) {
+      let dir;
+      try {
+        dir = store.requireProject(ctx.config, args.project);
+      } catch (err) {
+        const text = refusal(err);
+        if (text) return `مرفوض: ${text}`;
+        throw err;
+      }
+      const { url } = await preview.start(dir);
+      const checker = String((ctx.config.sites && ctx.config.sites.checker) || path.join(__dirname, '..', '..', 'scripts', 'site-check.js'));
+      if (!fs.existsSync(checker)) return `فحص القبول مش موجود على الجهاز (${checker}) — قول لصاحبه.`;
+      const profile = ['onepager', 'multipage', 'dashboard'].includes(args.profile) ? args.profile : 'onepager';
+      const pages = Array.isArray(args.pages) ? args.pages.map((p) => String(p).slice(0, 120)) : [];
+      const cmd = [checker, '--profile', profile, '--target', url];
+      if (pages.length) cmd.push('--pages', pages.join(','));
+      const timeoutMs = Math.min(300000, Math.max(30000, Number(ctx.config.sites && ctx.config.sites.checkTimeoutMs) || 180000));
+      const res = await runProcess(process.execPath, cmd, { cwd: dir, timeoutMs, maxOutput: 12000 });
+      const out = `${res.stdout || ''}${res.stderr ? '\n' + res.stderr : ''}`.trim();
+      const lines = out.split('\n');
+      const fails = lines.filter((l) => l.startsWith('FAIL'));
+      const skips = lines.filter((l) => l.startsWith('SKIP'));
+      const passes = lines.filter((l) => l.startsWith('PASS'));
+      // المتصفح مش موجود: الفحص ماقاسش حاجة — مش نجاح.
+      if (res.timedOut || Number(res.code) === 2) {
+        state.note(ctx.db, { project: args.project, chatId: ctx.chatId, step: 'check', status: res.timedOut ? 'check_timeout' : 'check_no_browser' });
+        return `الفحص ماقاسش حاجة (${res.timedOut ? 'تعدى الوقت' : 'مفيش متصفح'}). مينفعش أقول إن الصفحة سليمة من غيره:\n${summarize(out, 600)}`;
+      }
+      state.note(ctx.db, {
+        project: args.project, chatId: ctx.chatId, step: 'check',
+        status: fails.length ? 'check_failed' : 'checked',
+        detail: `${passes.length} نجح، ${fails.length} فشل، ${skips.length} اتخطى`
+      });
+      if (!fails.length) {
+        return `فحص القبول: ${passes.length} نجح، 0 فشل، ${skips.length} اتخطى — الصفحة عدّت الفحص.`;
+      }
+      return `فحص القبول: ${passes.length} نجح، ${fails.length} فشل، ${skips.length} اتخطى. اللي فشل:\n${fails.slice(0, 20).join('\n')}\n\nصلّح دول وارجع شغّل الفحص تاني قبل ما تقول خلصت.`;
     }
   }
 ];

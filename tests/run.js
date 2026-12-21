@@ -8401,7 +8401,7 @@ module.exports = {
   });
 
   // ------------------------------------------- 141) ميزانية البرومبت
-  await test('٢٠٢. ٤٧ أداة بتفضل في حدود معقولة من البرومبت', async () => {
+  await test('٢٠٢. ٤٨ أداة بتفضل في حدود معقولة من البرومبت', async () => {
     const { buildSystemPrompt } = require('../src/ai/prompts');
     const registryLib = require('../src/tools');
     const { tools } = registryLib.load(path.join(ROOT, 'src', 'tools'), null);
@@ -8423,10 +8423,11 @@ module.exports = {
     // المولّد من الـschema (زي browser_download)، ووصفها سطر واحد. الحدود
     // اتظبطت على المقاس المقاس، مش على رقم مريح: الزيادة هنا ١٤٦٤ حرف في
     // البرومبت و٢٩٤٣ في التعريفات، وكلها من الأدوات الستة نفسها.
-    // وبعد project_screenshot وproject_read (٤٧ أداة): 14718 و31872 — كل
-    // واحدة بسطرها من الـschema ووصف سطر واحد، والزيادة كلها من الأداتين.
-    assert.ok(prompt.length < 15000, 'البرومبت كبر: ' + prompt.length + ' حرف');
-    assert.ok(toolsJson.length < 32200, 'تعريفات الأدوات كبرت: ' + toolsJson.length + ' حرف');
+    // وبعد project_screenshot وproject_read وproject_check (٤٨ أداة):
+    // 14944 و32538 — كل واحدة بسطرها من الـschema ووصف سطر واحد، والزيادة
+    // كلها من الأدوات نفسها.
+    assert.ok(prompt.length < 15100, 'البرومبت كبر: ' + prompt.length + ' حرف');
+    assert.ok(toolsJson.length < 32800, 'تعريفات الأدوات كبرت: ' + toolsJson.length + ' حرف');
     debugBag.push(`prompt=${prompt.length} chars, tools=${toolsJson.length} chars`);
   });
 
@@ -11435,6 +11436,61 @@ byName.project_read_tree.handler({ project: 'resumable' }, ctx)
     assert.ok(b.seen.length <= 3, 'الموديل اتنادى ' + b.seen.length + ' مرات بعد الوقفة');
     // ومفيش ادعاء نجاح
     assert.ok(!/خلصت|تم البناء|نجح/.test(rb.text), 'الوقفة بتدّعي نجاح: ' + rb.text.slice(0, 200));
+  });
+
+  // ---------------- ٣٢٠) فحص القبول هو الحكم على الشغل
+  await test('٣٢٠. project_check بيشغّل فحص القبول على المعاينة ويرجّع اللي فشل بأرقامه، والفحص اللي ماقاسش حاجة مش نجاح', async () => {
+    const projectTools = require('../src/tools/project');
+    const byName = Object.fromEntries(projectTools.map((t) => [t.name, t]));
+    const dir = tmpdir('check-');
+    // فحص وهمي: نفس واجهة site-check (PASS/FAIL/SKIP وكود خروج) من غير متصفح
+    const fake = path.join(dir, 'fake-check.js');
+    // الوضع في ملف: الكود بيتشغل ببيئة منقّاة (مفيش متغيرات)، وده سلوك مقصود
+    const modeFile = path.join(dir, 'mode.txt');
+    fs.writeFileSync(modeFile, 'fail');
+    fs.writeFileSync(fake, `
+const fs = require('fs');
+const args = process.argv.slice(2);
+if (!args.includes('--target') || !String(args[args.indexOf('--target') + 1]).startsWith('http://127.0.0.1:')) {
+  console.log('FAIL  harness  target مش معاينة: ' + args.join(' ')); process.exit(1);
+}
+const mode = fs.readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim();
+if (mode === 'nobrowser') { console.error('site-check: مفيش playwright/patchright مثبتين — الفحص محتاج متصفح.'); process.exit(2); }
+if (mode === 'pass') { console.log('PASS  doc.rtl  lang=ar dir=rtl'); process.exit(0); }
+console.log('PASS  doc.rtl  lang=ar dir=rtl');
+console.log('PASS  assets.load  0 فشل');
+console.log('FAIL  a11y.contrast  تباين 3.29 على نص رمادي');
+console.log('FAIL  mobile.tap-targets  زر 33px');
+console.log('SKIP  form.validate  مفيش فورم');
+process.exit(1);
+`);
+    const config = { storage: { output: dir }, limits: { toolResultChars: 4000 }, sites: { checker: fake, checkTimeoutMs: 30000 } };
+    const db = require('../src/memory/database').open(path.join(dir, 'c.db'));
+    const ctx = { config, db, chatId: '111', role: 'owner', task: { id: 1 }, logger: { debug() {} } };
+    await byName.project_create.handler({ name: 'checked' }, ctx);
+    await byName.project_write.handler({ project: 'checked', files: [{ path: 'index.html', content: '<h1>سوق النيل</h1>' }] }, ctx);
+
+    const failed = await byName.project_check.handler({ project: 'checked', profile: 'onepager' }, ctx);
+    const failedText = String(failed);
+    assert.ok(failedText.includes('2 فشل'), 'الفحص مش بيقول عدد الفشل: ' + failedText.slice(0, 160));
+    assert.ok(failedText.includes('a11y.contrast'), 'الفحص مش بيرجّع اللي فشل: ' + failedText.slice(0, 160));
+    assert.ok(failedText.includes('mobile.tap-targets'), 'الفحص مش بيرجّع كل اللي فشل');
+    assert.ok(failedText.includes('شغّل الفحص تاني'), 'النتيجة مش بتقول يعيد الفحص بعد التصليح');
+    // الحالة بتتكتب: الفحص فشل، مش «خلصت»
+    const stateRow = require('../src/sites/state').get(db, 'checked');
+    assert.strictEqual(stateRow.step, 'check', 'الحالة مش مسجلة');
+    assert.strictEqual(stateRow.status, 'check_failed', 'الحالة بتقول نجاح والفحص فشل: ' + stateRow.status);
+
+    fs.writeFileSync(modeFile, 'pass');
+    const passed = await byName.project_check.handler({ project: 'checked', profile: 'onepager' }, ctx);
+    assert.ok(String(passed).includes('0 فشل'), 'الفحص الناجح مش بيقول صفر فشل: ' + String(passed).slice(0, 120));
+    assert.strictEqual(require('../src/sites/state').get(db, 'checked').status, 'checked', 'الحالة مابقتش ناجحة بعد الفحص');
+
+    fs.writeFileSync(modeFile, 'nobrowser');
+    const noBrowser = await byName.project_check.handler({ project: 'checked', profile: 'onepager' }, ctx);
+    assert.ok(String(noBrowser).includes('ماقاسش'), 'فحص من غير متصفح اتحسب نجاح: ' + String(noBrowser).slice(0, 120));
+    assert.strictEqual(require('../src/sites/state').get(db, 'checked').status, 'check_no_browser', 'الحالة اتسجلت نجاح من غير متصفح');
+    require('../src/sites/preview').stopAll();
   });
 
   // ------------------------------------------------------------ التقرير

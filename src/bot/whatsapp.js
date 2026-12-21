@@ -509,6 +509,9 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
       const senderIsOwner = ownerPn.has(normalize(senderJid)) || ownerLid.has(normalize(senderJid));
       // «removed» بتتكتب من نتيجة الطرد الفعلية، مش من القرار.
       let removed = false;
+      // «gone» حاجة تانية: الصورة نفسها بقت بعيدة — الرسالة اتمسحت أو العضو
+      // خرج. سطر الجروب بيقول gone، وبلاغ صاحب الحساب بيفضل بيقول removed.
+      let gone = false;
 
       // خادش للحياء: حذف فوري + إنذار بيدخل عدّاد التحذيرات. ثلاث إنذارات
       // = طرد، زي أي تحذير إداري تاني.
@@ -554,8 +557,12 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
       }
 
       if (verdict.action === 'kick') {
-        await dropMessage(jid, key, senderJid);
+        // نتيجتين مختلفتين: المسح (الصورة بقت بعيدة) والطرد (العضو خرج).
+        // الافتراضي في نص الجروب removed:true، فلو رمينا نتيجة المسح هنا
+        // الجروب بيسمع «اتشالت» والصورة لسه واقفة.
+        const dropped = await dropMessage(jid, key, senderJid);
         removed = await kickByFilter({ jid, senderJid, who, level: verdict.level, senderName });
+        gone = !!(dropped || removed);
       }
 
       // سطر ظاهر في الجروب اللي حصل فيه الإجراء: القرار بس، من غير أرقام
@@ -563,7 +570,7 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
       // سطرها أصلاً (الإنذار اللي بيدخل العدّاد)، فالزيادة هنا للطرد بس.
       if (!senderIsOwner && verdict.action === 'kick') {
         try {
-          await sock.sendMessage(jid, { text: copy.services.imageRemovedNotice({ name: senderName || who, kicked: removed }) });
+          await sock.sendMessage(jid, { text: copy.services.imageRemovedNotice({ name: senderName || who, kicked: removed, removed: gone }) });
           note('wa.image.notice', `${who} ${removed ? 'kicked' : 'stayed'}`);
         } catch (err) { logger.warn('واتساب: سطر الفلتر في الجروب ما اتبعتش —', err && err.message); }
       }

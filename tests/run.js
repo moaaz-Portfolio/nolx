@@ -345,21 +345,29 @@ async function main() {
     const { tools, problems } = registryLib.load(path.join(ROOT, 'src', 'tools'), null);
     const names = [...tools.keys()].sort();
     assert.strictEqual(problems.length, 0, `مشاكل: ${problems.join('; ')}`);
-    const expected = ['ask_user', 'browser_click', 'browser_close', 'browser_expect', 'browser_extract',
-      'browser_fill_form', 'browser_open', 'browser_read', 'browser_screenshot', 'browser_scroll',
-      'browser_select', 'browser_snapshot', 'browser_tabs', 'browser_type', 'browser_upload',
-      'browser_wait_for', 'browser_download', 'list_files', 'view_image', 'read_document', 'plan', 'read_file', 'read_url', 'recall', 'remember',
-      'run_command', 'run_python', 'schedule_task', 'site_login', 'web_search', 'write_file',
-      'note_loop', 'close_loop', 'note_resume', 'start_job', 'job_status', 'sysinfo', 'whatsapp_group', 'check_image'];
-    for (const name of expected) assert.ok(tools.has(name), `ناقصة أداة: ${name}`);
-    assert.strictEqual(names.length, expected.length, `عدد الأدوات ${names.length} مش ${expected.length}`);
+    // الخاصية المطلوبة: كل موديول في src/tools بيظهر في السجل، ومفيش أداة في
+    // السجل مالهاش موديول. العدد لوحده كان بيخلّي أي أداة جديدة تفشّل البوابة
+    // (زي browser_download النهاردة)، ومابيمنعش حذف أداة من السجل لو حد عدّل
+    // الاتنين مع بعض.
+    const toolFiles = fs.readdirSync(path.join(ROOT, 'src', 'tools')).filter((f) => f.endsWith('.js'));
+    const fromFiles = new Set();
+    for (const f of toolFiles) {
+      const mod = require(path.join(ROOT, 'src', 'tools', f));
+      const list = Array.isArray(mod) ? mod : [mod];
+      for (const t of list) if (t && t.name && typeof t.handler === 'function') fromFiles.add(t.name);
+    }
+    assert.deepStrictEqual(names, [...fromFiles].sort(),
+      'السجل مش مطابق للي الموديولات بتصدّره: ' + JSON.stringify({
+        inRegistryOnly: names.filter((n) => !fromFiles.has(n)),
+        inFilesOnly: [...fromFiles].filter((n) => !tools.has(n))
+      }));
     for (const t of tools.values()) {
       assert.ok(Number.isInteger(t.risk) && t.risk >= 0 && t.risk <= 3, `${t.name}: خطر مش صالح`);
       assert.ok(t.description && t.description.length > 15, `${t.name}: وصف قصير`);
       assert.ok(t.parameters && t.parameters.type === 'object', `${t.name}: schema مش object`);
     }
     const schemas = registryLib.schemas(tools);
-    assert.strictEqual(schemas.length, expected.length);
+    assert.strictEqual(schemas.length, tools.size, 'عدد الـschemas مش عدد الأدوات');
     assert.ok(schemas[0].function.parameters.type === 'object');
 
     // أداة تالفة لازم تترفض
@@ -10063,6 +10071,30 @@ module.exports = {
       assert.ok(/أكبر من سقف القراءة/.test(out), 'الرفض مابيقولش السبب: ' + out.slice(0, 200));
       assert.ok(read <= 2 * 1024 * 1024, 'القراءة كمّلت ' + read + ' بايت بعد السقف');
     } finally { global.fetch = realFetch; }
+  });
+
+  // --------------- 288) سطر الجروب مابيقولش «اتشالت» لو المسح فشل
+  await test('٢٨٨. سطر فلتر الصور في الجروب بيقول الحقيقة: gone من نتيجة المسح، وremoved يفضل معنى الطرد', async () => {
+    // النص عنده `removed: true` افتراضيًا. whatsapp.js كان بيرمي نتيجة
+    // dropMessage وبيمرّر `kicked` بس، فلو البوت مش أدمن وواتساب رفض المسح
+    // والطرد، الجروب بيسمع «اتشالت» والصورة لسه واقفة.
+    const copy = require('../src/bot/copy');
+    const kicked = copy.services.imageRemovedNotice({ name: 'محمد', kicked: true, removed: true });
+    assert.ok(/خرج من الجروب/.test(kicked), 'حالة الطرد مابتقولش إنه خرج: ' + kicked);
+    const deletedOnly = copy.services.imageRemovedNotice({ name: 'محمد', kicked: false, removed: true });
+    assert.ok(/اتشالت/.test(deletedOnly), 'حالة المسح مابتقولش اتشالت: ' + deletedOnly);
+    assert.ok(/لسه في الجروب/.test(deletedOnly), 'حالة المسح مابتقولش إن العضو لسه: ' + deletedOnly);
+    assert.ok(!/خرج من الجروب/.test(deletedOnly), 'حالة المسح بتدّعي طرد: ' + deletedOnly);
+    const nothing = copy.services.imageRemovedNotice({ name: 'محمد', kicked: false, removed: false });
+    assert.ok(/مش هتتبعت للبوت/.test(nothing), 'حالة الفشل مابتقولش الحقيقة: ' + nothing);
+    assert.ok(!/اتشالت/.test(nothing), 'حالة الفشل لسه بتقول اتشالت: ' + nothing);
+
+    const src = fs.readFileSync(path.join(ROOT, 'src/bot/whatsapp.js'), 'utf8');
+    assert.ok(/const dropped = await dropMessage\(/.test(src), 'نتيجة المسح مابتتاخدش من dropMessage');
+    assert.ok(/gone = !!\(dropped \|\| removed\)/.test(src), 'gone مابيتحسبش من المسح والطرد');
+    assert.ok(/imageRemovedNotice\(\{ name: [^}]*removed: gone \}\)/.test(src), 'gone مابيوصلش لسطر الجروب');
+    // البلاغ لصاحب الحساب لسه بيقول الطرد، مش المسح
+    assert.ok(/let removed = false;/.test(src) && /removed = await kickByFilter\(/.test(src), 'removed اتغير معناه');
   });
 
   // ------------------------------------------------------------ التقرير

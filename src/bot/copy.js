@@ -538,12 +538,15 @@ const services = {
     : `فحص الصور (${days} يوم): ${scanned} صورة اتفحصت، ومفيش فحص فشل.`),
   // بلاغ صورة في الجروب. الحذف ساكت في الجروب، والكلام هنا لصاحبه بس —
   // نص من غير الصورة: مين، الدرجات، اللي حصل، والوقت.
-  groupImage: ({ from = '', number = '', level = '', action = '', removed = false, scores = null, reasons = [], self = false, error = null, at = null } = {}) => {
+  groupImage: ({ from = '', number = '', level = '', action = '', removed = false, scores = null, reasons = [], self = false, inPrivate = false, error = null, at = null } = {}) => {
     const who = self ? 'منك' : `من ${from && number && from !== number ? `${from} (${number})` : (from || number || 'حد')}`;
+    // المكان الحقيقي اللي الإجراء حصل فيه: الشات الخاص ولا الجروب. السطر كان
+    // بيقول «في الجروب» حتى لما الصورة تكون في شات صاحبه الخاص.
+    const place = inPrivate ? 'في الشات الخاص' : 'في الجروب';
     const when = at ? new Date(at).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Cairo' }) : '';
     const tail = when ? ` — ${when}` : '';
-    if (action === 'skip-minor') return `صورة ${who} في الجروب — سياق فيه أطفال، مش بفحصها. سيبتها زي ما هي${tail}.`;
-    if (error) return `صورة ${who} في الجروب — فلتر الصور وقع (${String(error).slice(0, 80)}). سيبتها تعدي${tail}.`;
+    if (action === 'skip-minor') return `صورة ${who} ${place} — سياق فيه أطفال، مش بفحصها. سيبتها زي ما هي${tail}.`;
+    if (error) return `صورة ${who} ${place} — فلتر الصور وقع (${String(error).slice(0, 80)}). سيبتها تعدي${tail}.`;
     const sc = scores
       ? ` الدرجات: إباحي ${Number(scores.porn || 0).toFixed(2)}، مثير ${Number(scores.sexy || 0).toFixed(2)}، هنتاي ${Number(scores.hentai || 0).toFixed(2)}.`
       : '';
@@ -552,14 +555,16 @@ const services = {
     const layer = decidedBy(reasons);
     const extra = `${sc}${layer ? ` ${layer}` : ''}`;
     if (action === 'warn') {
-      if (removed) return `مسحت صورة ${who} في الجروب: خادشة للحياء، وده كان آخر إنذار فاتطرد.${extra}${tail}`;
-      return `مسحت صورة ${who} في الجروب: خادشة للحياء، وإنذرته في الجروب.${extra}${tail}`;
+      // في الخاص مفيش مسح على «مثير»: الصورة بتفضل وبتوصل للموديل بملاحظة.
+      if (inPrivate) return `صورة ${who} ${place}: خادشة للحياء. سيبتها زي ما هي، والموديل شافها مع ملاحظة إنها مثير.${extra}${tail}`;
+      if (removed) return `مسحت صورة ${who} ${place}: خادشة للحياء، وده كان آخر إنذار فاتطرد.${extra}${tail}`;
+      return `مسحت صورة ${who} ${place}: خادشة للحياء، وإنذرته في الجروب.${extra}${tail}`;
     }
     // الطرد مش مضمون: أدمن، أو صاحب البوت، أو واتساب رفض. بنقول اللي حصل
     // بالظبط، مش «طردته» وهو لسه في الجروب.
-    if (!removed) return `مسحت صورة ${who} في الجروب، بس مش قادر أشيله (أدمن، أو واتساب رفض). لسه في الجروب.${extra}${tail}`;
-    if (level === 'nude') return `مسحت صورة ${who} في الجروب وطردته: فيها أجزاء مكشوفة.${extra}${tail}`;
-    return `مسحت صورة ${who} في الجروب وطردته: الفلتر شافها إباحية.${extra}${tail}`;
+    if (!removed) return `مسحت صورة ${who} ${place}، بس مش قادر أشيله (أدمن، أو واتساب رفض). لسه في الجروب.${extra}${tail}`;
+    if (level === 'nude') return `مسحت صورة ${who} ${place} وطردته: فيها أجزاء مكشوفة.${extra}${tail}`;
+    return `مسحت صورة ${who} ${place} وطردته: الفلتر شافها إباحية.${extra}${tail}`;
   },
   // الإنذار اللي بيتكتب في الجروب نفسه. مفيش وصف للصورة ولا درجات هنا:
   // الجروب كله بيقرا الرسالة دي.

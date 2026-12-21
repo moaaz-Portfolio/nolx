@@ -7272,6 +7272,30 @@ module.exports = {
       (await mk({ minorChats: ['123-456@g.us'] }).check('/tmp/x.jpg', { chatAlt: '123-456@g.us' })).action,
       'skip-minor', 'قاعدة الأطفال ما لقتش الجروب بالشكل التاني'
     );
+    //    الشكل اللي في الكونفيج مش هو اللي بيوصل: الجروب بيتسجل '123-456@g.us'
+    //    والرسالة توصل بالرقم المجرد أو بـ@lid، والعكس. من غير الحالات دي،
+    //    تطبيع الأشكال ممكن يتشال والسويت تفضل خضرا.
+    assert.strictEqual(
+      (await mk({ minorChats: ['123-456@g.us'] }).check('/tmp/x.jpg', { chatJid: '123456' })).action,
+      'skip-minor', 'قاعدة الأطفال ما لقتش الجروب لما وصل الرقم المجرد'
+    );
+    assert.strictEqual(
+      (await mk({ minorChats: ['123-456@g.us'] }).check('/tmp/x.jpg', { chatAlt: '123456@lid' })).action,
+      'skip-minor', 'قاعدة الأطفال ما لقتش الجروب لما وصل @lid'
+    );
+    assert.strictEqual(
+      (await mk({ minorSenders: ['123456'] }).check('/tmp/x.jpg', { senderJid: '123456@lid' })).action,
+      'skip-minor', 'قاعدة الأطفال ما لقتش الرقم المسجل لما وصل @lid'
+    );
+    assert.strictEqual(
+      (await mk({ minorChats: ['999@lid'] }).check('/tmp/x.jpg', { chatJid: '999@s.whatsapp.net' })).action,
+      'skip-minor', 'قاعدة الأطفال ما لقتش الـLID المسجل لما وصل رقم'
+    );
+    //    وكونترول: جروب تاني مايتأثرش بالقاعدة.
+    assert.strictEqual(
+      (await mk({ minorChats: ['123-456@g.us'] }).check('/tmp/x.jpg', { chatJid: '654321@g.us' })).action,
+      'none', 'قاعدة الأطفال اتمسكت بجروب مش بتاعها'
+    );
 
     // ٥) السطر نفسه: بيقول الأرقام، وبيقول الفشل صريح.
     const line = copy.services.imageScanDaily({ scanned: 12, failed: 1, days: 1 });
@@ -8021,7 +8045,12 @@ module.exports = {
       { text: 'ج', kind: 'message_sent', call: 1, field: null },
       { text: 'د', kind: 'رسالة', call: 1, field: null },
       { text: 'ه', kind: 'sent', call: 1, field: 'text' },
-      { text: 'و', kind: 'sent', call: 2, field: 'message_id' }
+      { text: 'و', kind: 'sent', call: 2, field: 'message_id' },
+      // تطبيع النوع لازم يقبل كمان مش يرفض بس: نفس الادعاء الصحيح بحروف
+      // كبيرة وبمسافة حواليه لازم يتحقق. من غير السطرين دول، شيل toLowerCase
+      // وtrim من verifier مش هيبان في أي تيست.
+      { text: 'ز', kind: 'SENT', call: 2, field: 'message_id' },
+      { text: 'ح', kind: ' Sent ', call: 2, field: 'message_id' }
     ]);
     const byText = Object.fromEntries(out.claims.map((c) => [c.text, c]));
     assert.strictEqual(byText['أ'].proven, false, '"Sent" بحرف كبير عدّى');
@@ -8032,6 +8061,8 @@ module.exports = {
     assert.strictEqual(byText['ه'].proven, false, 'حقل text في استدعاء قراءة عدّى كدليل إرسال');
     assert.strictEqual(byText['ه'].reason, 'tool_cannot', 'أداة مش قادرة على الفعل ليه حكم غلط: ' + byText['ه'].reason);
     assert.strictEqual(byText['و'].proven, true, 'ادعاء إرسال حقيقي بحقل message_id ما اتحققش');
+    assert.strictEqual(byText['ز'].proven, true, 'ادعاء صحيح بحروف كبيرة ما اتحققش — تطبيع النوع مش شغال: ' + byText['ز'].reason);
+    assert.strictEqual(byText['ح'].proven, true, 'ادعاء صحيح بمسافة حوالين النوع ما اتحققش — التطبيع مش شغال: ' + byText['ح'].reason);
   });
 
   // ------------------------------------------------------ 224) هوية NOLX
@@ -9185,6 +9216,17 @@ module.exports = {
       assert.strictEqual(moderated.length, 1, 'مفيش بلاغ عن صورة مثير في الخاص');
       assert.strictEqual(moderated[0].action, 'warn');
       assert.ok(fs.readdirSync(sandbox).some((f) => f.startsWith('wa-')), 'صورة مثير في الخاص اتمسحت من القرص');
+
+      // ٢ب) بلاغ صاحب الحساب لازم يقول المكان الحقيقي: صورة في الخاص ما
+      //     ينفعش يتقال عليها «في الجروب»، ومثير في الخاص ما بيتمسحش.
+      const copyMod = require('../src/bot/copy');
+      const privReport = copyMod.services.groupImage({
+        self: true, inPrivate: true, action: 'warn', level: 'suggestive',
+        scores: moderated[0].scores, reasons: moderated[0].reasons
+      });
+      assert.ok(/في الشات الخاص/.test(privReport), 'بلاغ الخاص مش بيقول المكان الحقيقي: ' + privReport);
+      assert.ok(!/في الجروب/.test(privReport), 'بلاغ الخاص بيقول «في الجروب»: ' + privReport);
+      assert.ok(/سيبتها/.test(privReport), 'بلاغ مثير في الخاص مش بيقول إنها اتسابت: ' + privReport);
 
       // ٣) سياق فيه أطفال في الخاص: مفيش فحص ومفيش فعل، بس صاحب الحساب لازم
       //    يعرف إن الفلتر عدّاها — زي مسار الجروب بالظبط.

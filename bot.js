@@ -334,6 +334,8 @@ async function main() {
               action: info.action || '',
               removed: info.removed === true,
               self: info.senderIsOwner === true,
+              // المكان من نوع الشات نفسه: الجروب بينتهي بـ@g.us، والخاص لأ.
+              inPrivate: !/@g\.us$/i.test(String(info.groupJid || '')),
               scores: info.scores || null,
               reasons: info.reasons || [],
               error: info.error || null,

@@ -122,8 +122,12 @@ jobs:
           # 200، 3.1-flash-lite 200، helium 200، 3.5-flash-lite 429 (حصته خلصت).
           # صاحبه عايز يجرّب 3.8 الأول عشان يحكم على الجودة بنفسه، وبعده
           # flash-lite للحجم.
-          MODEL_NAME: gemini-3.8-flash
-          MODEL_FALLBACKS: gemini-3.1-flash-lite,gemini-helium,gemini-3.5-flash-lite
+          # ٣.٨-فلاش رجّع 503 «high demand» في ١٥ محاولة ورا بعض في تسجيل
+          # المقياس (رن 50780186517، ٢١ ديسمبر)، و٣.١-فلاش-لايت رد في الـ١٥
+          # كلهم. اللي بيرد فعلًا هو اللي يبقى الأساسي، واللي مش بيرد يبقى
+          # احتياطي.
+          MODEL_NAME: gemini-3.1-flash-lite
+          MODEL_FALLBACKS: gemini-3.8-flash,gemini-helium,gemini-3.5-flash-lite
           REASONING_EFFORT: low
           MODEL_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai
           LOGIN_USERNAME: ${{ secrets.LOGIN_USERNAME }}

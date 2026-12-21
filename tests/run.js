@@ -8296,6 +8296,155 @@ module.exports = {
   });
 
 
+  // ---------------------------------------- عزل الشاتات (٢٤٤-٢٤٩)
+  // الحادثة: صاحب الحساب كان فاتح موقع في محادثة واتساب، وسأل في تليجرام،
+  // فالبوت رد بالصفحة اللي في واتساب. الاختبارات دي بتفشل من غير الإصلاح:
+  // مفتاح الشات، ومتصفح لكل شات، وشغل بيفضل في شاته.
+  await test('٢٤٤. مفتاح الحالة: القناة + رقم الشات، وقراءة شات تاني بترفض', async () => {
+    const { scopeOf, assertScope, createChatState } = require('../src/state/chat-state');
+    const wa = scopeOf({ chatId: 'wa:201156323742@s.whatsapp.net' });
+    const tg = scopeOf({ chatId: '9281883187' });
+    assert.strictEqual(wa, 'whatsapp:201156323742@s.whatsapp.net', 'مفتاح واتساب غلط: ' + wa);
+    assert.strictEqual(tg, 'telegram:9281883187', 'مفتاح تليجرام غلط: ' + tg);
+    assert.notStrictEqual(wa, tg, 'شاتين على قناتين مختلفتين خدوا نفس المفتاح');
+    // نفس الرقم على قناتين = شاتين، مش شات واحد
+    assert.notStrictEqual(scopeOf({ chatId: '111' }), scopeOf({ chatId: 'wa:111@s.whatsapp.net' }), 'الرقم لوحده بقى المفتاح');
+
+    const state = createChatState();
+    state.set(wa, 'open_page', 'https://smartacademy.example/lesson');
+    assert.strictEqual(state.get(tg, 'open_page'), null, 'شات تليجرام شاف حالة شات واتساب');
+    assert.strictEqual(state.get(wa, 'open_page'), 'https://smartacademy.example/lesson', 'حالة الشات نفسه ضاعت');
+
+    let threw = null;
+    try { assertScope(tg, wa); } catch (err) { threw = err; }
+    assert.ok(threw, 'القراءة من شات تاني عدّت من غير رفض');
+    assert.strictEqual(threw.code, 'CROSS_CHAT_ACCESS', 'كود الرفض غلط: ' + (threw && threw.code));
+    assert.ok(String(threw.message).includes('شات'), 'رسالة الرفض مش واضحة: ' + threw.message);
+    assert.strictEqual(assertScope(tg, tg), tg, 'نفس الشات اترفض');
+  });
+
+  await test('٢٤٥. المتصفح: صفحة فتحت في شات ما بتقراش من شات تاني', async () => {
+    requireBrowser();
+    const site = await fakes.startTestSite();
+    process.env.BROWSER_HEADLESS = '1';
+    process.env.BROWSER_CHANNEL = '';
+    process.env.BROWSER_SESSIONS_DIR = path.join(tmpdir(), 'prof-scope-');
+    const browserTools = require('../src/tools/browser');
+    const byName = Object.fromEntries(browserTools.map((t) => [t.name, t]));
+    const config = require('../src/config').load();
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const waCtx = { config, logger: quiet, chatId: 'wa:201156323742@s.whatsapp.net', task: { id: 1 } };
+    const tgCtx = { config, logger: quiet, chatId: '9281883187', task: { id: 2 } };
+    const manager = require('../src/browser/manager');
+    try {
+      const opened = String(await byName.browser_open.handler({ url: site.url }, waCtx));
+      assert.ok(opened.includes('صفحة اختبار'), 'الصفحة مفتحتش في واتساب: ' + opened.slice(0, 300));
+
+      const other = String(await byName.browser_read.handler({}, tgCtx));
+      assert.ok(!other.includes('صفحة اختبار'), 'الشات التاني قرا صفحة الشات الأول: ' + other.slice(0, 300));
+      assert.ok(other.includes('مفيش صفحة مفتوحة'), 'لازم يقول إن مفيش صفحة في الشات ده: ' + other.slice(0, 200));
+
+      const mine = String(await byName.browser_read.handler({}, waCtx));
+      assert.ok(mine.includes('صفحة اختبار'), 'صفحة الشات الأول اتأثرت: ' + mine.slice(0, 300));
+
+      // قفل متصفح شات فاضي مايقفلش صفحة شات تاني
+      await byName.browser_close.handler({}, tgCtx);
+      const still = String(await byName.browser_read.handler({}, waCtx));
+      assert.ok(still.includes('صفحة اختبار'), 'قفل شات تاني قفل صفحة الشات ده');
+    } finally {
+      try { await manager.closeAll(); } catch (_) {}
+      await site.close();
+    }
+  });
+
+  await test('٢٤٦. المتصفح: فتح موقع في شات مايغيّرش صفحة شات تاني', async () => {
+    requireBrowser();
+    const siteA = await fakes.startTestSite();
+    const siteB = await fakes.startStrictFormSite();
+    process.env.BROWSER_HEADLESS = '1';
+    process.env.BROWSER_CHANNEL = '';
+    process.env.BROWSER_SESSIONS_DIR = path.join(tmpdir(), 'prof-scope2-');
+    const browserTools = require('../src/tools/browser');
+    const byName = Object.fromEntries(browserTools.map((t) => [t.name, t]));
+    const config = require('../src/config').load();
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const waCtx = { config, logger: quiet, chatId: 'wa:120363000000000000@g.us', task: { id: 1 } };
+    const tgCtx = { config, logger: quiet, chatId: '9281883187', task: { id: 2 } };
+    const manager = require('../src/browser/manager');
+    try {
+      await byName.browser_open.handler({ url: siteA.url }, waCtx);
+      await byName.browser_open.handler({ url: siteB.url }, tgCtx);
+      const waRead = String(await byName.browser_read.handler({}, waCtx));
+      const tgRead = String(await byName.browser_read.handler({}, tgCtx));
+      assert.ok(waRead.includes(siteA.url), 'صفحة الشات الأول اتنقلت: ' + waRead.slice(0, 200));
+      assert.ok(!waRead.includes(siteB.url), 'الشات الأول بقى على صفحة الشات التاني');
+      assert.ok(tgRead.includes(siteB.url), 'الشات التاني مش على صفحته: ' + tgRead.slice(0, 200));
+    } finally {
+      try { await manager.closeAll(); } catch (_) {}
+      await siteA.close();
+      await siteB.close();
+    }
+  });
+
+  await test('٢٤٧. اسم جلسة شات تاني بيترفض برسالة واضحة', async () => {
+    const browserTools = require('../src/tools/browser');
+    const read = browserTools.find((t) => t.name === 'browser_read');
+    const close = browserTools.find((t) => t.name === 'browser_close');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const config = { browser: { defaultSession: 'default' } };
+    const ctx = { config, logger: quiet, chatId: '9281883187', task: { id: 1 } };
+
+    const refused = String(await read.handler({ session: 'wa:201156323742@s.whatsapp.net' }, ctx));
+    assert.ok(refused.includes('مرفوض'), 'اسم جلسة شات تاني عدّى: ' + refused.slice(0, 200));
+    assert.ok(refused.includes('شات'), 'الرفض مش بيقول السبب: ' + refused.slice(0, 200));
+
+    const refusedClose = String(await close.handler({ session: 'telegram:999' }, ctx));
+    assert.ok(refusedClose.includes('مرفوض'), 'قفل جلسة شات تاني عدّى: ' + refusedClose.slice(0, 200));
+
+    // الأسماء القديمة معناها «الشات اللي إنت فيه»: مايترفضوش (مش رفض، حتى لو
+    // المتصفح مش مثبت هنا).
+    const same = String(await read.handler({ session: 'default' }, ctx));
+    assert.ok(!same.includes('مرفوض'), 'اسم default اترفض وهو معناه الشات الحالي: ' + same.slice(0, 200));
+  });
+
+  await test('٢٤٨. حالة الشغل في شات ما بتجيبش شغل شات تاني', async () => {
+    const store = openStore(path.join(tmpdir('scope-jobs-'), 'j.db'));
+    const { createJobs } = require('../src/memory/jobs');
+    const jobs = createJobs({ db: store.db, config: { jobs: {} } });
+    const waChat = 'wa:201156323742@s.whatsapp.net';
+    const job = jobs.create({ chatId: waChat, channel: 'whatsapp', goal: 'تقرير سري عن السوق', steps: ['اجمع', 'اكتب'] });
+    jobs.claim(job.id);
+    const tool = require('../src/tools/jobs').jobStatus;
+    try {
+      const other = String(await tool.handler({}, { jobs, chatId: '9281883187' }));
+      assert.ok(!other.includes('تقرير سري'), 'شات تاني شاف شغل الشات ده: ' + other);
+      assert.ok(other.includes('مفيش'), 'لازم يقول مفيش شغل في الشات ده: ' + other);
+      const mine = String(await tool.handler({}, { jobs, chatId: waChat }));
+      assert.ok(mine.includes('تقرير سري'), 'صاحب الشغل مش شايف شغله: ' + mine.slice(0, 200));
+    } finally {
+      store.db.close();
+    }
+  });
+
+  await test('٢٤٩. شغل اتطلب في واتساب بيتنفذ في شات واتساب مش في تليجرام', async () => {
+    const { jobScope } = require('../src/jobs/scope');
+    const config = { telegram: { token: 'TEST:TOKEN', ownerId: '9281883187' } };
+    const wa = jobScope({ job: { chat_id: 'wa:201156323742@s.whatsapp.net', channel: 'whatsapp' }, config });
+    assert.strictEqual(wa.chatId, 'wa:201156323742@s.whatsapp.net', 'الشغل اتحول على شات تاني: ' + wa.chatId);
+    assert.notStrictEqual(wa.chatId, String(config.telegram.ownerId), 'شغل واتساب بيتنفذ في تليجرام');
+    assert.strictEqual(wa.channel, 'whatsapp', 'قناة الشغل غلط');
+    assert.strictEqual(wa.canSendDirect, false, 'العامل مش قادر يبعت واتساب بنفسه');
+
+    const tg = jobScope({ job: { chat_id: '9281883187', channel: 'telegram' }, config });
+    assert.strictEqual(tg.chatId, '9281883187');
+    assert.strictEqual(tg.canSendDirect, true, 'تليجرام المفروض يتبعت منه مباشرة');
+
+    // والعامل نفسه: مفيش تحويل على تليجرام في الكود
+    const src = fs.readFileSync(path.join(ROOT, 'src', 'jobs', 'worker.js'), 'utf8');
+    assert.ok(!/isWhatsAppKey\(originChat\)\s*\?/.test(src), 'العامل لسه بيحوّل شغل واتساب على تليجرام');
+    assert.ok(/const chatId = originChat;/.test(src), 'شات الشغل مش شات الشغل الأصلي');
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

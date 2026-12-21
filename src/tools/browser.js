@@ -11,8 +11,34 @@ const dom = require('../browser/dom');
 const hosts = require('../security/hosts');
 const { resolveSafe } = require('../security/sandbox');
 const { truncate } = require('../utils/text');
+const { scopeOf, assertScope } = require('../state/chat-state');
+
+// جلسة الشات. الاسم اللي الموديل بيبعته (session) مينفعش يختار شات تاني:
+// المفتاح بيتحسب من الشات اللي الرسالة جاية منه، مش من كلام الموديل.
+// 'default' و'current' أسماء قديمة معناها «الشات اللي إنت فيه» — بتتقبل وتحوّل
+// للشات الحالي، عشان سلوك قديم مايتكسرش. أي اسم تاني بترميه assertScope.
+const SELF_SESSION_NAMES = new Set(['', 'default', 'current', 'self']);
+
+function chatScope(ctx) {
+  return scopeOf({ chatId: ctx && ctx.chatId, channel: ctx && ctx.channel });
+}
+
+function assertSessionArg(args, ctx) {
+  const scope = chatScope(ctx);
+  const asked = String((args && args.session) == null ? '' : args.session).trim();
+  if (!asked || SELF_SESSION_NAMES.has(asked.toLowerCase()) || asked === scope) return scope;
+  return assertScope(scope, asked);
+}
+
+async function sessionFor(args, ctx) {
+  const scope = assertSessionArg(args, ctx);
+  return manager.getSession(ctx.config, ctx.logger, scope);
+}
 
 function browserMissingMessage(err) {
+  if (err && err.code === 'CROSS_CHAT_ACCESS') {
+    return `مرفوض: ${err.message} الشات ده ليه متصفحه وحالته لوحده، ومفيش قراءة ولا كتابة على شات تاني.`;
+  }
   if (err && err.code === 'BROWSER_MISSING') {
     return 'المتصفح مش مثبت. على جهازك شغّل: npm i patchright && npx patchright install chrome';
   }
@@ -29,7 +55,7 @@ async function openUrl(args, ctx) {
   const verdict = hosts.checkUrl(args.url, { allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || [] });
   if (!verdict.ok) return `مش هفتح الرابط: ${verdict.reason}`;
   try {
-    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const session = await sessionFor(args, ctx);
     const page = session.page;
     const status = await nav.goto(page, args.url, ctx.config.browser.timeoutMs);
     if (args.wait_ms) await page.waitForTimeout(Math.min(15000, args.wait_ms));
@@ -138,7 +164,7 @@ function openRisk(args = {}) {
 
 async function click(args, ctx) {
   try {
-    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const session = await sessionFor(args, ctx);
     const page = session.page;
     const found = await nav.findLocator(page, args, ctx.config.browser.timeoutMs);
     if (!found.locator) {
@@ -169,7 +195,7 @@ async function click(args, ctx) {
 
 async function type(args, ctx) {
   try {
-    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const session = await sessionFor(args, ctx);
     const page = session.page;
     const found = await nav.findLocator(page, args, ctx.config.browser.timeoutMs);
     if (!found.locator) {
@@ -234,7 +260,7 @@ async function captureForModel(session, ctx) {
 
 async function screenshot(args, ctx) {
   try {
-    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const session = await sessionFor(args, ctx);
     const file = path.join(ctx.config.storage.output, `screenshot-${Date.now()}.png`);
     await session.page.screenshot({ path: file, fullPage: !!args.full_page });
     const summary = await nav.pageSummary(session.page);
@@ -255,7 +281,13 @@ async function screenshot(args, ctx) {
 
 async function readPage(args, ctx) {
   try {
-    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const session = await sessionFor(args, ctx);
+    // الشات اللي مفتحش حاجة لسه: بنقولها صريح بدل ما نقرا صفحة فاضية
+    // وندي الموديل انطباع إن الصفحة بيضاء. والمهم: مش بنقرا صفحة شات تاني.
+    const where = (() => { try { return session.page.url(); } catch (_) { return ''; } })();
+    if (!where || where === 'about:blank') {
+      return 'مفيش صفحة مفتوحة في الشات ده. لو عايز تقرا موقع، افتحه الأول بـbrowser_open.';
+    }
     const summary = await nav.pageSummary(session.page);
     const block = await nav.detectBlock(session.page);
     const head = `الرابط: ${summary.url}\nالعنوان: ${summary.title}`;
@@ -277,7 +309,7 @@ async function readPage(args, ctx) {
 // والترقيم بيتغير لو الصفحة اتحدثت في النص.
 async function fillForm(args, ctx) {
   try {
-    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const session = await sessionFor(args, ctx);
     const page = session.page;
     await nav.listFields(page); // بيرقّم الخانات من جديد قبل ما نكتب
 
@@ -349,15 +381,22 @@ async function fillForm(args, ctx) {
   }
 }
 
+// قفل متصفح الشات ده بس. تابات الشاتات التانية بتفضل زي ما هي — البروفايل
+// واحد، بس اللي بيتقفل هو صفحات الشات اللي طلب.
 async function closeBrowser(args, ctx) {
-  const done = await manager.closeSession(args.session || ctx.config.browser.defaultSession);
-  return done ? 'قفلت جلسة المتصفح.' : 'مفيش جلسة مفتوحة بالاسم ده.';
+  try {
+    const scope = assertSessionArg(args, ctx);
+    const done = await manager.closeSession(scope);
+    return done ? 'قفلت متصفح الشات ده. الشاتات التانية زي ما هي.' : 'مفيش صفحة مفتوحة في الشات ده.';
+  } catch (err) {
+    return `فشل القفل: ${browserMissingMessage(err)}`;
+  }
 }
 
 // استنى لحد ما حاجة تحصل في الصفحة. بيمنع فشل "قريت الصفحة قبل ما تترسم".
 async function waitFor(args, ctx) {
   try {
-    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const session = await sessionFor(args, ctx);
     const page = session.page;
     const timeoutMs = Math.min(60000, Math.max(500, Number(args.timeout_ms) || 15000));
     const cond = {
@@ -389,7 +428,7 @@ async function waitFor(args, ctx) {
 // تحقق من حالة الصفحة. ده اللي بيتبني عليه "نجح" — مش إحساس الموديل.
 async function expect(args, ctx) {
   try {
-    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const session = await sessionFor(args, ctx);
     const page = session.page;
     const timeoutMs = Math.min(15000, Math.max(0, Number(args.timeout_ms) || 0));
     const cond = {
@@ -421,7 +460,7 @@ async function expect(args, ctx) {
 // استخراج منظم: صفوف من حاوية متكررة، أو قيم محددة من الصفحة
 async function extractRows(args, ctx) {
   try {
-    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const session = await sessionFor(args, ctx);
     const page = session.page;
     if (!Array.isArray(args.fields) || !args.fields.length) {
       return 'لازم تحدد fields: قايمة فيها name و selector لكل حاجة عايزها.';
@@ -449,7 +488,7 @@ async function extractRows(args, ctx) {
 // اختيار قيمة من قائمة منسدلة (select حقيقي أو قائمة مخصصة)
 async function selectOption(args, ctx) {
   try {
-    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const session = await sessionFor(args, ctx);
     const page = session.page;
     const found = await nav.findLocator(page, {
       selector: args.selector,
@@ -481,7 +520,7 @@ async function selectOption(args, ctx) {
 // رفع ملف على خانة ملفات. الملفات من مجلد المخرجات بس.
 async function uploadFile(args, ctx) {
   try {
-    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const session = await sessionFor(args, ctx);
     const page = session.page;
     const paths = Array.isArray(args.paths) ? args.paths : [];
     if (!paths.length) return 'لازم تحدد paths: مسار ملف واحد على الأقل من مجلد المخرجات.';
@@ -518,7 +557,7 @@ async function uploadFile(args, ctx) {
 // سكرول: لتحت/لفوق، أو لحد عنصر. الصفحات اللي بتحمّل وهي بتنزل محتاجة ده.
 async function scrollPage(args, ctx) {
   try {
-    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+    const session = await sessionFor(args, ctx);
     const page = session.page;
     const res = await dom.scroll(page, {
       direction: args.direction || 'down',
@@ -541,8 +580,9 @@ async function scrollPage(args, ctx) {
 // التابات: تسجيل الدخول والدفع بيفتحوا تاب جديد
 async function tabs(args, ctx) {
   try {
-    const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
-    const list = session.context.pages();
+    const session = await sessionFor(args, ctx);
+    // تابات الشات ده بس. تابات الشاتات التانية مش بتظهر هنا، ومش بتتقفل من هنا.
+    const list = manager.pagesOf(session.scope);
     const action = args.action || 'list';
     const activeIndex = Math.max(0, list.indexOf(session.page));
 
@@ -561,6 +601,7 @@ async function tabs(args, ctx) {
       if (!Number.isInteger(idx) || idx < 0 || idx >= list.length) {
         return `رقم التاب غلط. المتاح من 0 لـ${list.length - 1}.`;
       }
+      manager.setActive(session.scope, list[idx]);
       session.page = list[idx];
       try { await session.page.bringToFront(); } catch (_) {}
       const ev = await dom.evidence(session.page, 300);
@@ -574,8 +615,8 @@ async function tabs(args, ctx) {
       }
       if (list.length === 1) return 'مينفعش أقفل آخر تاب. لو عايز تقفل المتصفح استخدم browser_close.';
       try { await list[idx].close(); } catch (err) { return `مقدرتش أقفل التاب: ${err.message}`; }
-      const left = session.context.pages();
-      if (!left.includes(session.page)) session.page = left[left.length - 1];
+      const left = manager.pagesOf(session.scope);
+      if (!left.includes(session.page)) session.page = left[left.length - 1] || session.page;
       const ev = await dom.evidence(session.page, 200);
       return `قفلت التاب [${idx}]. فاضل ${left.length} تاب. النشط دلوقتي: ${ev.url}`;
     }
@@ -587,7 +628,7 @@ async function tabs(args, ctx) {
 }
 
 const baseProps = {
-  session: { type: 'string', description: 'اسم جلسة المتصفح (اختياري، افتراضي default)', maxLength: 30 }
+  session: { type: 'string', description: 'سيبه فاضي. المتصفح تابع للشات اللي إنت فيه، واسم جلسة تانية بيترفض.', maxLength: 60 }
 };
 
 module.exports = [
@@ -728,7 +769,7 @@ module.exports = [
     },
     handler: async (args, ctx) => {
       try {
-        const session = await manager.getSession(ctx.config, ctx.logger, args.session || ctx.config.browser.defaultSession);
+        const session = await sessionFor(args, ctx);
         const items = await nav.snapshot(session.page, ctx.config.browser.tree);
         const summary = await nav.pageSummary(session.page);
         return 'الرابط: ' + summary.url + '\n\n' + nav.treeBlock(items, args.limit || 80) +

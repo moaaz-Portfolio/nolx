@@ -107,7 +107,11 @@ const jobStatus = {
   async handler(args, ctx) {
     const jobs = ctx.jobs;
     if (!jobs) return 'مفيش مدير شغل في التشغيل ده.';
-    const active = jobs.active();
+    // الشغل بتاع الشات ده بس. قبل كده كانت الحالة بترجع كل الشغل في الجهاز،
+    // فشات يسأل «بتعمل إيه» يشوف هدف شغل شات تاني وخطواته.
+    const active = typeof jobs.activeFor === 'function'
+      ? jobs.activeFor(ctx.chatId)
+      : jobs.active().filter((j) => String(j.chat_id) === String(ctx.chatId));
     const about = String(args.about || '').trim();
 
     if (!active.length) {

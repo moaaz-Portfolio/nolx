@@ -323,6 +323,7 @@ CREATE TABLE IF NOT EXISTS job_messages (
   chat_id TEXT NOT NULL,
   channel TEXT NOT NULL DEFAULT 'telegram',
   text TEXT NOT NULL,
+  media_path TEXT,
   status TEXT NOT NULL DEFAULT 'pending',
   attempts INTEGER NOT NULL DEFAULT 0,
   error TEXT,
@@ -425,6 +426,9 @@ function migrate(db) {
   // مين اللي طلب الشغل: صاحب الحساب ولا عضو في جروب. المهام القديمة كلها
   // كانت لصاحب الحساب، فالافتراضي 'owner' هو الصح ليها.
   addColumn('tasks', "audience TEXT NOT NULL DEFAULT 'owner'");
+  // ملف (صورة/مستند) بيتفتح في الشات مع رسالة الشغل: الشغل اللي مش قادر
+  // يبعت على قناته بنفسه بيسيبه هنا والمضيف بيبعته.
+  addColumn('job_messages', 'media_path TEXT');
 }
 
 // فحص سريع للقاعدة قبل ما نشتغل عليها. quick_check بيرجع 'ok' لو كل حاجة

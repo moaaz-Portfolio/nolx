@@ -90,6 +90,20 @@ function createRunner({ db, config, logger, jobs, channels }) {
     return true;
   }
 
+  // رسالة الشغل بملفها (لو فيه): الصورة/المستند بيتفتح في نفس شات الشغل.
+  // الملف اللي مش موجود على القرص بيرجع لنص بس، مش رسالة فاضية.
+  async function deliver(msg) {
+    const file = msg.media_path ? String(msg.media_path) : '';
+    if (!file) return channels.sendMessage(msg.chat_id, msg.text);
+    let exists = false;
+    try { exists = fs.existsSync(file); } catch (_) {}
+    if (!exists) return channels.sendMessage(msg.chat_id, msg.text);
+    const isImage = /\.(png|jpe?g|webp|gif)$/i.test(file);
+    if (isImage && typeof channels.sendPhoto === 'function') return channels.sendPhoto(msg.chat_id, file, msg.text);
+    if (typeof channels.sendDocument === 'function') return channels.sendDocument(msg.chat_id, file, msg.text);
+    return channels.sendMessage(msg.chat_id, msg.text);
+  }
+
   // رسايل الشغل اللي مستنية: بتروح على قناة الشغل الأصلية. لو القناة مش
   // موصولة، بتروح على تليجرام مرة واحدة، والرسالة نفسها بتقول كده.
   async function flushOutbox() {
@@ -109,7 +123,7 @@ function createRunner({ db, config, logger, jobs, channels }) {
       let ok = false;
       let err = null;
       try {
-        await channels.sendMessage(msg.chat_id, msg.text);
+        await deliver(msg);
         ok = true;
       } catch (e) {
         err = e.message;

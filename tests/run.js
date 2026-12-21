@@ -9379,7 +9379,11 @@ module.exports = {
       await fakes.waitUntil(() => tg.state.deleted.some((d) => String(d.chatId) === group && Number(d.messageId) === photoMsg), 25000);
       assert.ok(tg.state.deleted.some((d) => String(d.chatId) === group && Number(d.messageId) === photoMsg),
         'الصورة اللي بعتها عضو في الجروب ما اتمسحتش — يعني الفلتر ما شغلهاش من نقطة الدخول');
-      const notice = tg.state.sent.filter((m) => String(m.chatId) === group && /مخالفة قواعد الصور/.test(String(m.text || '')));
+      // الحذف والسطر مش بيوصلوا في نفس اللحظة: الحذف بيحصل الأول والسطر بعده.
+      // قراءة السطر على طول كانت بتخلي التيست يفشل تحت الحمل (شوف pass 46).
+      const notices = () => tg.state.sent.filter((m) => String(m.chatId) === group && /مخالفة قواعد الصور/.test(String(m.text || '')));
+      await fakes.waitUntil(() => notices().length > 0, 25000);
+      const notice = notices();
       assert.ok(notice.length, 'مفيش سطر في الجروب عن الصورة: ' + JSON.stringify(tg.state.sent.slice(-4)));
       assert.ok(!/[0-9]/.test(String(notice[0].text)), 'سطر الجروب فيه أرقام: ' + notice[0].text);
       const want = `${photoMsg}-photo-${photoMsg}.jpg`;

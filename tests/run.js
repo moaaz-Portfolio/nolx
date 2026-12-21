@@ -1109,7 +1109,10 @@ module.exports = {
     await bot.ready;
     try {
       tg.pushMessage('مهمة طويلة');
-      await fakes.waitUntil(() => model.state.served >= 2, 10000);
+      // المهمة بقت تتوقف بالاسم، فمش لازم نستنى نداءين للموديل: نداء واحد
+      // معناه إن المهمة بدأت، وده كفاية عشان «بس» تلاقي شغل شغال.
+      await fakes.waitUntil(() => model.state.served >= 1, 10000);
+      await sleep(700);
       tg.pushMessage('بس');
       // الصياغة اتغيرت لما /stop بقى يوقف شغل الخلفية كمان: "وقفت: المهمة #N، الشغل #M"
       const stopped = await tg.waitForSend((m) => /وقفت[:\s]/.test(String(m.text || '')) && String(m.text || '').includes('#1'), 10000);

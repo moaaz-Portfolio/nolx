@@ -498,7 +498,7 @@ function createFakeWhatsAppSocket({ lidFor = {}, groups = {}, me = '994400000000
 }
 
 // رسالة داخلة بالشكل اللي Baileys بيبعته في messages.upsert
-function waInbound({ from, alt = null, text = '', id = null, fromMe = false, pushName = 'owner', participant = null, quotedId = null, quotedParticipant = null, mentions = null, image = false }) {
+function waInbound({ from, alt = null, text = '', id = null, fromMe = false, pushName = 'owner', participant = null, quotedId = null, quotedParticipant = null, mentions = null, image = false, sticker = false, viewOnce = false }) {
   const key = {
     remoteJid: from,
     remoteJidAlt: alt || undefined,
@@ -507,9 +507,14 @@ function waInbound({ from, alt = null, text = '', id = null, fromMe = false, pus
     id: id || `MSG-${Math.random().toString(36).slice(2)}`
   };
   let message;
-  if (image) {
+  if (sticker) {
+    // ستيكر: webp، وممكن يكون متحرك (isAnimated).
+    message = { stickerMessage: { mimetype: 'image/webp', isAnimated: true } };
+  } else if (image) {
     // صورة زي ما واتساب بيبعتها: imageMessage، والكابشن جواها لو فيه.
     message = { imageMessage: { mimetype: 'image/jpeg', caption: text || undefined } };
+    // "تشاهد مرة واحدة": الرسالة ملفوفة، والمحتوى جواها زي أي صورة.
+    if (viewOnce) message = { viewOnceMessageV2: { message } };
   } else if (quotedId || (Array.isArray(mentions) && mentions.length)) {
     message = { extendedTextMessage: { text, contextInfo: {} } };
     const ci = message.extendedTextMessage.contextInfo;

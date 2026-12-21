@@ -6772,6 +6772,20 @@ module.exports = {
     assert.ok(!JSON.stringify(moderated[0]).includes('.jpg'), 'البلاغ فيه مسار صورة');
     wa.stop();
 
+    // ١ب) ستيكر وصورة "تشاهد مرة واحدة": نفس الفحص ونفس القرار.
+    mode = 'porn';
+    moderated.length = 0;
+    kicked.length = 0;
+    ({ wa, fake } = makeWa(createImageGuard({ scorer })));
+    await wa.start();
+    before = fake.sent.length;
+    fake.emit('messages.upsert', { type: 'notify', messages: [fakes2.waInbound({ from: GROUP, sticker: true, participant: `${SENDER}@s.whatsapp.net` })] });
+    fake.emit('messages.upsert', { type: 'notify', messages: [fakes2.waInbound({ from: GROUP, image: true, viewOnce: true, participant: `${SENDER}@s.whatsapp.net` })] });
+    await sleep(500);
+    assert.strictEqual(fake.sent.slice(before).filter((m) => m.content && m.content.delete).length, 2, 'الستيكر أو صورة التشاهد-مرة ما اتمسحوش');
+    assert.strictEqual(kicked.length, 2, 'الستيكر أو صورة التشاهد-مرة ما اتحسبوش');
+    wa.stop();
+
     // ٢) خادش للحياء: حذف + إنذار في الجروب، ومن غير طرد.
     mode = 'suggestive';
     moderated.length = 0;
@@ -6819,6 +6833,92 @@ module.exports = {
     assert.strictEqual(moderated.length, 1);
     assert.strictEqual(moderated[0].action, 'skip-minor');
     wa.stop();
+  });
+
+  await test('١٩٧. أمر الرجوع بيرجّع اللي فلتر الصور طرده، من السجل وبعد إعادة التشغيل', async () => {
+    const fakes2 = require('./fakes');
+    const { createGroupSettings } = require('../src/memory/group-settings');
+    const { createGroupWarnings } = require('../src/memory/group-warnings');
+    const { createGroupAuthority } = require('../src/security/group-authority');
+    const { createGroupApi } = require('../src/bot/whatsapp-groups');
+    const { createGroupCommands } = require('../src/bot/group-commands');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const GROUP = '123-456@g.us';
+    const OWNER = '201000000001';
+    const BOT = '201000000009';
+    const KICKED = '201000000002';
+    const fake = fakes2.createFakeWhatsAppSocket({
+      me: BOT,
+      groups: {
+        [GROUP]: {
+          subject: 'جروب العيلة',
+          participants: [
+            { id: `${BOT}@s.whatsapp.net`, admin: 'admin' },
+            { id: `${OWNER}@s.whatsapp.net`, admin: null }
+          ]
+        }
+      }
+    });
+    const config = {
+      whatsapp: {
+        ownerNumbers: [OWNER],
+        botNumber: BOT,
+        groups: { enabled: true, allowlist: [GROUP], commanders: [OWNER], byGroup: {}, auto: false, confirm: true, confirmTtlSec: 120, replyOnUnknown: false }
+      }
+    };
+    const store = openStore(path.join(tmpdir('wa-restore-'), 'g.db'));
+    const settings = createGroupSettings({ db: store.db });
+    const warnings = createGroupWarnings({ db: store.db });
+    const authority = createGroupAuthority({ config, logger: quiet });
+    const api = createGroupApi({ getSock: () => fake.sock, logger: quiet, ownerNumbers: config.whatsapp.ownerNumbers });
+    const sent = [];
+    const provider = {
+      async chat() { return { message: { content: '{"actions":[{"action":"restore"}]}' } }; }
+    };
+    const commands = createGroupCommands({
+      config,
+      logger: quiet,
+      db: store.db,
+      provider,
+      authority,
+      groups: api,
+      warnings,
+      settings,
+      send: async (jid, text) => { sent.push({ jid, text }); return { message_id: 'X' }; }
+    });
+
+    // فلتر الصور سجّل الطرد لحظة ما حصل (نفس اللي bot.js بيعمله في onImageKicked).
+    settings.set(GROUP, 'last_image_kick', JSON.stringify({ number: KICKED, name: 'محمد', level: 'porn', ts: Date.now() }), { by: 'image-filter' });
+
+    // أمر صاحب البوت: رجّع آخر واحد الفلتر طرده.
+    const res = await commands.handle({
+      groupJid: GROUP,
+      groupName: 'جروب العيلة',
+      senderJid: `${OWNER}@s.whatsapp.net`,
+      senderNumber: OWNER,
+      senderName: 'أنا',
+      text: 'رجّع آخر واحد فلتر الصور طرده',
+      messageId: 'M1',
+      mentioned: true
+    });
+    assert.ok(!res || !res.ignored, 'الأمر ما اتنفذش: ' + JSON.stringify(res));
+    const adds = fake.state.groupOps.filter((o) => o.action === 'add');
+    assert.strictEqual(adds.length, 1, 'مفيش إعادة إضافة حصلت');
+    assert.deepStrictEqual(adds[0].ids, [`${KICKED}@s.whatsapp.net`], 'الرقم الغلط اترجع');
+    // الصف بيتشال بعد الاستخدام: أمر رجوع تاني ميعملش حاجة من غير طرد جديد.
+    assert.strictEqual(settings.get(GROUP, 'last_image_kick', ''), '', 'السجل ما اتشالش بعد الرجوع');
+    const again = await commands.handle({
+      groupJid: GROUP,
+      groupName: 'جروب العيلة',
+      senderJid: `${OWNER}@s.whatsapp.net`,
+      senderNumber: OWNER,
+      senderName: 'أنا',
+      text: 'رجّع آخر واحد فلتر الصور طرده',
+      messageId: 'M2',
+      mentioned: true
+    });
+    assert.strictEqual(fake.state.groupOps.filter((o) => o.action === 'add').length, 1, 'الرجوع اتنفذ مرتين من نفس السجل');
+    store.db.close();
   });
 
   // ------------------------------------------------------------ التقرير

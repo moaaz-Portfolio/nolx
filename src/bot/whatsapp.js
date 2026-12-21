@@ -294,7 +294,12 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
           const senderJid = senderRaw.endsWith('@lid') ? await toPn(senderRaw) : senderRaw;
           // صورة في الجروب: الفحص قبل أي حاجة تانية، وقبل ما الموديل يشوفها.
           // المرفوضة بتمسح هنا والرسالة مش بتكمل للمعالج خالص.
-          const imageMsg = (normalizeMessageContent(msg.message) || {}).imageMessage;
+          //   - الستيكر بيدخل الفحص زي أي صورة (المتحرك: أول فريم، وده اللي
+          //     بيفتحه PIL أصلاً).
+          //   - صورة "تشاهد مرة واحدة" هي صورة عادية من ناحية الفحص: نفس
+          //     التنزيل ونفس القرار، ومفيش أي مسار تاني بيقراها.
+          const content = normalizeMessageContent(msg.message) || {};
+          const imageMsg = content.imageMessage || content.stickerMessage || null;
           if (imageMsg) {
             const verdict = await checkGroupImage({ msg, jid, senderJid, key, senderName: msg.pushName || null });
             if (verdict && (verdict.action === 'kick' || verdict.action === 'warn')) continue;

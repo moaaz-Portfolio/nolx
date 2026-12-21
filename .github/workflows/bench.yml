@@ -72,6 +72,10 @@ jobs:
             echo "::error::مفيش حالات متسجلة — التسجيل فشل، مش رقم صفر"
             exit 1
           fi
+          if [ "$code" = "4" ]; then
+            echo "::error::الرقم مش ثابت بين تشغيلين — مش رقم يتنشر"
+            exit 1
+          fi
           exit 0
       - name: upload the recording
         uses: actions/upload-artifact@v4

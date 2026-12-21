@@ -284,6 +284,12 @@ async function main() {
     for (const r of runs[0].filter((x) => x.unscored)) console.error(`  · ${r.id} — ${r.unscored}`);
     process.exit(3);
   }
+  // رقم بيتغير بين تشغيلين مش رقم: الوركفلو كان بيعتبره أخضر لأن الخروج
+  // دايمًا ٠. الرقم اللي مش ثابت فشل، والرسالة بتقول الأرقام.
+  if (!stable) {
+    console.error(`فشل: الرقم مش ثابت بين ${repeat} تشغيلات: ${payload.overalls.join(' / ')}`);
+    process.exit(4);
+  }
   process.exit(0);
 }
 

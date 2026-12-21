@@ -111,12 +111,20 @@ jobs:
           node-version: '22'
       - name: install deps
         run: npm install --no-audit --no-fund --omit=optional
-      - name: TESTS_ONLY must be empty in CI
-        # رقم أخضر على جزء من السويت أسوأ من رقم أحمر.
+      - name: no filter env may shrink the suite in CI
+        # رقم أخضر على جزء من السويت أسوأ من رقم أحمر. TESTS_ONLY كان محروس،
+        # وONLY/FROM/TO كانوا بيفلتروا في السكوت من غير ما يتعدّوا في العدّاد:
+        # اسم عام زي FROM في أي env: في أي وركفلو كان بيخلّي السويت يشغّل جزء
+        # ويطبع «النتيجة: ٥ نجح، ٠ فشل» ويخرج بصفر.
         run: |
           set -euo pipefail
-          if [ -n "${TESTS_ONLY:-}" ]; then
-            echo "::error::TESTS_ONLY=$TESTS_ONLY — السويت في الـCI لازم يكون كامل"
+          bad=""
+          for v in TESTS_ONLY ONLY FROM TO; do
+            eval "val=\${$v:-}"
+            if [ -n "$val" ]; then bad="$bad $v=$val"; fi
+          done
+          if [ -n "$bad" ]; then
+            echo "::error::فلاتر سويت في الـCI:$bad — السويت لازم يكون كامل"
             exit 1
           fi
       - name: run suite

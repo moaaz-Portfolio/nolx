@@ -337,7 +337,12 @@ const testTool = (name, handler, risk = 0) => ({ name, risk, parameters: { type:
 
 async function main() {
   console.log('=== اختبارات مشروع deepseek-agent ===\n');
-  if (process.env.TESTS_ONLY) console.log(`⚠️ TESTS_ONLY=${process.env.TESTS_ONLY} — السويت ده جزء مش الكل\n`);
+  // أي فلتر معناه إن اللي بيتطبع رقم على جزء. البوابة بترفضهم في الـCI،
+  // والسطر ده بيمنع إن حد يقرا رقم جزئي على إنه السويت الكامل محليًا.
+  const filters = ['TESTS_ONLY', 'ONLY', 'FROM', 'TO'].filter((k) => process.env[k]);
+  if (filters.length) {
+    console.log(`⚠️ فلاتر: ${filters.map((k) => `${k}=${process.env[k]}`).join('، ')} — السويت ده جزء مش الكل\n`);
+  }
 
   // ---------------------------------------------------------------- 1) السجل
   await test('١. سجل الأدوات بيحمّل كل الأدوات وبيرفض التالف', async () => {

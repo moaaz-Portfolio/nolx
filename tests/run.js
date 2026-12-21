@@ -4010,6 +4010,38 @@ module.exports = {
     h.store.db.close();
   });
 
+  await test('٣٢٥. صورة بتتبعت صورة في المحادثة مش ملف، والملف بيفضل ملف', async () => {
+    // القناتين فيهم sendPhoto: صورة اتكتبت بـwrite_file وsend_to_telegram
+    // المفروض توصل كصورة، والملف العادي يفضل ملف.
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([async ({ messages }) => {
+      const used = messages.some((m) => m.role === 'tool');
+      if (!used) {
+        return fakes.toolCall('w1', 'write_file', { filename: 'random_image.jpg', content: 'x', send_to_telegram: true });
+      }
+      return { role: 'assistant', content: 'بعتلك الصورة.' };
+    }]);
+    const dbFile = path.join(tmpdir('img-send-'), 'i.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('ابعتلي صورة');
+      await tg.waitForSend((m) => String(m.text || '').includes('بعتلك الصورة'), 25000);
+      await sleep(400);
+      const photos = tg.state.sent.filter((m) => String(m.text || '') === '[sendPhoto]');
+      const docs = tg.state.sent.filter((m) => String(m.text || '') === '[sendDocument]');
+      assert.ok(photos.length >= 1, 'الصورة اتبعتت ملف مش صورة: ' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 30))));
+      assert.strictEqual(docs.length, 0, 'اتبعتت كملف كمان');
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 40))).slice(0, 500));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';

@@ -417,7 +417,15 @@ function createAgent(deps) {
       for (const p of result.documents.slice(0, 3)) {
         let messageId = null;
         try {
-          const sent = await tg.sendDocument(chatId, p, copy.agent.documentCaption);
+          // صورة بتتبعت صورة في المحادثة مش ملف: القناتين فيهم sendPhoto،
+          // والملف بيخلي صاحبه يفتحه بدل ما يشوفه. ولو البعت كصورة فشل،
+          // بنرجع للملف بدل ما الصورة تضيع.
+          const isImage = /\.(jpe?g|png|gif|webp|bmp)$/i.test(String(p));
+          let sent = null;
+          if (isImage && typeof tg.sendPhoto === 'function') {
+            try { sent = await tg.sendPhoto(chatId, p, copy.agent.photoCaption); } catch (_) { sent = null; }
+          }
+          if (!sent) sent = await tg.sendDocument(chatId, p, copy.agent.documentCaption);
           // تليجرام بيرجّع {ok, result:{message_id}}، وواتساب بيرجّع {message_id}.
           const raw = sent || {};
           messageId = raw.message_id || (raw.result && raw.result.message_id) || null;

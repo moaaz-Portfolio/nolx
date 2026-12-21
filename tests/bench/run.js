@@ -175,7 +175,11 @@ async function main() {
 
   const header = () => {
     console.log(`\nمقياس nolx — الـcommit ${payload.commit}`);
-    console.log(`الأداة: موديل ${tool.model || '؟'} (البوت: ${tool.bot_model || '؟'})، تعليمات reply-mode ${tool.prompt_sha || '؟'}، تسجيل ${tool.decisions_sha || 'مفيش'}${tool.decisions_at ? ' من ' + tool.decisions_at : ''}`);
+    const said = Object.entries(tool.model_counts || {}).map(([m, n]) => `${m} (${n})`).join('، ') || '؟';
+    console.log(`الأداة: موديلات القرارات ${said} — البوت: ${tool.bot_model || '؟'} (السلسلة: ${(tool.bot_chain || []).join(' → ') || '؟'})`);
+    console.log(`تعليمات reply-mode ${tool.prompt_sha || '؟'}، تسجيل ${tool.decisions_sha || 'مفيش'}${tool.decisions_at ? ' من ' + tool.decisions_at : ''}`);
+    const odd = Object.keys(tool.model_counts || {}).filter((m) => m !== tool.bot_model);
+    if (odd.length) console.log(`تنبيه: القرارات دي مش من الموديل الأساسي (${odd.join(', ')}) — الرقم بيوصف البوت على السلسلة، مش على ${tool.bot_model || 'الأساسي'}.`);
   };
 
   if (args.json) {

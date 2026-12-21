@@ -22,26 +22,56 @@ const RECORD_ENDPOINT = {
 };
 
 // تسجيل قرار الموديل الحقيقي مرة واحدة (tests/bench/record-decisions.js).
+//
+// بيرجّع الموديل اللي رد فعلًا من رد الـAPI، مش اللي طلبناه: لو الـendpoint
+// رد بموديل تاني، الرقم لازم يقول الموديل ده، مش الموديل اللي كنا فاكرينه.
+//
+// 429/5xx بيتعاد عليها (تلات محاولات، مسافة متزايدة). أول dispatch في
+// ٢١ ديسمبر وقع على 503 من أول حالة، وإعادة التشغيل اليدوية كلّفت رن كامل.
+const RETRY_STATUS = new Set([429, 500, 502, 503, 504]);
+const RETRY_WAIT_MS = [2000, 6000];
+
 async function callRealModel(messages) {
   if (!RECORD_ENDPOINT.baseUrl || !RECORD_ENDPOINT.apiKey || !RECORD_ENDPOINT.model) {
     throw new Error('record: MODEL_BASE_URL و MODEL_API_KEY و MODEL_NAME لازم يكونوا موجودين قبل بدء العملية');
   }
-  const res = await fetch(`${RECORD_ENDPOINT.baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${RECORD_ENDPOINT.apiKey}` },
-    body: JSON.stringify({ model: RECORD_ENDPOINT.model, messages, temperature: 0 }),
-    signal: AbortSignal.timeout(Number(process.env.BENCH_RECORD_TIMEOUT_MS || 60000))
-  });
-  const json = await res.json();
-  if (!res.ok) throw new Error(`record: HTTP ${res.status} ${JSON.stringify(json).slice(0, 200)}`);
-  return String((((json.choices || [])[0] || {}).message || {}).content || '');
+  let lastError = null;
+  for (let attempt = 0; attempt <= RETRY_WAIT_MS.length; attempt++) {
+    if (attempt) await new Promise((r) => setTimeout(r, RETRY_WAIT_MS[attempt - 1]));
+    let res;
+    try {
+      res = await fetch(`${RECORD_ENDPOINT.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${RECORD_ENDPOINT.apiKey}` },
+        body: JSON.stringify({ model: RECORD_ENDPOINT.model, messages, temperature: 0 }),
+        signal: AbortSignal.timeout(Number(process.env.BENCH_RECORD_TIMEOUT_MS || 60000))
+      });
+    } catch (err) {
+      lastError = new Error(`record: ${err && err.message}`);
+      continue;
+    }
+    const text = await res.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch (_) { json = null; }
+    if (!res.ok) {
+      lastError = new Error(`record: HTTP ${res.status} ${String(text).slice(0, 200)}`);
+      if (RETRY_STATUS.has(res.status)) continue;
+      throw lastError;
+    }
+    const choice = ((json && json.choices) || [])[0] || {};
+    return {
+      content: String((choice.message || {}).content || ''),
+      model: String((json && json.model) || RECORD_ENDPOINT.model)
+    };
+  }
+  throw lastError || new Error('record: فشل من غير سبب');
 }
 
 // كل قرار بيتسجل مع بصمة السؤال اللي اترد عليه، عشان التسجيل يبقى مربوط
 // بالسؤال بالظبط مش بالحالة بالاسم بس.
 async function recordDecision({ messages, key, request_sha }) {
-  const content = await callRealModel(messages);
-  recorded.push({ key, request_sha, content });
+  const { content, model } = await callRealModel(messages);
+  recorded.push({ key, request_sha, content, model });
   return content;
 }
 const { byId } = require('./cases');

@@ -80,7 +80,7 @@ async function main() {
   const empty = [];
   for (const c of list) {
     const res = await runCase(c);
-    const rows = (res.recorded || []).map((r) => ({ key: r.key, request_sha: r.request_sha, content: r.content }));
+    const rows = (res.recorded || []).map((r) => ({ key: r.key, request_sha: r.request_sha, content: r.content, model: r.model || process.env.MODEL_NAME }));
     if (rows.length) cases[c.id] = rows;
     else empty.push(c.id);
     process.stderr.write(`${c.id}: ${rows.length} قرار\n`);
@@ -97,8 +97,16 @@ async function main() {
     process.exit(3);
   }
 
+  // كل قرار مسجّل معاه الموديل اللي رد فعلًا. لو الاتنين اتساووا (الحالة
+  // العادية) الفرق مش باين؛ لو الـendpoint رد بموديل تاني، الفرق بيبان هنا
+  // وفي الرقم، مش بيتخبى تحت الاسم اللي طلبناه.
+  const byModel = {};
+  for (const rows of Object.values(cases)) for (const r of rows) byModel[r.model] = (byModel[r.model] || 0) + 1;
+  const models = Object.keys(byModel).sort();
   const payload = {
     model: process.env.MODEL_NAME,
+    models,
+    mixed: models.length > 1,
     bot_model: branchModel,
     base_url: process.env.MODEL_BASE_URL,
     prompt_sha: replyModePromptSha(),
@@ -109,7 +117,8 @@ async function main() {
   fs.mkdirSync(path.dirname(DECISIONS_PATH), { recursive: true });
   fs.writeFileSync(DECISIONS_PATH, JSON.stringify(payload, null, 1));
   const total = Object.values(cases).reduce((n, rows) => n + rows.length, 0);
-  console.log(`اتكتب: ${DECISIONS_PATH} — ${Object.keys(cases).length} حالة، ${total} قرار، موديل ${payload.model}`);
+  const said = models.map((m) => `${m} (${byModel[m]})`).join('، ');
+  console.log(`اتكتب: ${DECISIONS_PATH} — ${Object.keys(cases).length} حالة، ${total} قرار، الموديلات اللي ردت: ${said}`);
 }
 
 if (require.main === module) {

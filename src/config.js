@@ -306,7 +306,7 @@ function load() {
     },
     permissions: {
       defaultGrant: num(env.DEFAULT_GRANT, 1),
-      approvalTimeoutSec: num(env.APPROVAL_TIMEOUT_SEC, 180),
+      approvalTimeoutSec: num(env.APPROVAL_TIMEOUT_SEC, 600),
       askTimeoutSec: num(env.ASK_TIMEOUT_SEC, 300)
     },
     limits: {

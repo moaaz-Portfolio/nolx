@@ -8,9 +8,10 @@ const copy = require('./copy');
 const now = () => new Date().toISOString();
 
 // مدة الطلب بالثواني: اللي الطالب بيقولها (شغل الخلفية بيقول ٦٠٠)، وإلا مهلة
-// الشات من الإعدادات، وإلا ١٨٠. دالة صافية عشان تتختبر من غير ما تستنى قرار.
+// الشات من الإعدادات، وإلا ٦٠٠ (١٠ دقايق). ٣ دقايق كانت قصيرة على واحد
+// مشغول بحاجة تانية، والطلب بيقفل قبل ما يرد. دالة صافية عشان تتختبر.
 function approvalSeconds(config, timeoutSec = null) {
-  return Number(timeoutSec) || Number(config && config.permissions && config.permissions.approvalTimeoutSec) || 180;
+  return Number(timeoutSec) || Number(config && config.permissions && config.permissions.approvalTimeoutSec) || 600;
 }
 
 // pollDb: العامل اللي في عملية تانية بيستنى القرار من الجدول. مفيش
@@ -158,7 +159,9 @@ function createApprovals({ db, config, tg, human, logger, pollDb = false }) {
       audit(row && row.task_id, allowed ? 'approval.approved' : 'approval.denied',
         { approvalId: Number(approvalId), tool: row && row.tool_name, risk: row && row.risk }, by);
     }
-    return r.changes > 0;
+    // القرار بيرجع {ok, reason}: المعالج بيقول لصاحبه نتيجة القرار الحقيقية
+    // (نافذة قفلت / مهمة مش شغالة / مفيش صف مستني)، مش «تمام» على طول.
+    return { ok: r.changes > 0, reason: r.changes > 0 ? 'decided' : 'not_pending' };
   }
 
   // من bot.js: زرار اتضغط

@@ -397,11 +397,23 @@ function createHandler({
             copy.chat.approvalUnknownId({ given: givenId, action: actionOf(pending.tool_name, pending.args_json), id: pending.id }));
           return { handled: 'approval_unknown_id', approvalId: pending.id };
         }
-        // القرار في الجدول كمان، عشان أي عامل شغال في عملية تانية يشوفه
-        try { approvals.decide(pending.id, decision, 'owner'); } catch (_) {}
-        human.resolve(`approval:${pending.id}`, decision);
-        await channels.sendMessage(chatId, decision === 'yes' ? copy.chat.approvalAccepted : copy.chat.approvalRefused);
-        return { handled: 'approval', approvalId: pending.id, decision };
+        // القرار في الجدول كمان، عشان أي عامل شغال في عملية تانية يشوفه.
+        // الرد بيقول نتيجة القرار الحقيقية: decide() بيرفض لو النافذة قفلت أو
+        // المهمة مش شغالة، وقبل كده كان «تمام، ماشي» بيتبعت على طول — يعني
+        // موافقة اترفضت واتقالت مقبولة، والشغل ماحصلش من غير ما حد يعرف.
+        let result = null;
+        try { result = approvals.decide(pending.id, decision, 'owner'); } catch (e) { logger.warn('approval decide failed: ' + e.message); result = null; }
+        if (result && result.ok) {
+          human.resolve(`approval:${pending.id}`, decision);
+          await channels.sendMessage(chatId, decision === 'yes' ? copy.chat.approvalAccepted : copy.chat.approvalRefused);
+          return { handled: 'approval', approvalId: pending.id, decision };
+        }
+        // مرفوض: بنقفل الانتظار عشان المهمة ماتفضلش معلقة، وبنقول السبب بكلامه.
+        try { human.resolve(`approval:${pending.id}`, 'denied'); } catch (_) {}
+        await channels.sendMessage(chatId, copy.chat.approvalNotDecided({
+          id: pending.id, reason: (result && result.reason) || 'unknown', decision
+        }));
+        return { handled: 'approval_not_decided', approvalId: pending.id, reason: (result && result.reason) || 'unknown' };
       }
       // قال كلمة موافقة ومفيش طلب مستني: بنقولها له صريح بدل ما نسيبها
       // تتفسر على إنها رسالة عادية أو تتجاهل.

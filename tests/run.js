@@ -8985,13 +8985,14 @@ module.exports = {
     assert.strictEqual(seen[0].timeoutSec, JOB_APPROVAL_TIMEOUT_SEC, 'المهلة ما وصلتش: ' + JSON.stringify(seen[0]));
     assert.ok(JOB_APPROVAL_TIMEOUT_SEC >= 600, 'مهلة الشغل أقل من ١٠ دقايق: ' + JOB_APPROVAL_TIMEOUT_SEC);
 
-    // (ب) الحساب نفسه: اللي الطالب بيقوله بيكسب، وبعده إعداد الشات، وبعده ١٨٠.
+    // (ب) الحساب نفسه: اللي الطالب بيقوله بيكسب، وبعده إعداد الشات، وبعده ٦٠٠
+    // (١٠ دقايق — النافذة الافتراضية اتوسّعت، ٣ دقايق كانت بتقفل قبل ما يرد).
     const chatConfig = { permissions: { approvalTimeoutSec: 180 } };
     assert.strictEqual(approvalSeconds(chatConfig, JOB_APPROVAL_TIMEOUT_SEC), 600, 'مهلة الشغل ما اتحسبتش');
     assert.strictEqual(approvalSeconds(chatConfig), 180, 'مهلة الشات اتغيرت');
     assert.strictEqual(approvalSeconds({ permissions: { approvalTimeoutSec: 300 } }), 300, 'إعداد الشات مش هو اللي بيتحسب');
-    assert.strictEqual(approvalSeconds({ permissions: {} }), 180, 'الافتراضي مش ١٨٠');
-    assert.strictEqual(approvalSeconds({}, null), 180, 'الافتراضي مش ١٨٠ مع إعداد ناقص');
+    assert.strictEqual(approvalSeconds({ permissions: {} }), 600, 'الافتراضي مش ٦٠٠');
+    assert.strictEqual(approvalSeconds({}, null), 600, 'الافتراضي مش ٦٠٠ مع إعداد ناقص');
   });
 
   await test('٢٧٠. check_image: نفس أرقام الفلتر وقراره، ولصاحب الحساب بس', async () => {
@@ -9529,6 +9530,85 @@ module.exports = {
     assert.strictEqual(String(r.stdout || '').trim(), 'disabled,disabled', 'من غير مفتاح مش disabled: ' + r.stdout);
     const warns = String(r.stderr || '').split('\n').filter((l) => l.includes('LOG_CORR_KEY'));
     assert.strictEqual(warns.length, 1, `سطر التحذير اتطبع ${warns.length} مرة بدل مرة واحدة: ` + JSON.stringify(warns));
+  });
+
+  // ------------------------------- 276) الموافقة المتأخرة بتقول الحقيقة
+  await test('٢٧٦. موافقة على طلب قفل وقته أو تابع لمهمة اتوقفت: رد مختلف بيقول السبب، ومش بينفذ — والموافقة العادية بس هي اللي بتنفذ', async () => {
+    // العطل اللي الاختبار ده بيقفله: المعالج كان بيبعت «تمام، ماشي» على طول
+    // بعد أي كلمة موافقة، حتى لو approvals.decide() رفض (نافذة قفلت، أو المهمة
+    // مش شغالة). صاحب الحساب كان بيشوف قبول والشغل مابيحصلش.
+    const { createApprovals } = require('../src/bot/approvals');
+    const { createHandler } = require('../src/bot/handler');
+    const copy = require('../src/bot/copy');
+    const human = require('../src/bot/human');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const chatId = '201000000001@s.whatsapp.net';
+    const sent = [];
+    const channels = {
+      supportsButtons: () => false,
+      sendMessage: async (chat, text) => { sent.push({ chat, text }); return { message_id: sent.length }; },
+      sendChatAction: async () => {}
+    };
+    const store = openStore(path.join(tmpdir('appr-'), 'a.db'));
+    const config = { permissions: { defaultGrant: 1, approvalTimeoutSec: 600, askTimeoutSec: 60 }, limits: { maxMinutes: 5 }, telegram: { ownerId: '111' } };
+    const approvals = createApprovals({ db: store.db, config, tg: channels, human, logger: quiet });
+    const handler = createHandler({
+      config, logger: quiet, db: store.db, tasks: store.tasks, conversations: store.conversations,
+      facts: store.facts, cost: null, registry: null, recovery: store.recovery, approvals,
+      agent: { run: async () => ({ text: '' }) }, channels, commands: { handle: async () => null },
+      progress: { begin: () => ({ status: async () => {}, finish: async () => {} }) }, human
+    });
+    const user = store.conversations.ensureUser({ externalId: '111', username: 'owner', firstName: 'Owner', channel: 'whatsapp' });
+    const conv = store.conversations.openConversation({ chatId, userId: user.id, title: 'شغل' });
+    const makeTask = (status) => {
+      const task = store.tasks.create({ chatId, userId: user.id, conversationId: conv.id, objective: 'كلون الريبو', grantLevel: 1, maxMinutes: 5 });
+      if (status !== 'queued') store.tasks.setStatus(task.id, status);
+      return task;
+    };
+    const makeApproval = ({ taskId, expiresAt }) => {
+      store.db.run(
+        `INSERT INTO approvals (task_id, chat_id, tool_name, args_json, risk, status, requested_at, expires_at)
+         VALUES (?,?,?,?,?, 'pending', ?, ?)`,
+        [taskId, chatId, 'shell_exec', '{"cmd":"git clone"}', 2, new Date().toISOString(), expiresAt]
+      );
+      return Number(store.db.get("SELECT id FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1", [chatId]).id);
+    };
+    const answer = async (id) => handler.handleInbound({ chatKey: chatId, fromId: '111', text: `موافق ${id}`, isOwner: true, chatType: 'private', channel: 'whatsapp' });
+
+    // ١) عادية: مهمة شغالة ونافذة مفتوحة → بتنفذ
+    const runningTask = makeTask('running');
+    const okId = makeApproval({ taskId: runningTask.id, expiresAt: new Date(Date.now() + 600000).toISOString() });
+    const okOut = await answer(okId);
+    assert.strictEqual(okOut.handled, 'approval', 'الموافقة العادية ماتحسبتش: ' + JSON.stringify(okOut));
+    assert.strictEqual(sent[sent.length - 1].text, copy.chat.approvalAccepted, 'رد الموافقة العادية غلط');
+    assert.strictEqual(store.db.get('SELECT status FROM approvals WHERE id = ?', [okId]).status, 'approved', 'الصف ماتوافقش');
+
+    // ٢) نافذة قفلت → مرفوضة بسببها، والرد بيقول كده
+    const lateTask = makeTask('running');
+    const lateId = makeApproval({ taskId: lateTask.id, expiresAt: new Date(Date.now() - 60000).toISOString() });
+    const lateOut = await answer(lateId);
+    // النافذة المنتهية ليها فرع قبل القرار نفسه (handler: approval_expired)،
+    // وهو اللي بيقول الحقيقة — المهم إنه مش قبول.
+    assert.strictEqual(lateOut.handled, 'approval_expired', 'الموافقة المتأخرة اتحسبت مقبولة: ' + JSON.stringify(lateOut));
+    const lateText = sent[sent.length - 1].text;
+    assert.ok(/انتهى وقته|وقته خلص/.test(lateText), 'الرد مبيقولش إن الوقت خلص: ' + lateText);
+    assert.notStrictEqual(lateText, copy.chat.approvalAccepted, 'الرد المتأخر لسه بيقول «تمام، ماشي»');
+    assert.strictEqual(store.db.get('SELECT status FROM approvals WHERE id = ?', [lateId]).status, 'expired', 'الصف مبقاش expired');
+
+    // ٣) المهمة اتوقفت → مرفوضة بسببها، والرد بيقول كده
+    const stoppedTask = makeTask('cancelled');
+    const stoppedId = makeApproval({ taskId: stoppedTask.id, expiresAt: new Date(Date.now() + 600000).toISOString() });
+    const stoppedOut = await answer(stoppedId);
+    assert.strictEqual(stoppedOut.handled, 'approval_not_decided', 'موافقة مهمة متوقفة اتحسبت: ' + JSON.stringify(stoppedOut));
+    assert.strictEqual(stoppedOut.reason, 'task_not_running', 'السبب مش task_not_running: ' + JSON.stringify(stoppedOut));
+    const stoppedText = sent[sent.length - 1].text;
+    assert.ok(/مش شغالة/.test(stoppedText), 'الرد مبيقولش إن المهمة مش شغالة: ' + stoppedText);
+    assert.strictEqual(store.db.get('SELECT status FROM approvals WHERE id = ?', [stoppedId]).status, 'cancelled', 'الصف مبقاش cancelled');
+
+    // التلاتة ردود مختلفة، وواحد بس منهم قبول
+    const replies = [copy.chat.approvalAccepted, lateText, stoppedText];
+    assert.strictEqual(new Set(replies).size, 3, 'الردود مش مميزة: ' + JSON.stringify(replies));
+    store.db.close();
   });
 
   // ------------------------------------------------------------ التقرير

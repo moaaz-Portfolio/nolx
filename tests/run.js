@@ -11216,11 +11216,13 @@ module.exports = {
     const dir = tmpdir('wf-');
     const ctx = { config: { storage: { output: dir }, limits: {} }, chatId: '111', role: 'owner', task: { id: 1 }, logger: { debug() {} } };
 
-    // الطريق القديم: مسار فيه مجلد → رفض، ومفيش ملف اتكتب بالاسم المسطّح
-    const refused = await writeFile({ filename: 'assets/css/site.css', content: 'body{}' }, ctx);
-    assert.ok(String(refused).includes('مرفوض'), 'المسار اللي فيه مجلد عدّى: ' + refused);
-    assert.ok(String(refused).includes('project_write'), 'الرفض مش بيوجّه للأداة الصح: ' + refused);
-    assert.deepStrictEqual(fs.readdirSync(dir), [], 'ملف اتكتب بالاسم المسطّح رغم الرفض');
+    // المسار اللي فيه مجلد: بيتكتب بمجلده، ومفيش اسم مسطّح بيتكتب في السكوت.
+    // (الشكل اللي اتقرر بعد الدمج: write_file بيحفظ المجلدات، وأدوات project_*
+    // هي المفضّلة لمشروع كامل — مفيش رفض بيرجّع الموديل لاسم مسطّح.)
+    await writeFile({ filename: 'assets/css/site.css', content: 'body{}' }, ctx);
+    assert.ok(fs.existsSync(path.join(dir, 'assets/css/site.css')), 'المسار المتداخل مااتكتبش بمجلده');
+    assert.ok(!fs.existsSync(path.join(dir, 'assets_css_site.css')), 'ملف اتكتب بالاسم المسطّح');
+    assert.ok(String(require('../src/tools/files').find((t) => t.name === 'write_file').description).includes('project_'), 'الوصف مش بيوجّه لـproject_*');
 
     // الطريق الصح: نفس المسار عبر project_write، والصفحة اللي بتشير له بتلاقيه
     const projectTools = require('../src/tools/project');

@@ -11,7 +11,7 @@ const MAX_WRITE = 300000;
 module.exports = [
   {
     name: 'write_file',
-    description: 'كتابة ملف نصي (md, txt, csv, json, html) في مجلد المخرجات، وإرساله لصاحبك لو عايز. للتقارير والجداول البسيطة، ولصفحة HTML.',
+    description: 'كتابة ملف نصي (md, txt, csv, json, html) في مجلد المخرجات، وإرساله لصاحبك لو عايز. للتقارير والجداول البسيطة، ولصفحة HTML. المسارات المتداخلة زي assets/css/site.css بتتحفظ زي ما هي؛ لمشروع موقع كامل فيه أدوات project_*.',
     risk: 1,
     parameters: {
       type: 'object',
@@ -27,16 +27,22 @@ module.exports = [
       // assets/css/site.css بتلاقي assets_css_site.css على القرص وملف الـCSS
       // مبيتحمّلش خالص. لمشروع موقع، الكتابة بـproject_write اللي بيحفظ
       // المجلدات زي ما هي.
-      const asked = String(args.filename == null ? '' : args.filename).trim();
-      if (/[\\/]/.test(asked)) {
-        return `مرفوض: "${asked}" فيه مجلد. الأداة دي بتكتب ملف واحد في مجلد المخرجات ومابتحفظش مجلدات — لمشروع موقع استخدم project_write (بيحفظ المسارات زي assets/css/site.css)، وللملفات العادية ابعت اسم من غير /.`;
-      }
-      const safeName = String(args.filename).replace(/[\\/:*?"<>|]/g, '_');
+      // المسارات المتداخلة بتفضل متداخلة: assets/css/site.css ملف جوه فولدر،
+      // مش assets_css_site.css. ومش بنرفض المسار كمان: الرفض بيخلي الموديل
+      // يكتب اسم مسطّح بدل ما يبني الموقع، والنتيجة نفس الغلطة بشكل تاني.
+      // لمشروع كامل فيه أدوات project_* وهي المفضّلة، ودي بتفضل للحالة البسيطة.
+      const raw = String(args.filename == null ? '' : args.filename).replace(/\\/g, '/').trim();
+      const parts = raw.split('/')
+        .filter((p) => p && p !== '.' && p !== '..')
+        .map((p) => p.replace(/[:*?"<>|]/g, '_'));
+      if (!parts.length) return 'مرفوض: اسم الملف فاضي.';
+      const safeName = parts.join('/');
       const target = resolveSafe(ctx.config.storage.output, safeName);
       ensureDir(path.dirname(target));
       fs.writeFileSync(target, args.content, 'utf8');
       const size = Buffer.byteLength(args.content, 'utf8');
-      const out = { text: `كتبت الملف: ${path.basename(target)} (${size} بايت) في ${ctx.config.storage.output}` };
+      const changed = safeName !== raw;
+      const out = { text: `كتبت الملف: ${safeName} (${size} بايت) في ${ctx.config.storage.output}${changed ? ` — الاسم اتظبط من «${raw}» عشان الحروف الممنوعة` : ''}` };
       if (args.send_to_telegram) out.documents = [target];
       return out;
     }

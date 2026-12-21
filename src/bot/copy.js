@@ -84,10 +84,10 @@ const chat = {
   stopped: 'وقفتها.',
   // تعليمة وسط الشغل: بنقول إنها انضافت لنفس المهمة، عشان يعرف إن الرسالة
   // وصلت والشغل مكمّل — مش تأكيد استلام فاضي.
-  steered: (id) => `ضفتها للشغل الجاري (#${id}). هكمّل بيها.`,
+  steered: () => 'ضفتها للشغل اللي شغال عليه دلوقتي. هكمّل بيها.',
   // طلب جديد بجد والشغل شغال: بياخد دوره، وبيتبعت رد فوري يقول كده.
   // الطلب بيتقال بالاسم: رسالتين مختلفتين مالهمش نفس الرد بالظبط.
-  queuedBehind: (id, request = '') => `${request ? `وصلني «${String(request).slice(0, 80)}». ` : ''}هبدأه لما المهمة الحالية (#${id}) تخلص.`,
+  queuedBehind: (id, request = '') => `${request ? `وصلني «${String(request).slice(0, 80)}». ` : ''}هبدأه لما أخلص اللي شغال عليه دلوقتي.`,
   // رسالة وصلت في نفس لحظة الوقف: بتتقال عشان ماتضيعش في السكوت.
   steerAfterStop: (n) => `و${n} رسالة وصلت بعد ما وقفت الشغل، فماتنفذتش. لو لسه محتاجها ابعتها تاني وأنا أبدأ من الأول.`,
   mistake: 'تمام، مشيت عليها. مفيش حاجة مستنية منك.',
@@ -619,6 +619,8 @@ const services = {
 const SAMPLES = {
   'chat.unknownCommand': { cmd: '/xyz' },
   'chat.queuedAck': { request: 'هاتلي ملخص', state: 'running' },
+  'chat.steered': {},
+  'chat.queuedBehind': { request: 'هاتلي ملخص' },
   'chat.statusLine': { objective: 'بحث', steps: 3, minutes: 4, last: 'فتحت الصفحة', waiting: true },
   'chat.approvalNeedsId': { action: 'أبعت إيميل', id: 12 },
   'chat.approvalUnknownId': { given: 9, action: 'أبعت إيميل', id: 12 },

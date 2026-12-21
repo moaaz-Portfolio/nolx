@@ -3278,7 +3278,8 @@ module.exports = {
     const out = await h.inbound('وبعدين هاتلي ملخص');
     assert.strictEqual(out.handled, 'queued', 'الطلب الجديد ماخدش دوره: ' + JSON.stringify(out));
     const ack = String(h.texts[h.texts.length - 1].text);
-    assert.ok(new RegExp(`المهمة الحالية \\(#${task.id}\\)`).test(ack), 'الرد مابيسمّيش المهمة الشغالة: ' + ack);
+    assert.ok(/هبدأه لما أخلص اللي شغال عليه/.test(ack), 'الرد مش بيقول إنه مستني: ' + ack);
+    assert.ok(!/#\d+/.test(ack), 'الرد فيه رقم مهمة داخلية: ' + ack);
     // لسه مفيش مهمة تانية اشتغلت
     assert.strictEqual(h.runs.length, 1, 'الطلب التاني اشتغل بالتوازي');
     h.release();
@@ -3306,7 +3307,7 @@ module.exports = {
     const t96 = h.store.db.get('SELECT objective FROM tasks ORDER BY id DESC LIMIT 1');
     assert.ok(stateReply.includes(String(t96.objective).slice(0, 15)) || /خطوة|دقيقة|شغال على/.test(stateReply),
       'رد سؤال الحالة مش من الحالة: ' + stateReply);
-    assert.ok(!/هبدأه لما المهمة الحالية|ضفتها للشغل الجاري/.test(stateReply), 'رد استلام بدل إجابة: ' + stateReply);
+    assert.ok(!/هبدأه لما أخلص اللي شغال عليه|ضفتها للشغل اللي شغال عليه/.test(stateReply), 'رد استلام بدل إجابة: ' + stateReply);
 
     const before2 = h.texts.length;
     const req = await h.inbound('وهاتلي كمان ملخص');
@@ -3452,7 +3453,7 @@ module.exports = {
       const notes = control.takeNotes(task.id);
       assert.ok(notes.length >= 1 && String(notes[notes.length - 1]).includes(msg.slice(0, 8)), `${label}: التعليمة ماحصلتش للمهمة: ` + JSON.stringify(notes));
       const said = h.texts.slice(before).map((t) => String(t.text || '')).join(' | ');
-      assert.ok(!/هبدأه لما المهمة الحالية/.test(said), `${label}: إقرار طابور بدل إضافة للشغل: ` + said);
+      assert.ok(!/هبدأه لما أخلص اللي شغال عليه/.test(said), `${label}: إقرار طابور بدل إضافة للشغل: ` + said);
       assert.ok(/شغال على|خطوة|دقيقة/.test(said), `${label}: الرد مش من حالة الشغل: ` + said);
       const row = h.store.db.get('SELECT status FROM tasks WHERE id = ?', [task.id]);
       assert.strictEqual(row.status, 'running', `${label}: المهمة اتوقفت`);
@@ -3481,7 +3482,7 @@ module.exports = {
     const out = await h.inbound('كمل ولا لأ؟');
     assert.strictEqual(out.handled, 'status', 'سؤال عن الشغل اتعامل كطلب جديد: ' + JSON.stringify(out));
     const said = h.texts.slice(before).map((t) => String(t.text || '')).join(' | ');
-    assert.ok(!/هبدأه لما المهمة الحالية/.test(said), 'إقرار طابور بدل إجابة: ' + said);
+    assert.ok(!/هبدأه لما أخلص اللي شغال عليه/.test(said), 'إقرار طابور بدل إجابة: ' + said);
     assert.ok(said.includes(String(task.objective).slice(0, 15)) || /خطوة|دقيقة|شغال على/.test(said), 'الرد مش من حالة المهمة: ' + said);
     assert.strictEqual(h.runs.length, 1, 'السؤال عمل مهمة تانية');
     const row = h.store.db.get('SELECT status FROM tasks WHERE id = ?', [task.id]);
@@ -3847,6 +3848,36 @@ module.exports = {
     const settle = calls[calls.length - 1];
     assert.strictEqual(settle.op, 'edit');
     assert.strictEqual(settle.allowResend, false, 'نهاية المهمة لازم تمنع إعادة الإرسال: ' + JSON.stringify(settle));
+  });
+
+  await test('٣٠٦. «مش موافق 1» بيرفض الطلب المستني — النفي مش موافقة', async () => {
+    // النفي قبل كلمة الموافقة كان بيعدي: الريجيكس كان بيلاقي « موافق 1» جوّه
+    // «مش موافق 1»، فالرفض بيتنفذ كموافقة على فعل خطر ٣.
+    const h = steerHarness();
+    const now = new Date().toISOString();
+    const ins = h.store.db.run(
+      "INSERT INTO approvals (task_id, chat_id, tool_name, args_json, risk, status, reason, requested_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?)",
+      [1, '111', 'send_email', '{"to":"x@example.com"}', 3, 'pending', 'test', now, new Date(Date.now() + 600000).toISOString()]
+    );
+    const id = Number(ins.lastInsertRowid);
+    const out = await h.inbound(`مش موافق ${id}`);
+    assert.strictEqual(out.handled, 'approval_refused', 'النفي ماخدش مسار الرفض: ' + JSON.stringify(out));
+    const row = h.store.db.get('SELECT status FROM approvals WHERE id = ?', [id]);
+    assert.ok(['denied', 'no', 'refused'].includes(String(row.status)), 'الطلب المستني ماترفضش: ' + JSON.stringify(row));
+    const said = h.texts.map((t) => String(t.text || '')).join(' | ');
+    assert.ok(!/تمام، ماشي|تم التنفيذ/.test(said), 'الرفض اتنفذ كموافقة: ' + said);
+
+    // و«موافق» العادية لسه بتوافق
+    const ins2 = h.store.db.run(
+      "INSERT INTO approvals (task_id, chat_id, tool_name, args_json, risk, status, reason, requested_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?)",
+      [1, '111', 'send_email', '{"to":"x@example.com"}', 3, 'pending', 'test', now, new Date(Date.now() + 600000).toISOString()]
+    );
+    const id2 = Number(ins2.lastInsertRowid);
+    const out2 = await h.inbound(`موافق ${id2}`);
+    assert.notStrictEqual(out2.handled, 'approval_refused', 'الموافقة اترفضت: ' + JSON.stringify(out2));
+    const row2 = h.store.db.get('SELECT status FROM approvals WHERE id = ?', [id2]);
+    assert.notStrictEqual(row2.status, 'pending', 'الموافقة ماحصلتش: ' + JSON.stringify(row2));
+    h.store.db.close();
   });
 
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
@@ -4240,7 +4271,8 @@ module.exports = {
     const q = await h.inbound('وهاتلي ملخص');
     assert.strictEqual(q.handled, 'queued', 'الطلب الجديد ماخدش دوره: ' + JSON.stringify(q));
     const ack = String(h.texts[h.texts.length - 1].text || '');
-    assert.ok(new RegExp('#' + task.id).test(ack), 'الإقرار مابيسمّيش المهمة: ' + ack);
+    assert.ok(/هبدأه لما أخلص اللي شغال عليه/.test(ack), 'الإقرار مش بيقول إنه مستني: ' + ack);
+    assert.ok(!/#\d+/.test(ack), 'الإقرار فيه رقم مهمة داخلية: ' + ack);
     assert.strictEqual(h.runs.length, 1, 'الطلب التاني اشتغل بالتوازي');
 
     // ٣) رسالة تالتة: ليها ردها برضه
@@ -6039,7 +6071,7 @@ module.exports = {
       assert.ok(String(note.text).includes('اسم الفندق'), 'لازم يسمّي السؤال المفتوح: ' + String(note.text).slice(0, 160));
       // طلب جديد بجد وهو شغال = بياخد دوره. مبيتنفذش بالتوازي ومبيضيعش.
       const ack = await tg.waitForSend((m) => String(m.text || '').includes('افتح جوجل'), 25000);
-      assert.ok(/هبدأه لما المهمة الحالية/.test(String(ack.text)), 'الطلب الجديد ماخدش دوره: ' + String(ack.text).slice(0, 160));
+      assert.ok(/هبدأه لما أخلص اللي شغال عليه/.test(String(ack.text)), 'الطلب الجديد ماخدش دوره: ' + String(ack.text).slice(0, 160));
       assert.ok(!tg.state.sent.some((m) => String(m.text || '').includes('فتحت جوجل')), 'الطلب الجديد اشتغل بالتوازي');
 
       // وبعدها بيرد على السؤال، والمهمة بتكمّل من نفس الخطوة

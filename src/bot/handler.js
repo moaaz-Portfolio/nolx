@@ -394,6 +394,27 @@ function createHandler({
     // الطلب: "موافق 12". خطر 3 مش بيتنفذ بالكلمة لوحدها.
     // الموافقة ممكن تيجي جوّه جملة: "تمام يا نولكس، موافق 12". بنقبلها بس لو
     // فيه طلب مفتوح بالرقم ده فعلاً — والرقم هو اللي بيختار الصف.
+    // نفي قبل كلمة الموافقة = رفض، مش موافقة: «مش موافق 1» مش «موافق 1».
+    // قاعدة أمان: الموافقة بتفتح فعل خطر عالي.
+    const NEGATED = /(?:^|\s)(مش|ما|مابت|لا|غير|not|never)\s+(موافق|موافقه|موافقة|رفض)\s*#?(\d{1,9})?/i;
+    if (NEGATED.test(text)) {
+      const idm = NEGATED.exec(text);
+      const wanted = idm && idm[3] ? Number(idm[3]) : null;
+      const pendingRow = wanted
+        ? db.get(`SELECT * FROM approvals WHERE chat_id = ? AND id = ? AND status = 'pending'`, [chatId, wanted])
+        : db.get(`SELECT * FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [chatId]);
+      if (pendingRow) {
+        let res = null;
+        try { res = approvals.decide(pendingRow.id, 'no', 'owner'); } catch (e) { logger.warn('approval decide failed: ' + e.message); }
+        if (res && res.ok) {
+          human.resolve(`approval:${pendingRow.id}`, 'no');
+          await channels.sendMessage(chatId, copy.chat.approvalRefused);
+          return { handled: 'approval_refused', approvalId: pendingRow.id };
+        }
+      }
+      await channels.sendMessage(chatId, copy.chat.approvalNone || 'مفيش طلب موافقة مستني ردك دلوقتي.');
+      return { handled: 'approval_negated', approvalId: pendingRow ? pendingRow.id : null };
+    }
     const inSentence = /(?:^|\s)(موافق|موافقه|موافقة|رفض)\s*#?(\d{1,9})(?=\s|$|[.!،,؟?])/i.exec(text);
     const approvalWord = inSentence
       || /^(موافق|موافقه|موافقة|رفض)\s*#?(\d{1,9})?$/i.exec(text);

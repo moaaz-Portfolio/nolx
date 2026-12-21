@@ -651,7 +651,7 @@ function createHandler({
           // طلب جديد بجد: بيستنى دوره. رد فوري بيقول كده، والشغل بيبدأ بعد
           // المهمة الحالية — مش بالتوازي ومش سكوت.
           if (!queuedRequests.has(String(chatId))) queuedRequests.set(String(chatId), []);
-          queuedRequests.get(String(chatId)).push({ chatId, text, userId, conversationId: conversation.id, casual, decision, role, chat });
+          queuedRequests.get(String(chatId)).push({ chatId, text, userId: user.id, conversationId: conversation.id, casual: decision.intent === 'chat', decision, role, chat });
           await channels.sendMessage(chatId, copy.chat.queuedBehind(running.id));
           return { handled: 'queued', taskId: running.id };
         }

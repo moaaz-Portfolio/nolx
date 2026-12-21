@@ -3701,6 +3701,24 @@ module.exports = {
     }
   });
 
+  await test('٣٠١. نوع الملف بيتبعت من امتداده: md وtxt نص، والصور والـpdf والـzip صح، والمجهول بس هو اللي octet-stream', async () => {
+    const { mimeFor } = require('../src/bot/whatsapp');
+    assert.strictEqual(mimeFor('souq-el-nil-plan.md'), 'text/markdown');
+    assert.strictEqual(mimeFor('PLAN.MD'), 'text/markdown', 'الامتداد بحروف كبيرة');
+    assert.strictEqual(mimeFor('notes.txt'), 'text/plain');
+    assert.strictEqual(mimeFor('data.csv'), 'text/csv');
+    assert.strictEqual(mimeFor('report.pdf'), 'application/pdf');
+    assert.strictEqual(mimeFor('sheet.xlsx'), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    assert.strictEqual(mimeFor('doc.docx'), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    assert.strictEqual(mimeFor('bundle.zip'), 'application/zip');
+    assert.strictEqual(mimeFor('shot.png'), 'image/png');
+    assert.strictEqual(mimeFor('photo.jpeg'), 'image/jpeg');
+    assert.strictEqual(mimeFor('noext'), 'application/octet-stream');
+    assert.strictEqual(mimeFor('weird.xyzzy'), 'application/octet-stream');
+    // ومسار كامل، مش اسم ملف بس
+    assert.strictEqual(mimeFor('/downloads/out/plan.md'), 'text/markdown');
+  });
+
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';

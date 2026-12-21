@@ -63,6 +63,31 @@ function shouldAnnounceConnected({ ready, openedAt, now, stableMs = READY_STABLE
   return Number(now) - Number(openedAt) >= Math.max(0, Number(stableMs) || 0);
 }
 
+// امتداد الملف بيحدد نوعه. قبل كده كل مستند كان بيطلع application/octet-stream،
+// فملف .md كان بيوصل على واتساب BIN ومالوش فتحة.
+const MIME_BY_EXT = {
+  '.md': 'text/markdown', '.markdown': 'text/markdown',
+  '.txt': 'text/plain', '.csv': 'text/csv', '.json': 'application/json',
+  '.html': 'text/html', '.xml': 'application/xml',
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.zip': 'application/zip',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
+  '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg',
+  '.mp4': 'video/mp4', '.mov': 'video/quicktime'
+};
+
+function mimeFor(filePath) {
+  const ext = path.extname(String(filePath || '')).toLowerCase();
+  return MIME_BY_EXT[ext] || 'application/octet-stream';
+}
+
+
 function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBlocked, onReady, onFatal, onLog, onGroupMessage, onModerated, onImageKicked, settings, messages, warnings, groups: groupApi, scope, socketFactory, imageGuard: guard, downloadMedia: downloadMediaOpt }) {
   const baileys = loadBaileys();
   const { jidNormalizedUser, normalizeMessageContent } = baileys;
@@ -965,7 +990,7 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
     const sent = await requireSock().sendMessage(jid, {
       document: buf,
       fileName: path.basename(filePath),
-      mimetype: 'application/octet-stream',
+      mimetype: mimeFor(filePath),
       caption: caption ? String(caption).slice(0, 1000) : undefined
     });
     if (sent && sent.key) remember(sent.key);
@@ -998,4 +1023,4 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
   };
 }
 
-module.exports = { createWhatsApp, isWhatsAppKey, chatKeyOf, jidOf, PREFIX, shouldAnnounceConnected, READY_STABLE_MS };
+module.exports = { createWhatsApp, mimeFor, MIME_BY_EXT, isWhatsAppKey, chatKeyOf, jidOf, PREFIX, shouldAnnounceConnected, READY_STABLE_MS };

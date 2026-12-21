@@ -348,7 +348,7 @@ async function main() {
     const expected = ['ask_user', 'browser_click', 'browser_close', 'browser_expect', 'browser_extract',
       'browser_fill_form', 'browser_open', 'browser_read', 'browser_screenshot', 'browser_scroll',
       'browser_select', 'browser_snapshot', 'browser_tabs', 'browser_type', 'browser_upload',
-      'browser_wait_for', 'list_files', 'view_image', 'read_document', 'plan', 'read_file', 'read_url', 'recall', 'remember',
+      'browser_wait_for', 'browser_download', 'list_files', 'view_image', 'read_document', 'plan', 'read_file', 'read_url', 'recall', 'remember',
       'run_command', 'run_python', 'schedule_task', 'site_login', 'web_search', 'write_file',
       'note_loop', 'close_loop', 'note_resume', 'start_job', 'job_status', 'sysinfo', 'whatsapp_group', 'check_image'];
     for (const name of expected) assert.ok(tools.has(name), `ناقصة أداة: ${name}`);

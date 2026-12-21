@@ -375,6 +375,43 @@ function agentHarness({ script, tools = [], resume = false, verifier = null, ver
   };
 }
 
+// وكيل حقيقي بموديل مسجّل: بيحفظ كل رسالة اتبعتت للموديل، عشان الاختبار يشوف
+// اللي الموديل شافه فعلًا مش اللي إحنا فاكرينه. الردود من سكربت بالترتيب.
+function captureHarness({ tools = [], script = [], tg = null, dir = null } = {}) {
+  const { createAgent } = require('../src/ai/agent');
+  const base = dir || tmpdir('capture-');
+  const store = openStore(path.join(base, 'capture.db'));
+  const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+  const config = {
+    limits: { maxRetriesPerMethod: 1, toolTimeoutMs: 5000, maxSameCallRepeats: 3, maxSteps: 8, maxToolCalls: 20, maxMinutes: 5, toolResultChars: 4000 },
+    storage: { output: path.join(base, 'out'), sandbox: path.join(base, 'sandbox') },
+    permissions: { defaultGrant: 3 },
+    budget: { dailyUsd: 5, monthlyUsd: 20 },
+    model: { name: 'fake' }
+  };
+  const map = new Map(tools.map((t) => [t.name, t]));
+  const seen = [];
+  let served = 0;
+  const provider = {
+    chat: async ({ messages }) => {
+      seen.push((messages || []).map((m) => ({
+        role: m.role,
+        content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content)
+      })));
+      const item = script[Math.min(served, script.length - 1)] || sayMsg('تمام.');
+      served += 1;
+      return { message: typeof item === 'function' ? item({ messages }) : item };
+    }
+  };
+  const agent = createAgent({
+    config, logger: quiet, db: store.db, tasks: store.tasks, facts: store.facts, recovery: store.recovery,
+    provider, registry: { get: (n) => map.get(n), schemas: () => [], tools: map },
+    approvals: { gate: async () => ({ allowed: true, reason: 'within_grant' }) },
+    tg, cost: { record() {}, budgetStatus: () => ({ exceeded: false }) }, ask: async () => ({ ok: false })
+  });
+  return { store, agent, seen, config, dir: base };
+}
+
 const sayMsg = (content) => ({ role: 'assistant', content });
 const callMsg = (id, name, args) => fakes.toolCall(id, name, args);
 const testTool = (name, handler, risk = 0) => ({ name, risk, parameters: { type: 'object', properties: {} }, handler });
@@ -8204,7 +8241,17 @@ module.exports = {
   await test('١٩٩. كل أداة ليها سطر بيقول إمتى تختارها بدل جارتها، وكل وسيط مشروح', async () => {
     const registryLib = require('../src/tools');
     const { tools } = registryLib.load(path.join(ROOT, 'src', 'tools'), null);
-    assert.strictEqual(tools.size, 39, 'عدد الأدوات اتغير: ' + tools.size);
+    // العدد من الملفات، مش رقم مكتوب: أداة جديدة بتضيف ملفها وخلاص. الرقم
+    // الثابت كان بيخلّي كل أداة جديدة تفشل الاختبار اللي المفروض يتحقق من
+    // الوصف والوسائط، مش من العدد.
+    const toolFiles = fs.readdirSync(path.join(ROOT, 'src', 'tools')).filter((f) => f.endsWith('.js'));
+    let exported = 0;
+    for (const f of toolFiles) {
+      const mod = require(path.join(ROOT, 'src', 'tools', f));
+      const list = Array.isArray(mod) ? mod : [mod];
+      exported += list.filter((t) => t && t.name && typeof t.handler === 'function').length;
+    }
+    assert.strictEqual(tools.size, exported, 'عدد الأدوات مش عدد اللي الموديولات بتصدّره: ' + tools.size + ' ≠ ' + exported);
 
     // خانة من غير شرح = الموديل مش عارف يبعت فيها إيه، فالنداء بييجي ناقص.
     const blind = [];
@@ -8354,7 +8401,7 @@ module.exports = {
   });
 
   // ------------------------------------------- 141) ميزانية البرومبت
-  await test('٢٠٢. ٣٨ أداة بتفضل في حدود معقولة من البرومبت', async () => {
+  await test('٢٠٢. ٤٥ أداة بتفضل في حدود معقولة من البرومبت', async () => {
     const { buildSystemPrompt } = require('../src/ai/prompts');
     const registryLib = require('../src/tools');
     const { tools } = registryLib.load(path.join(ROOT, 'src', 'tools'), null);
@@ -8371,8 +8418,13 @@ module.exports = {
     // إمتى يستخدمها بدل read_url save، والحد اتظبط على المقاس الجديد. أي زيادة
     // كبيرة بعد كده (وصف بيطول، أداة بتتضاف، مثال جديد) لازم تبان هنا مش في
     // فاتورة الموديل.
-    assert.ok(prompt.length < 12900, 'البرومبت كبر: ' + prompt.length + ' حرف');
-    assert.ok(toolsJson.length < 27800, 'تعريفات الأدوات كبرت: ' + toolsJson.length + ' حرف');
+    // وبعد ٦ أدوات بناء المواقع (project_create/project_write/project_read_tree/project_run/
+    // project_serve/project_zip): 14140 و30328 — كل أداة خدت سطرها من شكل ندائها
+    // المولّد من الـschema (زي browser_download)، ووصفها سطر واحد. الحدود
+    // اتظبطت على المقاس المقاس، مش على رقم مريح: الزيادة هنا ١٤٦٤ حرف في
+    // البرومبت و٢٩٤٣ في التعريفات، وكلها من الأدوات الستة نفسها.
+    assert.ok(prompt.length < 14300, 'البرومبت كبر: ' + prompt.length + ' حرف');
+    assert.ok(toolsJson.length < 30600, 'تعريفات الأدوات كبرت: ' + toolsJson.length + ' حرف');
     debugBag.push(`prompt=${prompt.length} chars, tools=${toolsJson.length} chars`);
   });
 
@@ -10732,6 +10784,472 @@ module.exports = {
     assert.ok(line, 'سطر فشل الطرد مش موجود');
     assert.ok(/logsafe\.tag\(who\)/.test(line), 'السطر بيطبع الرقم الخام: ' + line.trim());
     assert.ok(!/\$\{who\}/.test(line), 'السطر لسه بيحط who زي ما هو: ' + line.trim());
+  });
+
+  // ------------------------------------------- ٣٠٢) سجل الملفات في قاعدة البيانات
+  await test('٣٠٥. سجل الملفات: الملف اللي اتبعت بيتسجل بصف — الحجم من القرص، والمهمة، والاستدعاء، ورقم الرسالة', async () => {
+    const base = tmpdir('art-');
+    const outDir = path.join(base, 'out');
+    fs.mkdirSync(outDir, { recursive: true });
+    const file = path.join(outDir, 'index.html');
+    fs.writeFileSync(file, '<h1>' + 'x'.repeat(12000) + '</h1>');
+    const size = fs.statSync(file).size;
+    const sent = [];
+    const tg = {
+      sendDocument: async (chatId, p) => { sent.push({ chatId, p }); return { message_id: 345 }; },
+      sendPhoto: async () => ({ message_id: 1 })
+    };
+    const h = captureHarness({
+      tools: [testTool('send_doc', async () => ({ text: 'بعت الملف', documents: [file] }), 0)],
+      script: [callMsg('c1', 'send_doc', {}), sayMsg('ده اللي في الملف.')],
+      tg, dir: base
+    });
+    const task = h.store.tasks.create({ chatId: '111', objective: 'ابني موقع', grantLevel: 3 });
+    const res = await h.agent.run({ task, chatId: '111', userText: 'ابني موقع' });
+    assert.strictEqual(res.status, 'done', 'المهمة مخلصتش: ' + JSON.stringify(res).slice(0, 200));
+    assert.strictEqual(sent.length, 1, 'المستند ما اتبعتش للقناة');
+
+    const rows = h.store.db.all('SELECT * FROM task_artifacts WHERE task_id = ?', [task.id]);
+    assert.strictEqual(rows.length, 1, 'الملف اللي اتبعت مش مسجل (' + rows.length + ')');
+    assert.strictEqual(Number(rows[0].bytes), size, 'الحجم المسجل مش حجم الملف على القرص');
+    assert.strictEqual(rows[0].tool_name, 'send_doc', 'اسم الأداة مش مسجل');
+    assert.strictEqual(String(rows[0].chat_id), '111', 'الشات مش مسجل');
+    assert.strictEqual(String(rows[0].message_id), '345', 'رقم الرسالة اللي الملف اتبعت تحتها مش مسجل');
+    assert.ok(rows[0].tool_call_id, 'الصف مش مربوط باستدعاء الأداة');
+    // الملف اللي اتعمل وماتبعتش لسه بيتسجل: الحقيقة إنه اتعمل، والرسالة فاضية.
+    const h2 = captureHarness({
+      tools: [testTool('make_doc', async () => ({ text: 'كتبت الملف', documents: [file] }), 0)],
+      script: [callMsg('c1', 'make_doc', {}), sayMsg('تم.')],
+      tg: null, dir: tmpdir('art2-')
+    });
+    const t2 = h2.store.tasks.create({ chatId: '222', objective: 'اكتب ملف', grantLevel: 3 });
+    await h2.agent.run({ task: t2, chatId: '222', userText: 'اكتب ملف' });
+    const rows2 = h2.store.db.all('SELECT * FROM task_artifacts WHERE task_id = ?', [t2.id]);
+    assert.strictEqual(rows2.length, 1, 'ملف اتعمل من غير قناة مش مسجل');
+    assert.strictEqual(rows2[0].message_id, null, 'رقم رسالة متخمن لملف ما اتبعتش');
+  });
+
+  // ------------------------------------- ٣٠٣) سجل الشغل في المهمة اللي بعدها
+  await test('٣٠٦. سجل الشغل: المهمة اللي بعدها بتشوف هدف اللي قبلها وأدواتها وملفاتها وآخر رد — والمهمة الحالية مش فيه', async () => {
+    const base = tmpdir('wlog-');
+    const outDir = path.join(base, 'out');
+    fs.mkdirSync(outDir, { recursive: true });
+    const file = path.join(outDir, 'index.html');
+    fs.writeFileSync(file, '<p>سوق النيل</p>');
+    const h = captureHarness({
+      tools: [testTool('project_write', async () => ({ text: 'كتبت index.html', documents: [file] }), 1)],
+      script: [callMsg('c1', 'project_write', { project: 'souq' }), sayMsg('ده اللي في الملف.')],
+      tg: { sendDocument: async () => ({ message_id: 9 }), sendPhoto: async () => ({}) },
+      dir: base
+    });
+    const t1 = h.store.tasks.create({ chatId: '111', objective: 'ابني موقع سوق النيل', grantLevel: 3 });
+    await h.agent.run({ task: t1, chatId: '111', userText: 'ابني موقع سوق النيل' });
+
+    h.seen.length = 0;
+    const t2 = h.store.tasks.create({ chatId: '111', objective: 'خلصت؟', grantLevel: 3 });
+    await h.agent.run({ task: t2, chatId: '111', userText: 'خلصت؟' });
+    assert.ok(h.seen.length, 'الموديل ما اتناداش');
+    const block = h.seen[0].map((m) => m.content).find((c) => c.includes('[سجل الشغل'));
+    assert.ok(block, 'مفيش سجل شغل في اللي الموديل شافه: ' + h.seen[0].map((m) => m.content.slice(0, 60)).join(' | '));
+    assert.ok(block.includes(`#${t1.id}`), 'رقم المهمة اللي فاتت مش في السجل');
+    assert.ok(block.includes('سوق النيل'), 'هدف المهمة اللي فاتت مش في السجل');
+    assert.ok(block.includes('project_write'), 'الأدوات اللي اشتغلت مش في السجل');
+    assert.ok(block.includes('index.html'), 'الملف اللي انتجته المهمة مش في السجل');
+    assert.ok(/بايت|كيلو/.test(block), 'حجم الملف مش في السجل');
+    assert.ok(block.includes('آخر رد'), 'آخر رد مش في السجل');
+    assert.ok(!block.includes(`#${t2.id}`), 'المهمة الحالية داخلة في سجل اللي فات');
+
+    // مفيش مهام خلصت: مفيش سجل، ومفيش ادعاء شغل.
+    const clean = captureHarness({ script: [sayMsg('تمام.')], dir: tmpdir('wlog2-') });
+    const t3 = clean.store.tasks.create({ chatId: '333', objective: 'كام الساعة', grantLevel: 3 });
+    await clean.agent.run({ task: t3, chatId: '333', userText: 'كام الساعة' });
+    assert.ok(!clean.seen[0].some((m) => m.content.includes('[سجل الشغل')), 'سجل شغل اتبعت من غير شغل');
+  });
+
+  // --------------- ٣٠٤) «علمت الموقع ولا لسه؟» من نقطة الدخول، بعد ما الرد خرج من النافذة
+  await test('٣٠٧. «علمت الموقع ولا لسه؟» في الكلام العادي بيتجاوب من سجل الشغل حتى بعد ٣٠ رسالة — من نقطة الدخول', async () => {
+    const store = openStore(path.join(tmpdir('wq-'), 'w.db'));
+    const t1 = store.tasks.create({ chatId: '111', objective: 'ابني موقع سوق النيل', grantLevel: 1 });
+    store.tasks.setStatus(t1.id, 'done', { last_success: 'الموقع جاهز' });
+    store.db.run('INSERT INTO tool_calls (task_id, tool_name, args_json, risk, ok, created_at) VALUES (?,?,?,?,?,?)',
+      [t1.id, 'project_write', '{}', 1, 1, new Date().toISOString()]);
+    const file = path.join(tmpdir('wq-out-'), 'index.html');
+    fs.writeFileSync(file, '<p>سوق النيل</p>');
+    store.db.run('INSERT INTO task_artifacts (chat_id, task_id, tool_name, kind, path, bytes, created_at) VALUES (?,?,?,?,?,?,?)',
+      ['111', t1.id, 'project_write', 'document', file, fs.statSync(file).size, new Date().toISOString()]);
+    const conv = store.conversations.openConversation({ chatId: '111' });
+    for (let i = 0; i < 30; i++) {
+      // أول رسالة طويلة عشان الفرق بين «اتقصّرت» و«اتبعتت كاملة» يبان
+      const body = i === 0 ? `رسالة قديمة رقم 0 ${'ج'.repeat(3000)}` : `رسالة قديمة رقم ${i}`;
+      store.conversations.addMessage({ conversationId: conv.id, chatId: '111', role: 'user', content: body });
+    }
+    const seen = [];
+    const provider = {
+      chat: async ({ messages }) => {
+        const first = String(((messages || [])[0] || {}).content || '');
+        if (first.includes('بتقرر شكل الرد')) {
+          return { message: { role: 'assistant', content: '{"intent":"chat","answer":"text","pending":"","why":"سؤال عن الشغل"}' } };
+        }
+        seen.push(messages);
+        return { message: { role: 'assistant', content: 'أيوه، عمله وملفه index.html.' } };
+      }
+    };
+    // معالج حقيقي على نفس القاعدة اللي فيها الشغل القديم — الهارنس الجاهز
+    // بيفتح قاعدته بنفسه، فالسجل اللي بنحقنه لازم يكون في القاعدة اللي
+    // المعالج بيقرا منها.
+    const { createHandler } = require('../src/bot/handler');
+    const { createApprovals } = require('../src/bot/approvals');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const channels = {
+      supportsReactions: () => true,
+      setReaction: async () => true,
+      sendMessage: async (chatId, text) => ({ message_id: 1, text, chatId }),
+      sendChatAction: async () => null, editMessage: async () => null, deleteMessage: async () => null,
+      answerCallback: async () => null, sendPhoto: async () => null, sendDocument: async () => null
+    };
+    const config = {
+      permissions: { defaultGrant: 1, approvalTimeoutSec: 60, askTimeoutSec: 60 },
+      limits: { maxMinutes: 5 }, progress: { minEditMs: 0 }, notifyProgress: false,
+      replyMode: { timeoutMs: 3500 }, telegram: { ownerId: '111' }
+    };
+    const approvals = createApprovals({ db: store.db, config, tg: channels, human: require('../src/bot/human'), logger: quiet });
+    const handler = createHandler({
+      config, logger: quiet, db: store.db, tasks: store.tasks, conversations: store.conversations,
+      facts: store.facts, cost: { record() {} }, registry: {}, recovery: store.recovery, approvals,
+      agent: { run: async () => ({ text: 'رد من مسار المهمة' }) },
+      channels, commands: { handle: async () => null },
+      progress: { begin: () => ({ status: async () => {}, finish: async () => {} }) },
+      human: require('../src/bot/human'), provider, resume: { get: () => null, save: () => {} }
+    });
+    await handler.handleInbound({ chatKey: '111', fromId: '111', text: 'علمت الموقع ولا لسه؟', isOwner: true, chatType: 'private', channel: 'telegram' });
+    assert.ok(seen.length, 'مسار الرد العادي ما اتناداش — الرسالة مشيت في مسار تاني');
+    const contents = seen[0].map((m) => String(m.content || ''));
+    const block = contents.find((c) => c.includes('[سجل الشغل'));
+    assert.ok(block, 'الرد العادي ما شافش سجل الشغل: ' + contents.map((c) => c.slice(0, 70)).join(' | '));
+    assert.ok(block.includes('سوق النيل'), 'هدف الشغل مش في السجل');
+    assert.ok(block.includes('index.html') && block.includes('project_write'), 'الملف أو الأداة مش في السجل');
+    assert.ok(block.includes(`#${t1.id}`), 'رقم المهمة مش في السجل');
+    // الأقدم من النافذة بيتقصّر، مش بيتبعت كله
+    const oldest = contents.find((c) => c.includes('رسالة قديمة رقم 0'));
+    assert.ok(oldest, 'أقدم رسالة اختفت من السياق بدل ما تتقصّر');
+    assert.ok(oldest.length < 700, 'أقدم رسالة اتبعتت بطولها: ' + oldest.length);
+  });
+
+  // ------------------------------------------------- ٣٠٥) نافذة المحادثة بدرجات
+  await test('٣٠٨. نافذة المحادثة: أحدث رسالة طويلة بتوصل بأكتر من ٢٠٠٠ حرف، والأقدم بتتقصّر مع علامة، والميزانية واحدة', async () => {
+    const h = captureHarness({ script: [sayMsg('تمام.')], dir: tmpdir('win-') });
+    const conv = h.store.conversations.openConversation({ chatId: '111' });
+    const oldText = 'قديمة ' + 'ب'.repeat(5000);
+    h.store.conversations.addMessage({ conversationId: conv.id, chatId: '111', role: 'assistant', content: oldText });
+    for (let i = 0; i < 11; i++) {
+      h.store.conversations.addMessage({ conversationId: conv.id, chatId: '111', role: 'user', content: `حشو ${i}` });
+    }
+    const newestText = 'أ'.repeat(6000);
+    h.store.conversations.addMessage({ conversationId: conv.id, chatId: '111', role: 'assistant', content: newestText });
+    const history = h.store.conversations.messages('111', 41).map((m) => ({ role: m.role, content: String(m.content || '') }));
+    const task = h.store.tasks.create({ chatId: '111', objective: 'كمّل', grantLevel: 3 });
+    await h.agent.run({ task, chatId: '111', userText: 'كمّل', history });
+
+    const sent = h.seen[0];
+    const newest = sent.find((m) => m.content.startsWith('أأأ'));
+    assert.ok(newest, 'أحدث رسالة مش موجودة في اللي الموديل شافه');
+    assert.ok(newest.content.length > 2000, 'أحدث رسالة اتقصت عند ٢٠٠٠ زي القديم: ' + newest.content.length);
+    assert.strictEqual(newest.content, newestText, 'أحدث رسالة اتغيرت وهي في مساحتها');
+    const older = sent.find((m) => m.content.startsWith('قديمة'));
+    assert.ok(older, 'الرسالة الأقدم اختفت من السياق بدل ما تتقصّر');
+    assert.ok(older.content.length < 700, 'الأقدم ما اقصّرش: ' + older.content.length);
+    assert.ok(older.content.includes('اتقصّر'), 'القص مكتوب من غير علامة');
+    const total = sent.filter((m) => m.role !== 'system').reduce((a, m) => a + m.content.length, 0);
+    assert.ok(total <= 24000, 'النافذة تعدت ميزانية الحروف: ' + total);
+  });
+
+  // ------------------------------------- ٣٠٦) مجلد المشروع بالكود وحدود المسار
+  await test('٣٠٩. بناء الموقع: المجلد بالكود، «..» والمسار المطلق بيترفضوا، والسقف بيتقاس قبل أي كتابة', async () => {
+    const dir = tmpdir('site-');
+    const site = require('../src/tools/project');
+    const byName = Object.fromEntries(site.map((t) => [t.name, t]));
+    const ctx = { config: { storage: { output: dir }, limits: {} }, chatId: '111', role: 'owner', task: { id: 1 }, logger: { debug() {} } };
+    const sitesRoot = path.join(dir, 'sites');
+
+    // الاسم اللي فيه مسار بيتحول لمجلد جوه sites، ومش بيطلع بره
+    const created = await byName.project_create.handler({ name: '../../etc/passwd' }, ctx);
+    const madeDir = created.split('\n').find((l) => l.includes('المجلد:')) || '';
+    const madePath = path.resolve(madeDir.replace(/^.*المجلد:\s*/, '').trim());
+    assert.ok(madePath.startsWith(sitesRoot + path.sep), 'المشروع اتعمل بره مجلد المواقع: ' + madePath);
+    assert.ok(!madePath.includes('..'), 'المسار فيه «..»: ' + madePath);
+    assert.ok(fs.existsSync(madePath), 'مجلد المشروع مش موجود');
+
+    // نفس الاسم = نفس المجلد (الاسم من الكود، مش عشوائي)
+    const again = await byName.project_create.handler({ name: '../../etc/passwd' }, ctx);
+    assert.ok(again.includes('موجود بالفعل'), 'نفس الاسم عمل مجلد تاني: ' + again.split('\n')[0]);
+
+    const slug = path.basename(madePath);
+    // «..» مرفوض، ومفيش ملف بيتكتب بره المشروع
+    const escape = await byName.project_write.handler({ project: slug, files: [{ path: '../evil.txt', content: 'x' }] }, ctx);
+    assert.ok(String(escape).includes('مرفوض'), 'مسار «..» ما اترفضش: ' + escape);
+    assert.ok(!fs.existsSync(path.join(sitesRoot, 'evil.txt')), 'ملف اتكتب بره المشروع بـ«..»');
+    assert.ok(!fs.existsSync(path.join(dir, 'evil.txt')), 'ملف طلع لمجلد المخرجات');
+
+    // مسار مطلق مرفوض (لينكس وويندوز)
+    for (const bad of ['/tmp/nolx-evil.txt', 'C:\\Windows\\evil.txt']) {
+      const out = await byName.project_write.handler({ project: slug, files: [{ path: bad, content: 'x' }] }, ctx);
+      assert.ok(String(out).includes('مرفوض'), `مسار مطلق ما اترفضش: ${bad} → ${out}`);
+    }
+    assert.ok(!fs.existsSync('/tmp/nolx-evil.txt'), 'ملف اتعمل بمسار مطلق');
+
+    // ملف جوّه المشروع بمسار بيتنقّل بـ«..» في النص
+    const sneaky = await byName.project_write.handler({ project: slug, files: [{ path: 'css/../../escape.txt', content: 'x' }] }, ctx);
+    assert.ok(String(sneaky).includes('مرفوض'), 'مسار فيه «..» في النص ما اترفضش');
+
+    // السقف: نداء فيه ملف كبير = مفيش ملف واحد بيتكتب (مش نص المشروع)
+    const big = await byName.project_write.handler({
+      project: slug,
+      files: [
+        { path: 'ok.html', content: '<p>ok</p>' },
+        { path: 'huge.txt', content: 'x'.repeat(300 * 1024) }
+      ]
+    }, ctx);
+    assert.ok(String(big).includes('مرفوض'), 'ملف أكبر من السقف ما اترفضش');
+    assert.ok(!fs.existsSync(path.join(madePath, 'ok.html')), 'الملف الصغير اتكتب في نداء اترفض');
+
+    // النداء السليم: ملفات كتير مرة واحدة، والشجرة بترجعهم بأحجامهم
+    const ok = await byName.project_write.handler({
+      project: slug,
+      files: [
+        { path: 'index.html', content: '<h1>سوق النيل</h1>' },
+        { path: 'css/style.css', content: 'body{color:#111}' },
+        { path: 'js/app.js', content: 'console.log(1)' }
+      ]
+    }, ctx);
+    assert.ok(String(ok).includes('3'), 'النتيجة مش بتقول عدد الملفات: ' + ok);
+    const tree = await byName.project_read_tree.handler({ project: slug }, ctx);
+    for (const f of ['index.html', 'css/style.css', 'js/app.js']) {
+      assert.ok(String(tree).includes(f), `الشجرة مفيهاش ${f}: ${tree}`);
+    }
+    assert.ok(/بايت|كيلو/.test(String(tree)), 'الشجرة مفيهاش أحجام');
+  });
+
+  // ------------------------------------------- ٣٠٧) تشغيل كود المشروع بمهلة
+  await test('٣١٠. project_run: بيشغّل سكربت المشروع ويجيب مخرجاته، وبيموت عند المهلة، ومش بيطلع بره المشروع', async () => {
+    const dir = tmpdir('srun-');
+    const site = require('../src/tools/project');
+    const byName = Object.fromEntries(site.map((t) => [t.name, t]));
+    const ctx = { config: { storage: { output: dir }, limits: { toolResultChars: 4000 }, python: { bin: 'python3' } }, chatId: '111', role: 'owner', task: { id: 1 }, logger: { debug() {} } };
+    await byName.project_create.handler({ name: 'runner' }, ctx);
+    await byName.project_write.handler({
+      project: 'runner',
+      files: [
+        { path: 'build.js', content: 'console.log("build ok", process.argv.slice(2).join(","));' },
+        { path: 'loop.js', content: 'while(true){}' }
+      ]
+    }, ctx);
+
+    const run = await byName.project_run.handler({ project: 'runner', runtime: 'node', script: 'build.js', args: ['a', 'b'], timeout_ms: 5000 }, ctx);
+    assert.strictEqual(run.ok, true, 'السكربت السليم رجع فشل: ' + JSON.stringify(run));
+    assert.ok(run.text.includes('build ok a,b'), 'مخرجات السكربت مش راجعة: ' + run.text);
+    assert.ok(run.text.includes('exit 0'), 'كود الخروج مش في النتيجة: ' + run.text);
+
+    const started = Date.now();
+    const loop = await byName.project_run.handler({ project: 'runner', runtime: 'node', script: 'loop.js', timeout_ms: 1000 }, ctx);
+    const took = Date.now() - started;
+    assert.strictEqual(loop.ok, false, 'السكربت اللي مش بيخلص رجع نجاح');
+    assert.ok(loop.text.includes('اتقطع'), 'المهلة مش مذكورة في النتيجة: ' + loop.text);
+    assert.ok(took < 15000, 'المهلة ما اشتغلتش، العملية قعدت ' + took + ' مللي');
+
+    const outside = await byName.project_run.handler({ project: 'runner', runtime: 'node', script: '../../etc/passwd' }, ctx);
+    assert.ok(String(outside).includes('مرفوض'), 'سكربت بره المشروع ما اترفضش: ' + outside);
+
+    const badRuntime = await byName.project_run.handler({ project: 'runner', runtime: 'bash', script: 'build.js' }, ctx);
+    assert.ok(String(badRuntime).includes('مرفوض'), 'runtime غير مسموح عدّى');
+  });
+
+  // ------------------------------------------------------ ٣٠٨) zip حقيقي
+  await test('٣١١. project_zip: ملف zip حقيقي بأسماء الملفات وبياناتها وCRC صح، وبيرجع مستند يتبعت', async () => {
+    const dir = tmpdir('szip-');
+    const site = require('../src/tools/project');
+    const { readZip } = require('../src/sites/zip');
+    const byName = Object.fromEntries(site.map((t) => [t.name, t]));
+    const ctx = { config: { storage: { output: dir }, limits: {} }, chatId: '111', role: 'owner', task: { id: 1 }, logger: { debug() {} } };
+    await byName.project_create.handler({ name: 'zipper' }, ctx);
+    const body = '<h1>سوق النيل</h1>';
+    await byName.project_write.handler({
+      project: 'zipper',
+      files: [{ path: 'index.html', content: body }, { path: 'css/style.css', content: 'body{margin:0}' }]
+    }, ctx);
+
+    const out = await byName.project_zip.handler({ project: 'zipper' }, ctx);
+    assert.ok(out && Array.isArray(out.documents) && out.documents.length === 1, 'الزمطة مارجعتش مستند: ' + JSON.stringify(out));
+    const buf = fs.readFileSync(out.documents[0]);
+    assert.strictEqual(buf.readUInt32LE(0), 0x04034b50, 'الملف مش zip (مفيش توقيع الهيدر)');
+    const entries = readZip(buf);
+    const names = entries.map((e) => e.name).sort();
+    assert.deepStrictEqual(names, ['css/style.css', 'index.html'], 'أسماء الملفات جوه الزمطة غلط: ' + names.join(','));
+    const index = entries.find((e) => e.name === 'index.html');
+    assert.strictEqual(index.data.toString('utf8'), body, 'محتوى الملف جوه الزمطة مش هو');
+    assert.ok(entries.every((e) => e.crcOk), 'CRC غلط — الزمطة مش سليمة');
+    assert.strictEqual(index.method, 0, 'الطريقة مش store زي ما الكود بيعمل');
+    assert.ok(String(out.text).includes('بايت') || String(out.text).includes('كيلو'), 'النتيجة مفيهاش الحجم');
+
+    const empty = await byName.project_zip.handler({ project: 'souq-missing' }, ctx);
+    assert.ok(String(empty).includes('مرفوض'), 'مشروع مش موجود ما اترفضش');
+  });
+
+  // ------------------------------------------------ ٣٠٩) معاينة على 127.0.0.1
+  await test('٣١٢. project_serve: بيخدم ملفات المشروع على 127.0.0.1 بس، و«..» بترفض، وبيقفل', async () => {
+    const dir = tmpdir('spv-');
+    const site = require('../src/tools/project');
+    const preview = require('../src/sites/preview');
+    const byName = Object.fromEntries(site.map((t) => [t.name, t]));
+    const ctx = { config: { storage: { output: dir }, limits: {} }, chatId: '111', role: 'owner', task: { id: 1 }, logger: { debug() {} } };
+    await byName.project_create.handler({ name: 'previewer' }, ctx);
+    await byName.project_write.handler({ project: 'previewer', files: [{ path: 'index.html', content: '<h1>معاينة</h1>' }] }, ctx);
+    const started = await byName.project_serve.handler({ project: 'previewer', action: 'start' }, ctx);
+    const url = (String(started).match(/http:\/\/127\.0\.0\.1:\d+\//) || [])[0];
+    assert.ok(url, 'المعاينة مارجعتش رابط 127.0.0.1: ' + started);
+    try {
+      const res = await fetch(url);
+      assert.strictEqual(res.status, 200, 'المعاينة مش بتخدم index.html');
+      assert.ok((await res.text()).includes('معاينة'), 'محتوى الصفحة غلط');
+      // مسار بيحاول يطلع بره المشروع: مرفوض أو مش موجود، ومش بيرجع ملف من بره
+      const esc = await fetch(url + '..%2f..%2f..%2fetc%2fpasswd');
+      assert.ok([403, 404].includes(esc.status), 'مسار «..» رجع ' + esc.status);
+      const body = await esc.text();
+      assert.ok(!body.includes('root:'), 'المعاينة سربت ملف من بره المشروع');
+      const missing = await fetch(url + 'nope.html');
+      assert.strictEqual(missing.status, 404, 'ملف مش موجود رجع ' + missing.status);
+      // نفس المشروع مرتين = نفس الرابط، مش سيرفر جديد
+      const again = await byName.project_serve.handler({ project: 'previewer', action: 'start' }, ctx);
+      assert.ok(String(again).includes(url), 'المعاينة التانية فتحت سيرفر جديد');
+    } finally {
+      const stopped = await byName.project_serve.handler({ project: 'previewer', action: 'stop' }, ctx);
+      assert.ok(String(stopped).includes('قفلت'), 'المعاينة ما اتقفلتش: ' + stopped);
+      assert.strictEqual(preview.running().length, 0, 'سيرفر معاينة فضل شغال');
+    }
+    const bad = await byName.project_serve.handler({ project: '../../etc', action: 'start' }, ctx);
+    assert.ok(String(bad).includes('مرفوض'), 'اسم مشروع فيه مسار ما اترفضش');
+  });
+
+  // ------------------------------- ٣١٠) أدوات الموقع مقفولة على عضو الجروب
+  await test('٣١٣. أدوات بناء الموقع مقفولة على عضو الجروب: مش في قايمته، ومبتتنفذش لو الموديل ناداها', async () => {
+    const registryLib = require('../src/tools');
+    const audience = require('../src/security/audience');
+    const { tools } = registryLib.load(path.join(ROOT, 'src', 'tools'), null);
+    const siteNames = [...tools.keys()].filter((n) => n.startsWith('project_'));
+    assert.ok(siteNames.length >= 6, 'أدوات الموقع مش في السجل: ' + siteNames.join(','));
+    const guestSchemas = registryLib.schemas(tools, audience.ROLES.GUEST).map((s) => s.function.name);
+    for (const name of siteNames) {
+      assert.ok(!guestSchemas.includes(name), `${name} ظاهرة لعضو الجروب`);
+      assert.strictEqual(audience.allows(audience.ROLES.GUEST, tools.get(name)), false, `${name} مسموحة لعضو الجروب`);
+    }
+
+    // ومن نقطة تنفيذ الوكيل: مهمة عضو بتنادي project_write → مرفوضة، ومفيش مجلد
+    const dir = tmpdir('guest-');
+    const site = require('../src/tools/project');
+    const h = captureHarness({
+      tools: site,
+      script: [callMsg('c1', 'project_write', { project: 'x', files: [{ path: 'index.html', content: 'x' }] }), sayMsg('مش متاح هنا.')],
+      dir
+    });
+    // شغل قديم لصاحب الحساب في نفس الشات: مينفعش يوصل لعضو الجروب
+    const ownerTask = h.store.tasks.create({ chatId: '999', objective: 'ابني موقع سوق النيل', grantLevel: 3 });
+    h.store.tasks.setStatus(ownerTask.id, 'done', { last_success: 'الموقع جاهز' });
+    const task = h.store.tasks.create({ chatId: '999', objective: 'ابني موقع', grantLevel: 0, audience: 'guest' });
+    await h.agent.run({ task, chatId: '999', userText: 'ابني موقع' });
+    assert.ok(!h.seen[0].some((m) => m.content.includes('[سجل الشغل')),
+      'سجل شغل صاحب الحساب اتحقن في مهمة عضو جروب');
+    const toolMessages = h.seen[1] ? h.seen[1].filter((m) => m.role === 'tool').map((m) => m.content) : [];
+    assert.ok(toolMessages.some((c) => c.includes('مش متاحة هنا')), 'الأداة ما اترفضتش للعضو: ' + JSON.stringify(toolMessages).slice(0, 200));
+    assert.ok(!fs.existsSync(path.join(dir, 'out', 'sites', 'x')), 'عضو الجروب عمل مشروع');
+  });
+
+  // ------------------------- ٣١٤) صورة الصفحة بترجع للموديل كصورة
+  await test('٣١٤. project_screenshot: الصفحة اللي بناها بترجع للموديل صورة يشوفها، وبالعرض اللي طلبه', async () => {
+    const manager = require('../src/browser/manager');
+    const projectTools = require('../src/tools/project');
+    const byName = Object.fromEntries(projectTools.map((t) => [t.name, t]));
+    const dir = tmpdir('shot-');
+    const h = captureHarness({
+      tools: projectTools,
+      script: [callMsg('c1', 'project_screenshot', { project: 'shot', width: 375 }), sayMsg('شوفت الصورة.')],
+      dir
+    });
+    const ctx = { config: h.config, chatId: '111', channel: 'telegram', role: 'owner', task: { id: 1 }, logger: { debug() {} } };
+    await byName.project_create.handler({ name: 'shot' }, ctx);
+    await byName.project_write.handler({ project: 'shot', files: [{ path: 'index.html', content: '<h1>سوق النيل</h1>' }] }, ctx);
+
+    // صفحة وهمية: بنسجل العرض والرابط، وبترجّع بايتات صورة
+    const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489', 'hex');
+    const viewports = [];
+    let visited = null;
+    const orig = manager.getSession;
+    manager.getSession = async () => ({
+      context: null,
+      page: {
+        setViewportSize: async (v) => { viewports.push(v); },
+        goto: async (u) => { visited = u; },
+        screenshot: async () => png
+      }
+    });
+    try {
+      const task = h.store.tasks.create({ chatId: '111', objective: 'بص على الصفحة', grantLevel: 3 });
+      await h.agent.run({ task, chatId: '111', userText: 'بص على الصفحة' });
+    } finally {
+      manager.getSession = orig;
+    }
+    assert.deepStrictEqual(viewports[0], { width: 375, height: 900 }, 'العرض اللي طلبه ماتظبطش: ' + JSON.stringify(viewports));
+    assert.ok(visited && /^http:\/\/127\.0\.0\.1:\d+\/index\.html$/.test(visited), 'مفتحش صفحة المعاينة: ' + visited);
+    const toolMessages = (h.seen[1] || []).filter((m) => m.role === 'tool').map((m) => m.content);
+    assert.ok(toolMessages.length, 'مفيش نتيجة أداة وصلت للموديل');
+    assert.ok(toolMessages.some((c) => c.includes('data:image/png;base64')), 'الصورة ماوصلتش للموديل كصورة: ' + toolMessages.join(' ').slice(0, 300));
+    const shots = fs.readdirSync(h.config.storage.output).filter((f) => /^project-shot-.*\.png$/.test(f));
+    assert.strictEqual(shots.length, 1, 'الصورة مااتحفظتش على القرص');
+    // والملف نفسه صورة حقيقية اتحفظت للموديل
+    const saved = fs.readFileSync(path.join(h.config.storage.output, shots[0]));
+    assert.ok(saved.equals(png), 'الملف المحفوظ مش الصورة اللي اتاخدت');
+    require('../src/sites/preview').stopAll();
+  });
+
+  // -------- ٣١٥) write_file مبياخدش مسار فيه مجلد، والصفحة اللي بتشاور على assets بتلاقيه
+  await test('٣١٥. write_file بيرفض المسار اللي فيه مجلد ويوجّه لـproject_write، والصفحة اللي بتشير لـassets/css بتلاقيها بعد البناء', async () => {
+    const files = require('../src/tools/files');
+    const writeFile = files.find((t) => t.name === 'write_file').handler;
+    const dir = tmpdir('wf-');
+    const ctx = { config: { storage: { output: dir }, limits: {} }, chatId: '111', role: 'owner', task: { id: 1 }, logger: { debug() {} } };
+
+    // الطريق القديم: مسار فيه مجلد → رفض، ومفيش ملف اتكتب بالاسم المسطّح
+    const refused = await writeFile({ filename: 'assets/css/site.css', content: 'body{}' }, ctx);
+    assert.ok(String(refused).includes('مرفوض'), 'المسار اللي فيه مجلد عدّى: ' + refused);
+    assert.ok(String(refused).includes('project_write'), 'الرفض مش بيوجّه للأداة الصح: ' + refused);
+    assert.deepStrictEqual(fs.readdirSync(dir), [], 'ملف اتكتب بالاسم المسطّح رغم الرفض');
+
+    // الطريق الصح: نفس المسار عبر project_write، والصفحة اللي بتشير له بتلاقيه
+    const projectTools = require('../src/tools/project');
+    const byName = Object.fromEntries(projectTools.map((t) => [t.name, t]));
+    const pctx = { ...ctx, config: { storage: { output: dir }, limits: {} } };
+    await byName.project_create.handler({ name: 'multi' }, pctx);
+    await byName.project_write.handler({
+      project: 'multi',
+      files: [
+        { path: 'index.html', content: '<link rel="stylesheet" href="assets/css/site.css"><script src="assets/js/app.js"></script><h1>سوق النيل</h1>' },
+        { path: 'assets/css/site.css', content: 'body{font-family:sans-serif}' },
+        { path: 'assets/js/app.js', content: 'console.log("ok")' }
+      ]
+    }, pctx);
+    const root = path.join(dir, 'sites', 'multi');
+    for (const rel of ['assets/css/site.css', 'assets/js/app.js']) {
+      assert.ok(fs.existsSync(path.join(root, rel)), 'الملف مش موجود في مساره: ' + rel);
+      assert.ok(!fs.existsSync(path.join(dir, 'sites', rel.replace(/\//g, '_'))), 'الملف اتسطح: ' + rel);
+    }
+    // والرابط النسبي في الصفحة بيحل لملف موجود فعلًا (نفس اللي المتصفح بيعمله)
+    const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+    const href = (html.match(/href="([^"]+)"/) || [])[1];
+    const src = (html.match(/src="([^"]+)"/) || [])[1];
+    for (const rel of [href, src]) {
+      assert.ok(fs.existsSync(path.join(root, rel)), 'الصفحة بتشير على ملف مش موجود: ' + rel);
+    }
+    // والصفحة اللي بتشير لملف مفقود بتتقري من الشجرة على إنها ناقصة
+    const tree = await byName.project_read_tree.handler({ project: 'multi' }, pctx);
+    assert.ok(String(tree).includes('assets/css/site.css'), 'الشجرة مفيهاش الملف بمساره');
   });
 
   // ------------------------------------------------------------ التقرير

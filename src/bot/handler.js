@@ -20,6 +20,9 @@ const audience = require('../security/audience');
 // برومبت الكلام العادي: الهوية ومكان الشات جواه، مش في نص تاني. الرد على
 // «اسمك إيه» بيمشي من المسار ده، فمن غيره الموديل بيرد بهويته الأصلية.
 const { buildChatPrompt } = require('../ai/prompts');
+// نافذة المحادثة وسجل الشغل: اللي الموديل بيشوفه من اللي حصل فعلًا، مبني من
+// الصفوف مش من نص بيتقص.
+const { windowHistory, workLog } = require('../ai/context');
 
 // كلمات الموافقة ضيقة بالقصد: "تمام" و"ok" كلام حشو، ومينفعش يبقوا موافقة
 // على فلوس أو إرسال باسمه أو حذف. الموافقة كلمة واحدة صريحة + رقم الطلب.
@@ -735,17 +738,27 @@ function createHandler({
   async function replyChat({ chatId, text, conversationId, chat = null, role = audience.ROLES.OWNER }) {
     let history = [];
     try {
-      const recent = conversations.messages(chatId, 21);
-      history = recent.slice(0, Math.max(0, recent.length - 1))
-        .map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '').slice(0, 2000) }))
-        .filter((m) => m.content)
-        .slice(-20);
+      const recent = conversations.messages(chatId, 41);
+      history = windowHistory(recent.slice(0, Math.max(0, recent.length - 1)));
     } catch (err) { logger.debug('chat history load failed', err.message); }
+    // الرد العادي كمان بيشوف سجل الشغل: «خلصت؟» و«علمت الموقع ولا لسه؟» غالبًا
+    // كلام مش مهمة، وكانوا بيتجاوبوا من آخر ٢٠ رسالة مقصوصة — يعني البوت
+    // بينسى شغل عمله بنفسه قبلها بدقايق.
+    // سجل الشغل لصاحب الحساب بس: عضو الجروب مش من حقه يشوف شغل صاحب الحساب.
+    let work = null;
+    if (role !== audience.ROLES.GUEST) {
+      try { work = workLog(db, { chatId }); } catch (err) { logger.debug('work log failed', err.message); }
+    }
     let said = '';
     try {
       if (provider && typeof provider.chat === 'function') {
         const res = await provider.chat({
-          messages: [{ role: 'system', content: buildChatPrompt({ chat, role }) }, ...history, { role: 'user', content: text }],
+          messages: [
+            { role: 'system', content: buildChatPrompt({ chat, role }) },
+            ...history,
+            ...(work ? [{ role: 'system', content: work }] : []),
+            { role: 'user', content: text }
+          ],
           tools: [], maxTokens: 300, temperature: 0.4
         });
         if (cost && res && res.usage) cost.record({ usage: res.usage, model: config.model && config.model.name });
@@ -792,13 +805,14 @@ function createHandler({
     // رسالة حالة واحدة للمهمة دي. كل خطوة بتعدّلها، والرد النهائي بيروح لوحده
     // في الآخر، فالمخرج النهائي رسالة واحدة.
     const reporter = progress.begin(chatId);
-    // آخر ٢٠ رسالة قبل الحالية، عشان البوت يفتكر اللي قبله
+    // آخر الرسايل قبل الحالية. القطع مش هنا: النافذة بدرجات في ai/context
+    // (الأحدث مساحته أكبر، والأقدم بيتقصّر)، والسجل بيجي من قاعدة البيانات.
     let history = [];
     try {
-      const recent = conversations.messages(chatId, 21);
+      const recent = conversations.messages(chatId, 41);
       history = recent.slice(0, Math.max(0, recent.length - 1))
-        .map((m) => ({ role: m.role, content: m.content }))
-        .slice(-20);
+        .map((m) => ({ role: m.role, content: String(m.content || '') }))
+        .filter((m) => m.content);
     } catch (err) { logger.debug('history load failed', err.message); }
     const task = tasks.create({
       chatId, userId, conversationId, objective: text,

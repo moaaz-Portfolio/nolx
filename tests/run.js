@@ -7907,6 +7907,30 @@ module.exports = {
       const plain = await bot.receiveFile(tg, { ...msg, message_id: 990003 }, '');
       assert.ok(fs.existsSync(written[0]), 'صورة عادية اتمسحت');
       assert.ok(String(plain).includes('صورة') || String(plain).includes('الصورة'), 'رد الصورة العادية غريب: ' + plain);
+
+      // ٤) الكابشن بيفضل مع الصورة المرفوضة: الصورة بتتمسح، والكلام اللي
+      //    كتبه معاها بيوصل للموديل. قبل كده كان بيترمي والبوت يرد «مفيش نص».
+      written.length = 0;
+      bot.__setImageGuardForTest({ check: async () => ({ level: 'porn', action: 'kick', reasons: [], scores: {} }) });
+      const blockedWithCaption = await bot.receiveFile(tg, { ...msg, message_id: 990004 }, 'شوف الصورة دي');
+      assert.ok(!fs.existsSync(written[0]), 'الصورة المرفوضة فضلت على القرص');
+      assert.ok(String(blockedWithCaption).includes('شوف الصورة دي'), 'الكابشن اتشال مع الصورة المرفوضة: ' + blockedWithCaption);
+      assert.ok(!/مفيش نص|ابعت النص/.test(String(blockedWithCaption)), 'الرد بيقول مفيش نص والكابشن كان موجود: ' + blockedWithCaption);
+
+      // ٥) صورة من غير كابشن: السطر بيقول إن الصورة هي الرسالة، مش إن مفيش حاجة
+      //    وصلت — ده اللي بيمنع رد «ابعت النص تاني».
+      written.length = 0;
+      bot.__setImageGuardForTest({ check: async () => ({ level: null, action: 'none', reasons: [], scores: {} }) });
+      const noCaption = await bot.receiveFile(tg, { ...msg, message_id: 990005 }, '');
+      assert.ok(String(noCaption).includes('الصورة دي هي الرسالة'), 'السطر اللي بيقول إن الصورة هي الرسالة مش موجود: ' + noCaption);
+      assert.ok(String(noCaption).includes('ورد على اللي فيها'), 'السطر مش بيطلب رد على اللي في الصورة: ' + noCaption);
+      assert.ok(!/مفيش نص|ابعت النص/.test(String(noCaption)), 'الرد بيقول مفيش نص في حالة صورة بس: ' + noCaption);
+
+      // ٦) صورة معاها كابشن: السطر بيقول إن الكابشن هو الطلب.
+      written.length = 0;
+      const withCaption = await bot.receiveFile(tg, { ...msg, message_id: 990006 }, 'شوف دي');
+      assert.ok(String(withCaption).includes('الكابشن اللي فوق هو الطلب'), 'السطر اللي بيقول إن الكابشن هو الطلب مش موجود: ' + withCaption);
+      assert.ok(String(withCaption).includes('شوف دي'), 'الكابشن ما وصلش مع الصورة العادية: ' + withCaption);
     } finally {
       bot.__setImageGuardForTest(null);
       for (const f of written) { try { fs.unlinkSync(f); } catch (_) {} }

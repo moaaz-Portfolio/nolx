@@ -103,22 +103,29 @@ async function receiveFile(tg, msg, caption) {
       // بالسترينجين القديمين كانت دايمًا false، فكل صورة تيليجرام كانت بتعدي
       // للموديل زي ما هي — ولا حذف ولا بلاغ — والسويت كانت خضرا لأن كل
       // التيستات كانت بتنادي decide() على طول ومحدش دخل من هنا.
+      // الصورة المرفوضة بتتمسح، والكلام اللي كتبه معاها بيفضل. قبل كده
+      // الـcaption كان بيترمي في الحالتين دول، فالبوت كان بيرد «مفيش نص
+      // وصل» على رسالة هو نفسه شاف كلامها.
       if (verdict.action === 'kick') {
         deleteQuietly(dest);
-        return copy.model.imageBlocked({ level: verdict.level });
+        const head = caption ? `${caption}\n` : '';
+        return `${head}${copy.model.imageBlocked({ level: verdict.level })}`;
       }
-      if (verdict.action === 'skip-minor') return copy.model.imageSkippedMinor();
+      if (verdict.action === 'skip-minor') {
+        const head = caption ? `${caption}\n` : '';
+        return `${head}${copy.model.imageSkippedMinor()}`;
+      }
       if (verdict.action === 'warn') {
         const head = caption ? `${caption}\n` : '';
-        return `${head}${copy.model.imageSuggestive()}\n${copy.model.fileSavedPhoto({ rel, bytes: got.bytes })}`;
+        return `${head}${copy.model.imageSuggestive()}\n${copy.model.fileSavedPhoto({ rel, bytes: got.bytes, caption: !!caption })}`;
       }
       if (verdict.error) {
         const head = caption ? `${caption}\n` : '';
-        return `${head}${copy.model.imageCheckFailed({ reason: verdict.error })}\n${copy.model.fileSavedPhoto({ rel, bytes: got.bytes })}`;
+        return `${head}${copy.model.imageCheckFailed({ reason: verdict.error })}\n${copy.model.fileSavedPhoto({ rel, bytes: got.bytes, caption: !!caption })}`;
       }
     }
     const note = isPhoto
-      ? copy.model.fileSavedPhoto({ rel, bytes: got.bytes })
+      ? copy.model.fileSavedPhoto({ rel, bytes: got.bytes, caption: !!caption })
       : copy.model.fileSavedDoc({ rel, bytes: got.bytes });
     return caption ? `${caption}\n${note}` : note;
   } catch (err) {

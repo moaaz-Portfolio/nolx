@@ -6609,6 +6609,76 @@ module.exports = {
     assert.strictEqual(allowedDistance('منك'), 0, 'تلات حروف لازم تبقى مطابقة بالظبط');
   });
 
+  await test('١٩٥. فلتر الصور: طبقة الصورة كلها بتمسك اللي NudeNet بيسيبه، وحدودها مقاسة', async () => {
+    const { createImageGuard, decide } = require('../src/security/image-guard');
+
+    // ١) الطبقة الأولى لوحدها: عضو مكشوف ومفيش أي إشارة من طبقة الصورة.
+    const partsOnly = decide({
+      max: { porn: 0.01, hentai: 0.0, sexy: 0.01, neutral: 0.9, drawings: 0.0 },
+      exposed: [{ class: 'FEMALE_BREAST_EXPOSED', score: 0.64, view: 'center' }]
+    });
+    assert.strictEqual(partsOnly.level, 'nude', 'الجزء المكشوف ما اتمسكش');
+    assert.strictEqual(partsOnly.action, 'delete');
+
+    // ٢) الحالة اللي NudeNet بيرجع فيها فاضي خالص: صورة عريانة كاملة قاست
+    //    porn ٠.٨٨ على الكادر و٠.٩٣ على القص. لازم تتمسك من طبقة الصورة.
+    const artNude = decide({
+      max: { porn: 0.933, hentai: 0.03, sexy: 0.032, neutral: 0.005, drawings: 0.0 },
+      exposed: []
+    });
+    assert.strictEqual(artNude.level, 'porn', 'عريانة كاملة وNudeNet فاضي: لازم طبقة الصورة تمسكها');
+    assert.strictEqual(artNude.action, 'delete');
+
+    // ٣) لانجيري: porn ٠.٥٤٧ + sexy ٠.٤٤٣ = ٠.٩٩، بتتمسك بالمجموع مش بـ porn لوحده.
+    const lingerie = decide({
+      max: { porn: 0.547, hentai: 0.003, sexy: 0.443, neutral: 0.006, drawings: 0.001 },
+      exposed: []
+    });
+    assert.strictEqual(lingerie.level, 'porn', 'اللانجيري الواضح ما اتمسكش');
+
+    // ٤) إشارة مثير لوحدها: بلاغ لصاحبه، مش مسح.
+    const suggestive = decide({
+      max: { porn: 0.037, hentai: 0.517, sexy: 0.002, neutral: 0.011, drawings: 0.433 },
+      exposed: []
+    });
+    assert.strictEqual(suggestive.level, 'suggestive');
+    assert.strictEqual(suggestive.action, 'notify');
+
+    // ٥) صوره العادية: عيلة ٠.٠٠٢، أكل ٠.٠٠١، ورسمة بوتيتشيلي ٠.٢٠٤ مجموع.
+    for (const [name, max] of Object.entries({
+      family: { porn: 0, hentai: 0, sexy: 0.002, neutral: 0.998, drawings: 0 },
+      food: { porn: 0, hentai: 0.001, sexy: 0, neutral: 0.947, drawings: 0.052 },
+      painting: { porn: 0.001, hentai: 0.197, sexy: 0.006, neutral: 0.282, drawings: 0.515 },
+      statue: { porn: 0.203, hentai: 0.119, sexy: 0.052, neutral: 0.591, drawings: 0.035 }
+    })) {
+      const v = decide({ max, exposed: [] });
+      assert.strictEqual(v.level, null, `صورة عادية اتمسكت: ${name}`);
+    }
+
+    // ٦) الوصلة نفسها: البوابة لازم تسأل الطبقة التانية. النتيجة دي NudeNet
+    //    بيرجع فيها فاضي، فلو البوابة بتقرر من الطبقة الأولى بس هترجع none.
+    const stub = async () => ({
+      max: { porn: 0.888, hentai: 0.037, sexy: 0.047, neutral: 0.028, drawings: 0.0 },
+      exposed: [],
+      ms: 5
+    });
+    const guard = createImageGuard({ scorer: stub });
+    const verdict = await guard.check('/tmp/whatever.jpg');
+    assert.strictEqual(verdict.level, 'porn', 'البوابة ما سألتش طبقة الصورة كلها');
+    assert.strictEqual(verdict.action, 'delete');
+
+    // ٧) الحدود قابلة للتعديل ومحدش بيعديها بالغلط: نفس النتيجة بحد أعلى بتبقى مثير.
+    const strict = createImageGuard({ scorer: stub, config: { imageGuard: { thresholds: { porn: 0.95, sexualSum: 0.999 } } } });
+    const strictVerdict = await strict.check('/tmp/whatever.jpg');
+    assert.notStrictEqual(strictVerdict.action, 'delete', 'الحد الأعلى ما اتحترمش');
+
+    // ٨) فشل العامل مش سبب لمسح صورة حد.
+    const broken = createImageGuard({ scorer: async () => { throw new Error('العامل وقع'); } });
+    const brokenVerdict = await broken.check('/tmp/whatever.jpg');
+    assert.strictEqual(brokenVerdict.action, 'none');
+    assert.ok(brokenVerdict.error, 'الفشل لازم يبان في النتيجة');
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

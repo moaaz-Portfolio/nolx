@@ -338,6 +338,21 @@ function load() {
       timeoutMs: num(env.PYTHON_TIMEOUT_MS, 60000),
       maxOutputChars: num(env.PYTHON_MAX_OUTPUT, 8000)
     },
+    // فلتر الصور: طبقة الأجزاء المكشوفة (NudeNet) + طبقة الصورة كلها (nsfw).
+    // الحدود مش تخمين — كل رقم مقاس على صور حقيقية في docs/IMAGE-FILTER.md.
+    imageGuard: {
+      enabled: env.IMAGE_GUARD !== '0',
+      pythonBin: env.PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3'),
+      modelPath: path.resolve(ROOT, env.IMAGE_GUARD_NSFW_MODEL || 'models/nsfw_mobilenet_v2_140.tflite'),
+      timeoutMs: num(env.IMAGE_GUARD_TIMEOUT_MS, 20000),
+      thresholds: {
+        exposed: num(env.IMAGE_GUARD_EXPOSED, 0.55),
+        porn: num(env.IMAGE_GUARD_PORN, 0.6),
+        sexualSum: num(env.IMAGE_GUARD_SEXUAL_SUM, 0.9),
+        sexy: num(env.IMAGE_GUARD_SEXY, 0.5),
+        hentai: num(env.IMAGE_GUARD_HENTAI, 0.5)
+      }
+    },
     // متابعة من البوت نفسه: رسالة واحدة في التشغيل، وبفترة طويلة بينها وبين اللي قبلها.
     nudge: {
       enabled: env.NUDGE_ENABLED !== '0',

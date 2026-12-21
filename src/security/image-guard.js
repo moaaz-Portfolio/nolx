@@ -1,0 +1,200 @@
+'use strict';
+// فلتر الصور: طبقتين مستقلتين، والبوت بيمسك لو أي واحدة عدّت حدها.
+//
+//  ١) طبقة الأجزاء المكشوفة — NudeNet 320n. بتقول "فيه عضو مكشوف" وبتحدده.
+//  ٢) طبقة الصورة كلها — موديل nsfw (porn / sexy / hentai / drawings / neutral).
+//     دي اللي بتمسك اللي الطبقة الأولى بتسيبه: لانجيري، صور فنية، لقطات مقرّبة.
+//
+// الأرقام اللي اختارت الحدود موجودة في docs/IMAGE-FILTER.md، وكلها مقاسة على
+// صور حقيقية مش تخمين.
+const path = require('path');
+const { spawn } = require('child_process');
+
+// حدود القرار. أي تعديل هنا لازم يعدّي على tests/image-guard.js.
+const DEFAULTS = {
+  // درجة الجزء المكشوف اللي بعدها بنقول عُري. NudeNet بيرجّع حاجات بدرجات
+  // واطية كتير (٠.٣ و٠.٤ على وشوش وصدور متغطية)، فالقرار مش على أي نتيجة.
+  exposed: 0.55,
+  // porn لوحده كفاية من ٠.٦. صورة عريانة كاملة قاست ٠.٨٨-٠.٩٣.
+  porn: 0.6,
+  // ولا مجموع الإشارات الجنسية (porn + hentai + sexy) من ٠.٩.
+  sexualSum: 0.9,
+  // إشارة "مثير" لوحدها: مش مسح، بلاغ لصاحبه بس.
+  sexy: 0.5,
+  hentai: 0.5
+};
+
+function num(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+// القرار من الأرقام بس. مفصولة عن التشغيل عشان تتختبر من غير موديلات.
+function decide(result, thresholds = DEFAULTS) {
+  const t = { ...DEFAULTS, ...(thresholds || {}) };
+  const max = (result && result.max) || {};
+  const exposed = (result && result.exposed) || [];
+  const reasons = [];
+
+  const worst = exposed
+    .filter((d) => num(d.score) >= t.exposed)
+    .sort((a, b) => num(b.score) - num(a.score))[0];
+  if (worst) reasons.push({ layer: 'parts', why: worst.class, score: num(worst.score) });
+
+  const porn = num(max.porn);
+  const hentai = num(max.hentai);
+  const sexy = num(max.sexy);
+  const sum = porn + hentai + sexy;
+  if (porn >= t.porn) reasons.push({ layer: 'whole', why: 'porn', score: porn });
+  else if (sum >= t.sexualSum) reasons.push({ layer: 'whole', why: 'sexual-sum', score: Number(sum.toFixed(4)) });
+
+  const level = reasons.some((r) => r.why !== 'sexual-sum' && r.layer === 'parts')
+    ? 'nude'
+    : (reasons.length ? 'porn' : null);
+  if (level) return { level, action: 'delete', reasons, scores: { porn, hentai, sexy, sum: Number(sum.toFixed(4)) } };
+
+  if (sexy >= t.sexy || hentai >= t.hentai) {
+    return {
+      level: 'suggestive',
+      action: 'notify',
+      reasons: [{ layer: 'whole', why: sexy >= t.sexy ? 'sexy' : 'hentai', score: Math.max(sexy, hentai) }],
+      scores: { porn, hentai, sexy, sum: Number(sum.toFixed(4)) }
+    };
+  }
+
+  return { level: null, action: 'none', reasons: [], scores: { porn, hentai, sexy, sum: Number(sum.toFixed(4)) } };
+}
+
+// عامل بايثون واحد طويل العمر. تحميل الموديلات بيحصل مرة واحدة، والفحص
+// نفسه بيتنفذ على نفس العملية (٤٠-١٥٠ مللي للصورة).
+function createWorker({ pythonBin, scriptPath, modelPath, timeoutMs = 20000, logger = null } = {}) {
+  const bin = pythonBin || process.env.PYTHON_BIN || 'python3';
+  const script = scriptPath || path.join(__dirname, '..', '..', 'scripts', 'image-guard.py');
+  let child = null;
+  let buf = '';
+  let seq = 0;
+  let ready = null;
+  let restarts = 0;
+  const pending = new Map();
+
+  function failAll(err) {
+    for (const [, p] of pending) p.reject(err);
+    pending.clear();
+  }
+
+  function start() {
+    if (ready) return ready;
+    ready = new Promise((resolve, reject) => {
+      const env = { ...process.env };
+      if (modelPath) env.IMAGE_GUARD_NSFW_MODEL = modelPath;
+      child = spawn(bin, [script], { stdio: ['pipe', 'pipe', 'pipe'], env });
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error('عامل فحص الصور ماردّش في الوقت'));
+        try { child.kill('SIGKILL'); } catch (_) {}
+      }, timeoutMs);
+
+      child.stdout.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        let idx;
+        while ((idx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line) continue;
+          let msg;
+          try { msg = JSON.parse(line); } catch (_) { continue; }
+          if (msg.ready) {
+            if (!settled) { settled = true; clearTimeout(timer); resolve(true); }
+            continue;
+          }
+          if (msg.ok === false && !msg.id) {
+            if (!settled) { settled = true; clearTimeout(timer); reject(new Error(msg.error || 'عامل فحص الصور فشل')); }
+            continue;
+          }
+          const p = pending.get(msg.id);
+          if (p) {
+            pending.delete(msg.id);
+            if (msg.ok) p.resolve(msg);
+            else p.reject(new Error(msg.error || 'فحص فشل'));
+          }
+        }
+      });
+
+      let stderr = '';
+      child.stderr.on('data', (c) => { stderr += c.toString('utf8'); if (stderr.length > 4000) stderr = stderr.slice(-2000); });
+
+      child.on('error', (err) => {
+        if (!settled) { settled = true; clearTimeout(timer); reject(err); }
+        failAll(err);
+      });
+      child.on('exit', (code) => {
+        child = null;
+        ready = null;
+        buf = '';
+        const err = new Error(`عامل فحص الصور وقف (${code}) ${stderr.slice(-300)}`);
+        failAll(err);
+        if (logger) logger.warn({ code }, 'image-guard worker exited');
+      });
+    });
+    return ready;
+  }
+
+  async function check(filePath) {
+    await start();
+    const id = ++seq;
+    const payload = JSON.stringify({ id, path: filePath }) + '\n';
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error('فحص الصورة خد وقت أطول من المسموح'));
+      }, timeoutMs);
+      pending.set(id, {
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); }
+      });
+      child.stdin.write(payload);
+    });
+  }
+
+  function stop() {
+    if (!child) return;
+    try { child.stdin.write(JSON.stringify({ stop: true }) + '\n'); } catch (_) {}
+    try { child.kill('SIGTERM'); } catch (_) {}
+    child = null;
+    ready = null;
+  }
+
+  return { check, stop, get restarts() { return restarts; } };
+}
+
+// الواجهة اللي البوت بينادي عليها. scorer ممكن يتحقن في الاختبارات.
+function createImageGuard({ config = {}, logger = null, scorer = null } = {}) {
+  const cfg = config.imageGuard || config.image_guard || {};
+  const thresholds = { ...DEFAULTS, ...(cfg.thresholds || {}) };
+  const worker = scorer ? null : createWorker({
+    pythonBin: cfg.pythonBin,
+    scriptPath: cfg.scriptPath,
+    modelPath: cfg.modelPath,
+    timeoutMs: cfg.timeoutMs,
+    logger
+  });
+  const run = scorer || ((p) => worker.check(p));
+
+  async function check(filePath, opts = {}) {
+    if (cfg.enabled === false) return { level: null, action: 'none', skipped: 'مقفول' };
+    try {
+      const res = await run(filePath);
+      return { ...decide(res, thresholds), raw: { max: res.max, exposed: res.exposed, ms: res.ms } };
+    } catch (err) {
+      // فشل الفحص مش سبب لمسح صورة حد. بنقول لصاحبه إن فيه صورة اتخطت.
+      if (logger) logger.warn({ err: err.message }, 'image-guard check failed');
+      return { level: null, action: 'none', error: err.message };
+    }
+  }
+
+  return { check, decide: (r) => decide(r, thresholds), thresholds, stop: () => worker && worker.stop() };
+}
+
+module.exports = { createImageGuard, decide, DEFAULTS };

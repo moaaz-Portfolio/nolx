@@ -37,6 +37,14 @@ jobs:
           node-version: '22'
       - name: install deps
         run: npm install --omit=dev --no-audit --no-fund
+      - name: install image filter
+        # فلتر الصور: NudeNet (أجزاء مكشوفة) + موديل nsfw (الصورة كلها).
+        # بايثون موجود على الـrunner، والموديلات محلية بعد الخطوة دي.
+        # numpy مثبّت <2 لأن tflite-runtime مبني على 1.x.
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check \
+            "numpy<2" "opencv-python-headless==4.10.0.84" nudenet onnxruntime pillow tflite-runtime
+          bash scripts/fetch-image-model.sh
       - name: install browser
         # النسخة مثبتة على نفس نسخة playwright في package.json: لو patchright
         # نزل كروم أحدث، كل أدوات المتصفح بتتكسر في نفس اليوم

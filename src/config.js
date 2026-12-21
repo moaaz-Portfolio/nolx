@@ -331,6 +331,9 @@ function load() {
       db: path.resolve(ROOT, env.DB_PATH || 'storage/agent.db'),
       logs: path.resolve(ROOT, env.LOG_DIR || 'logs'),
       output: path.resolve(ROOT, env.OUTPUT_DIR || 'output'),
+      // المشاريع المبنية لازم تعيش بين التشغيلات: الحالة المحفوظة هي data
+      // وprofiles وwa-auth بس، فأي حاجة تحت output بتضيع مع أول إعادة تشغيل.
+      sites: path.resolve(ROOT, env.SITES_DIR || 'data/sites'),
       sandbox: path.resolve(ROOT, env.SANDBOX_DIR || 'output/sandbox')
     },
     python: {

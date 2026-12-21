@@ -3886,6 +3886,16 @@ module.exports = {
     assert.strictEqual(settle.allowResend, false, 'نهاية المهمة لازم تمنع إعادة الإرسال: ' + JSON.stringify(settle));
   });
 
+  await test('٣١٦. مجلد المواقع تحت data/ مش تحت output/ — وإلا المشروع بيضيع مع أول إعادة تشغيل', async () => {
+    const store = require('../src/sites/store');
+    const cfg = require('../src/config').load({ env: {}, argv: [] });
+    assert.ok(/data[\\/]sites$/.test(String(cfg.storage.sites)), 'مجلد المواقع مش تحت data: ' + cfg.storage.sites);
+    // ومع إعداد صريح، الجذر هو اللي في الإعداد
+    assert.strictEqual(store.sitesRoot({ storage: { sites: '/tmp/x/sites', output: '/tmp/x/output', db: '/tmp/x/data/a.db' } }), '/tmp/x/sites');
+    // ولو مفيش sites صريح: جنب قاعدة البيانات، مش جنب المخرجات
+    assert.strictEqual(store.sitesRoot({ storage: { output: '/tmp/x/output', db: '/tmp/x/data/a.db' } }), '/tmp/x/data/sites');
+  });
+
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';

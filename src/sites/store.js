@@ -41,6 +41,10 @@ function slugOf(name) {
 }
 
 function sitesRoot(config) {
+  // تحت data/ (اللي بيتحفظ مع الحالة)، مش تحت output/ اللي بيضيع مع كل
+  // تشغيل. الاختبارات اللي مابتمررش storage.sites بترجع لـoutput/sites.
+  if (config && config.storage && config.storage.sites) return config.storage.sites;
+  if (config && config.storage && config.storage.db) return path.join(path.dirname(config.storage.db), 'sites');
   return path.join(config.storage.output, 'sites');
 }
 

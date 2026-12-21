@@ -65,6 +65,21 @@ function normalizeMessage(msg) {
   return out;
 }
 
+// الأخطاء المؤقتة: الموديل مشغول أو المزود بيقول «جرّب تاني». دي مش عيب في
+// الطلب، ودليلها إن نفس الطلب بينجح على موديل تاني. قبل كده الانتقال للموديل
+// اللي بعده كان مشروط بالـ429 بس، فـ503 كان بيرمي والبوت يسكت والموديل
+// الاحتياطي موجود وما بيتندهش (رن 50763844628، ٢١ ديسمبر: ٣.٨-فلاش 503
+// والبوت مش بيرد، و٣.١-فلاش-لايت رد في ١٥ قرار ورا بعض).
+// الأخطاء الدائمة (مفتاح غلط، 400، موديل مش موجود) مش بتلف على السلسلة:
+// مفيش موديل هينجح فيها، واللف بيدفن السبب الحقيقي.
+const TRANSIENT_STATUS = new Set([429, 500, 502, 503, 504]);
+
+function isTransientModelError(err) {
+  if (!err) return false;
+  if (TRANSIENT_STATUS.has(Number(err.status))) return true;
+  return classifyError(err) === 'rate_limit';
+}
+
 function createProvider(config, logger) {
   const base = String(config.model.baseUrl || '').replace(/\/+$/, '');
   // لو المزود رفض صورة مرة، مش بنحاول نبعت صور تاني في نفس التشغيل.
@@ -177,9 +192,8 @@ function createProvider(config, logger) {
 
       if (result.ok) break;
       lastError = result.error || new Error('فشل الاتصال بالموديل');
-      const cls = classifyError(lastError);
       const nextModel = ladder[hop + 1];
-      if (cls === 'rate_limit' && nextModel) {
+      if (isTransientModelError(lastError) && nextModel) {
         logger.warn(`provider: ${ladder[hop]} وقف (${String(lastError.message).slice(0, 80)}) — بحول على ${nextModel}`);
         modelIndex = hop + 1;
         continue;
@@ -197,8 +211,17 @@ function createProvider(config, logger) {
     const choice = json && json.choices && json.choices[0];
     if (!choice || !choice.message) throw new Error('رد الموديل فاضي أو مش مفهوم');
     const message = normalizeMessage(choice.message);
+    // الموديل اللي رد فعلًا، مش اللي طلبناه: لو السلسلة نزلت على احتياطي،
+    // اللوج والرد لازم يقولوا كده بدل ما يفضل الاسم الأول معلّق على كل حاجة.
+    const answeredBy = String(body.model || '');
+    if (answeredBy && answeredBy !== ladder[0]) {
+      logger.warn(`provider: الرد جاي من ${answeredBy} (الأساسي ${ladder[0]})`);
+    } else {
+      logger.info(`provider: الرد جاي من ${answeredBy}`);
+    }
     return {
       message,
+      model: answeredBy,
       usage: json.usage || null,
       raw: json,
       finishReason: choice.finish_reason || null,

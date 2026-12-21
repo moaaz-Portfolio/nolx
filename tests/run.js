@@ -7907,6 +7907,78 @@ module.exports = {
   });
 
 
+  await test('٢٣٢. الموديل الأساسي 503 بيروح على الاحتياطي، والرد بيقول مين رد فعلًا', async () => {
+    const http = require('http');
+    const { createProvider } = require('../src/ai/provider');
+    const calls = [];
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => { body += d; });
+      req.on('end', () => {
+        let model = '';
+        try { model = JSON.parse(body).model; } catch (_) {}
+        calls.push(model);
+        if (model === 'primary-x') {
+          res.writeHead(503, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 503, message: 'high demand', status: 'UNAVAILABLE' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'من الاحتياطي' } }] }));
+      });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const warnings = [];
+    const logger = { info() {}, warn: (m) => warnings.push(String(m)), error() {}, debug() {} };
+    try {
+      const provider = createProvider({
+        model: { name: 'primary-x', fallbacks: ['fallback-y'], baseUrl: base, apiKey: 'k', temperature: 0, timeoutMs: 5000 }
+      }, logger);
+      const out = await provider.chat({ messages: [{ role: 'user', content: 'قول تمام' }] });
+      assert.strictEqual(String(out.message.content), 'من الاحتياطي', 'الرد مجاش من الاحتياطي: ' + JSON.stringify(out.message));
+      assert.strictEqual(out.model, 'fallback-y', 'الرد مش بيقول مين رد فعلًا: ' + out.model);
+      assert.ok(calls.includes('primary-x') && calls.includes('fallback-y'), 'السلسلة ما اتمشّتش: ' + JSON.stringify(calls));
+      assert.ok(warnings.some((w) => /بحول على fallback-y/.test(w)), 'مفيش تحويل مسجّل في اللوج: ' + JSON.stringify(warnings));
+      assert.ok(warnings.some((w) => /الرد جاي من fallback-y/.test(w)), 'اللوج مش بيقول مين رد فعلًا: ' + JSON.stringify(warnings));
+    } finally {
+      try { server.close(); } catch (_) {}
+    }
+  });
+
+  await test('٢٣٣. خطأ دائم على الأساسي بيرمي ومبيجربش الاحتياطي', async () => {
+    const http = require('http');
+    const { createProvider } = require('../src/ai/provider');
+    const calls = [];
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => { body += d; });
+      req.on('end', () => {
+        let model = '';
+        try { model = JSON.parse(body).model; } catch (_) {}
+        calls.push(model);
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 400, message: 'API key not valid', status: 'INVALID_ARGUMENT' } }));
+      });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const logger = { info() {}, warn() {}, error() {}, debug() {} };
+    try {
+      const provider = createProvider({
+        model: { name: 'primary-x', fallbacks: ['fallback-y'], baseUrl: base, apiKey: 'k', temperature: 0, timeoutMs: 5000 }
+      }, logger);
+      await assert.rejects(
+        () => provider.chat({ messages: [{ role: 'user', content: 'قول تمام' }] }),
+        (err) => /400/.test(String(err && err.message)),
+        'خطأ دائم عدّى من غير ما يرمي'
+      );
+      assert.ok(!calls.includes('fallback-y'), 'خطأ دائم لَفّ على السلسلة: ' + JSON.stringify(calls));
+    } finally {
+      try { server.close(); } catch (_) {}
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

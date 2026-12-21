@@ -237,7 +237,9 @@ async function main() {
       return Number((row && row.m) || 0);
     } catch (_) { return 0; }
   };
-  let windowStart = maxCallId();
+  // بداية النافذة: من أول الشغل. بتتقدم لما خطوة تخلص في التشغيل ده، فالشغل
+  // اللي بيرجع بعد مقاطعة بيلاقي استدعاءات الخطوات اللي خلصت قبله.
+  let windowStart = 0;
   for (let i = Number(job.step_index) || 0; i < steps.length; i++) {
     if (i >= stepCap) {
       const why = `الخطوات عدّت الحد (${stepCap}).`;
@@ -302,6 +304,9 @@ async function main() {
         db.close();
         process.exit(0);
       }
+      // والنافذة بتتقدم للخطوة اللي خلصت: الخطوة الجاية تقدر تستشهد بيها،
+      // ومحاولة اتقطعت في خطوة قبل كده تفضل بره النافذة.
+      windowStart = windowEnd;
       lastText = String(res.text || '').trim();
       continue;
     }

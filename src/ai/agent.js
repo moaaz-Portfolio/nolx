@@ -13,7 +13,7 @@ const { looksLikeInstructionDump, isCasual, sanitizeHistory, NEUTRAL, looksLikeR
 const { createLedger, checkClaims, checkMoney, stripCitations, stripAmounts, stripClaims, stripClaimTexts } = require('./evidence');
 // مراجع الرد: موديل بيقرا الرد وسجل الاستدعاءات، والسجل بيحكم. لو مفيش موديل
 // بيرد، الحكم بيرجع لقايمة الصيغ في evidence.js (fallback معلن).
-const { worthChecking, reviewDraft } = require('./verifier');
+const { worthChecking, reviewDraft, unbackedNumbers } = require('./verifier');
 const copy = require('../bot/copy');
 
 // رسالة واحدة قصيرة عند الإيقاف. من غير أي كلام زيادة.
@@ -618,6 +618,14 @@ function createAgent(deps) {
         // بتشتغل بس لما الرد فيه رقم أو صيغة ادعاء، فالرد القصير العادي مجاني.
         let claimCheck = { verified: [], unverified: [] };
         let moneyCheck = { unsourced: [] };
+        // أرضية الأرقام: كل رقم في الرد مش مسنود لكلامه ولا لاستدعاء ناجح
+        // بيتشال، سواء المراجع اشتغل ولا لأ، وسواء كان الرقم مبلغ بكلمة عملة
+        // ولا رقم عادي. دي حاجة واحدة مينفعش تتخطى — مش حلقة في سلسلة.
+        const digitFloor = unbackedNumbers({ draft, userText, ledger: evidence });
+        if (!worthChecking(draft, evidence) && digitFloor.length) {
+          // البوابة اتقفلت لكن فيه رقم مش مسنود: الأرضية لوحدها بتحكم.
+          moneyCheck = { unsourced: digitFloor };
+        }
         if (worthChecking(draft, evidence)) {
           const review = await reviewDraft({ provider, draft, userText, ledger: evidence, logger });
           if (review) {
@@ -634,7 +642,8 @@ function createAgent(deps) {
             moneyCheck = {
               unsourced: [...new Set([
                 ...review.report.amounts.filter((a) => !a.proven).map((a) => a.value),
-                ...floor.unsourced
+                ...floor.unsourced,
+                ...digitFloor
               ])]
             };
             tasks.appendStep(task.id, {
@@ -646,7 +655,9 @@ function createAgent(deps) {
             // مفيش مراجعة (موديل مش متاح أو ردّه مش مفهوم): قايمة الصيغ هي
             // الحكم. دي fallback، مش مسار منتج.
             claimCheck = checkClaims({ draft, ledger: evidence });
-            moneyCheck = checkMoney({ draft, userText, ledger: evidence });
+            moneyCheck = {
+              unsourced: [...new Set([...checkMoney({ draft, userText, ledger: evidence }).unsourced, ...digitFloor])]
+            };
           }
         }
         // قرارات الحاجزين بتتجمع قبل أي خروج من الرد. حاجز مايقفلش الطريق على

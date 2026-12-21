@@ -2366,7 +2366,15 @@ module.exports = {
         }
         return { role: 'assistant', content: 'لقيت ٣ مصادر.' };
       }
-      if (hasTool) return { role: 'assistant', content: 'سجلته وهيمشي في الخلفية.' };
+      if (hasTool) {
+        // الخطوة اللي فيها countStep بتعمل استدعاء الخطة الأول؛ الفعل الجانبي
+        // بتاع sideEffect لازم يحصل بعدها، مش يتخطى.
+        if (opts.countStep && opts.sideEffect && isStep1 && !seen.sideWrote) {
+          seen.sideWrote = true;
+          return fakes.toolCall('w2', 'write_file', { filename: 'side.txt', content: 'اتكتب مرة واحدة' });
+        }
+        return { role: 'assistant', content: 'سجلته وهيمشي في الخلفية.' };
+      }
       // الشغل بيبدأ من الرسالة الأخيرة بس — رسالة تانية بعدها تاريخها فيه
       // نفس الطلب، ومش عايزينها تفتح شغل جديد.
       const lastUser = [...messages].reverse().find((m) => m.role === 'user');
@@ -2423,7 +2431,7 @@ module.exports = {
 
   await test('٧٣. شغل اتقتل في النص: بيكمل من الخطوة اللي بعدها، ومبيعيدش الفعل اللي حصل', async () => {
     const tg = await fakes.startFakeTelegram();
-    const { router, seen } = jobRouter({ hangStep2: true, sideEffect: true });
+    const { router, seen } = jobRouter({ hangStep2: true, sideEffect: true, countStep: true });
     const model = await fakes.startFakeModel([router]);
     const dbFile = path.join(tmpdir('job-crash-'), 'j.db');
     const env = jobEnv(tg, model, dbFile, { JOBS_HEARTBEAT_STALE_MIN: '0' });
@@ -7335,6 +7343,27 @@ module.exports = {
       assert.ok(!String(res.text).includes(invented), 'السعر المخترع وصل لصاحبه: ' + res.text);
       assert.ok(!/2,300,000/.test(String(res.text)), 'رقم السعر المخترع وصل: ' + res.text);
       assert.ok(!/تم إرسال/.test(String(res.text)), 'ادعاء الإرسال غير المثبت وصل: ' + res.text);
+    } finally { h.close(); }
+  });
+
+  await test('١٣٨. بحث رجع فاضي والرد فيه أرقام من دماغ البوت: الأرقام مبتوصلش', async () => {
+    // نفس عيب حاجز الادعاءات في توبيس تاني: البحث بيرجع مفيش نتائج، والرد
+    // بيدّي أرقام (٢٤ جيجا، ٣٠ ساعة) من غير أي مصدر. مفيش كلمة عملة، فحاجز
+    // الفلوس القديم ماكانش بيشوفها.
+    const search = testTool('web_search', async () => 'مفيش نتائج للبحث: مفيش مصادر.', 0);
+    const draft = 'أرخص خدمة لقيتها Vast.ai: 24 جيجا VRAM بسعر معقول، وفي Kaggle 30 ساعة مجانية في الأسبوع.';
+    const h = agentHarness({
+      tools: [search],
+      script: [callMsg('t1', 'web_search', { query: 'ارخص خدمة سحابية GPU' }), sayMsg(draft), sayMsg(draft), sayMsg(draft)],
+      verifierDown: true
+    });
+    try {
+      const res = await h.run('اعمل سيرش عميق شوفلي خدمة سحابية رخيصة');
+      assert.ok(!/24/.test(String(res.text)) && !/30/.test(String(res.text)), 'أرقام من غير مصدر وصلت: ' + res.text);
+      assert.ok(!/Vast\.ai|Kaggle/.test(String(res.text)), 'تفاصيل من دماغ الموديل وصلت: ' + res.text);
+      const copy = require('../src/bot/copy');
+      const honest = String(res.text).includes(copy.agent.noEvidence) || String(res.text).includes(copy.agent.noSource) || String(res.text).includes('مش قادر أتأكد');
+      assert.ok(honest, 'لازم يقول الحقيقة بدل الأرقام: ' + res.text);
     } finally { h.close(); }
   });
 

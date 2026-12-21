@@ -380,10 +380,16 @@ function rebuild(text, keep) {
   return kept.join('\n').trim();
 }
 
-// بنشيل الجملة اللي فيها مبلغ من غير دليل، وبنسيب باقي الرد.
+// بنشيل الجملة اللي فيها رقم من غير دليل، وبنسيب باقي الرد. الرقم بيتقارن
+// كرقم كامل (مش جزء من رقم أطول)، وبكلمة عملة أو من غيرها — نفس اللي اتقرر
+// إنه مش مسنود.
 function stripAmounts(text, amounts) {
-  const keys = new Set(amounts);
-  return rebuild(text, (sentence) => !moneyAmounts(sentence).some((a) => keys.has(a)));
+  const keys = new Set((amounts || []).map((a) => amountKey(a)).filter(Boolean));
+  if (!keys.size) return String(text == null ? '' : text).trim();
+  return rebuild(text, (sentence) => {
+    if (moneyAmounts(sentence).some((a) => keys.has(a))) return false;
+    return ![...numberTokens(sentence)].some((t) => keys.has(t));
+  });
 }
 
 // وبنشيل كمان جملة الادعاء من غير دليل، مش الرد كله.

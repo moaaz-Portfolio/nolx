@@ -54,7 +54,10 @@ function ledgerDigest(ledger, limit = 12) {
 function unbackedNumbers({ draft, userText, ledger }) {
   const mine = numberTokens(userText || '');
   const out = [];
-  for (const key of numberTokens(draft)) {
+  // رقم في أول السطر (١. / 2) / -) ترقيم قايمة، مش ادعاء. وعلامة الاستدعاء
+  // [[#2]] رقمها داخلي، مش رقم في الكلام.
+  const clean = stripCitations(String(draft == null ? '' : draft)).replace(/^[ \t]*\d+[.)\-]\s+/gm, '');
+  for (const key of numberTokens(clean)) {
     if (mine.has(key)) continue;
     const hit = ledger.ok().some((e) => moneyEvidence(e).has(key) || textHasNumber(e.text, key));
     if (!hit) out.push(key);

@@ -291,7 +291,7 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
           if (seen.size > 500) seen.delete(seen.values().next().value);
         }
 
-        const text = textOf(msg);
+        let text = textOf(msg);
 
         // ٢) الجروب: مفيش موديل ومفيش رد من هنا. الأمر بيروح لمسار أوامر
         // الجروب، وهو اللي بيقرا رقم اللي كتب قبل أي حاجة.
@@ -402,6 +402,15 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
         }
 
         try { await sock.readMessages([key]); } catch (_) {}
+        // صورة في الخاص: بتتنزّل وبتتفحص بنفس الفلتر ونفس السياسة. الخاص
+        // مابيمسحش على «مثير» — الصورة بتفضل وبتوصل للموديل مع الملاحظة.
+        // قبل كده صور الخاص ما كانتش بتتفحص أصلاً ولا بتوصل.
+        const privContent = normalizeMessageContent(msg.message) || {};
+        const privImage = privContent.imageMessage || null;
+        if (privImage) {
+          const note2 = await receivePrivateImage({ msg, jid: chatKey, key, caption: text });
+          text = text ? `${text}\n${note2}` : note2;
+        }
         if (onInbound) {
           await onInbound({
             chatKey, fromId: jidOf(chatKey), text, channel: 'whatsapp',
@@ -415,6 +424,63 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
       } catch (err) {
         logger.error('واتساب: فشل تجهيز رسالة داخلة —', err.message);
       }
+    }
+  }
+
+  // صورة في الشات الخاص: نفس التنزيل ونفس الفلتر ونفس السياسة، والفرق إن
+  // الخاص مابيمسحش على «مثير» — الصورة بتفضل وبتوصل للموديل مع الملاحظة.
+  // إباحي في الخاص بيتمسح برضه (السياسة: مسح في كل مكان).
+  async function receivePrivateImage({ msg, jid, key, caption = '' }) {
+    let dest = null;
+    try {
+      const buf = await downloadMedia(msg);
+      const name = `wa-${(key && key.id) || Date.now()}.jpg`;
+      dest = path.join(config.storage.sandbox, name);
+      fs.mkdirSync(config.storage.sandbox, { recursive: true });
+      fs.writeFileSync(dest, buf);
+      const rel = path.relative(config.storage.output, dest).split(path.sep).join('/');
+      const verdict = await imageGuard.check(dest, { chatJid: jid, senderJid: jid });
+      const report = async (action, removed) => {
+        if (!onModerated) return;
+        try {
+          await onModerated({
+            kind: 'image',
+            groupJid: jid,
+            senderJid: jid,
+            senderNumber: chatScope.bareNumber(jid),
+            senderName: msg.pushName || null,
+            senderIsOwner: true,
+            level: verdict.level || null,
+            action,
+            removed: !!removed,
+            reasons: verdict.reasons || null,
+            scores: verdict.scores || null,
+            error: verdict.error || null,
+            ts: Date.now()
+          });
+        } catch (err) { logger.warn('واتساب: بلاغ صورة الخاص ما وصلش —', err && err.message); }
+      };
+      if (verdict.action === 'kick') {
+        let removed = false;
+        try {
+          await sock.sendMessage(jid, { delete: { remoteJid: jid, id: key && key.id, fromMe: false, participant: jid } });
+          removed = true;
+        } catch (err) { logger.warn('واتساب: مسح صورة الخاص فشل —', err && err.message); }
+        try { fs.unlinkSync(dest); } catch (_) {}
+        note('wa.image.private_blocked', `${chatScope.bareNumber(jid) || jid} ${verdict.level || ''}`);
+        await report('kick', removed);
+        return copy.model.imageBlocked({ level: verdict.level || '' });
+      }
+      if (verdict.action === 'warn') {
+        await report('warn', false);
+        return `${copy.model.imageSuggestive()}\n${copy.model.fileSavedPhoto({ rel, bytes: buf.length, caption: !!caption })}`;
+      }
+      if (verdict.action === 'skip-minor') return copy.model.imageSkippedMinor();
+      if (verdict.error) return `${copy.model.imageCheckFailed({ reason: verdict.error })}\n${copy.model.fileSavedPhoto({ rel, bytes: buf.length, caption: !!caption })}`;
+      return copy.model.fileSavedPhoto({ rel, bytes: buf.length, caption: !!caption });
+    } catch (err) {
+      logger.warn('واتساب: صورة الخاص فشلت —', err && err.message);
+      return copy.model.imageCheckFailed({ reason: err && err.message });
     }
   }
 

@@ -90,7 +90,8 @@ module.exports = {
       `الصورة: ${args.path}`,
       `الطبقة ١ — أجزاء مكشوفة (NudeNet): ${worstPart ? `${pct(worstPart.score)} — ${worstPart.class}` : 'مفيش جزء مكشوف فوق الحد'}`,
       `الطبقة ٢ — الصورة كلها: porn ${pct(max.porn)}، sexy ${pct(max.sexy)}، hentai ${pct(max.hentai)}، drawings ${pct(max.drawings)}، neutral ${pct(max.neutral)}`,
-      `مجموع الإشارات الجنسية (porn + sexy + hentai): ${pct(scores.sum)}`,
+      `مجموع العُري (porn + hentai + أعلى جزء مكشوف): ${pct(scores.sum)}`,
+      `درجة مثير (لوحدها، مش داخلة في مجموع العُري): ${pct(scores.sexy)}`,
       `القرار: ${decision}${verdict.level ? ` (المستوى: ${verdict.level})` : ''}`,
       `الحدود اللي القرار اتحسب بيها: أجزاء ${pct((ctx.imageGuard && ctx.imageGuard.thresholds && ctx.imageGuard.thresholds.exposed) || 0.55)}، porn ${pct((ctx.imageGuard && ctx.imageGuard.thresholds && ctx.imageGuard.thresholds.porn) || 0.6)}، مجموع ${pct((ctx.imageGuard && ctx.imageGuard.thresholds && ctx.imageGuard.thresholds.sexualSum) || 0.9)}، مثير ${pct((ctx.imageGuard && ctx.imageGuard.thresholds && ctx.imageGuard.thresholds.sexy) || 0.5)}`
     ];

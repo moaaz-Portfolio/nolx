@@ -139,7 +139,7 @@ const chat = {
   askPrefix: (question) => `❓ ${question}`,
   // فلتر الصور لما ياخد إجراء: القرار والسبب والأرقام والطبقة اللي قررت.
   // ده لصاحب الحساب بس — الشات التاني بياخد سطر عام من غيره أرقام.
-  imageFilterAction: ({ action = '', level = '', scores = null, reasons = [] } = {}) => {
+  imageFilterAction: ({ action = '', level = '', scores = null, reasons = [], inGroup = false, removed = null } = {}) => {
     const what = action === 'warn'
       ? 'مسحت الصورة دي: خادشة للحياء.'
       : (level === 'nude' ? 'مسحت الصورة دي ومنعتها: فيها أجزاء مكشوفة.' : 'مسحت الصورة دي ومنعتها: الفلتر شافها إباحية.');
@@ -147,7 +147,12 @@ const chat = {
       ? ` الدرجات: إباحي ${Number(scores.porn || 0).toFixed(2)}، مثير ${Number(scores.sexy || 0).toFixed(2)}، هنتاي ${Number(scores.hentai || 0).toFixed(2)}.`
       : '';
     const layer = decidedBy(reasons);
-    return `🚫 ${what}${sc}${layer ? ` ${layer}` : ''}`;
+    // نتيجة المسح من الشات نفسه. «اتشالت» بتتقال بس لما الرسالة اتمسحت فعلًا؛
+    // لو البوت مش أدمن أو تليجرام رفض، بنقول الحقيقة.
+    const where = inGroup
+      ? (removed === true ? ' اتمسحت من الجروب.' : (removed === false ? ' مش قادر أمسحها من الجروب (مش أدمن، أو تليجرام رفض).' : ''))
+      : (removed === true ? ' اتمسحت من الشات.' : '');
+    return `🚫 ${what}${where}${sc}${layer ? ` ${layer}` : ''}`;
   }
 };
 
@@ -505,9 +510,14 @@ const services = {
   groupWarnRemoved: ({ name = '', count = 3, limit = 3 } = {}) => `${name} وصل ${count} من ${limit} تحذيرات، فطردته.`,
   // سطر الفلتر اللي بيشوفه الجروب كله: القرار بس. مفيش أرقام ولا طبقات —
   // دي لصاحب الحساب في الخاص.
-  imageRemovedNotice: ({ name = '', kicked = false } = {}) => (kicked
+  // السطر ده بيتقال للجروب. «اتشالت» بتتقال بس لما الرسالة اتمسحت فعلًا من
+  // الشات؛ لو مش قادرين نمسحها (مش أدمن، أو تليجرام/واتساب رفض) بنقول الحقيقة
+  // اللي حصلت: الصورة مش هتتبعت للبوت. كلام غلط في جروب أسوأ من السكوت.
+  imageRemovedNotice: ({ name = '', kicked = false, removed = true } = {}) => (kicked
     ? `${name || 'عضو'} خرج من الجروب، وصورته اتشالت — مخالفة قواعد الصور.`
-    : `صورة ${name || 'عضو'} اتشالت — مخالفة قواعد الصور.`),
+    : (removed
+      ? `صورة ${name || 'عضو'} اتشالت — مخالفة قواعد الصور.`
+      : `صورة ${name || 'عضو'} مش هتتبعت للبوت — مخالفة قواعد الصور.`)),
   groupWarnThreshold: ({ name = '', count = 1, limit = 3 } = {}) => `وصل تحذير ${name} للحد (${limit}). أطرده؟ رد «أيوه» أو «لأ».`,
   groupWarnReset: ({ name = '' } = {}) => `صفّرت تحذيرات ${name}. العدّ رجع من الأول.`,
   groupWarnList: ({ rows = [] } = {}) => {

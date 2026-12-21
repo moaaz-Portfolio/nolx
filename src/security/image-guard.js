@@ -10,7 +10,9 @@
 const path = require('path');
 const { spawn } = require('child_process');
 
-// حدود القرار. أي تعديل هنا لازم يعدّي على tests/image-guard.js.
+// حدود القرار. أي تعديل هنا لازم يعدّي على تيستات الفلتر في tests/run.js:
+// ١٩٥ (كل حد من الناحيتين)، ١٩٦ (مسار الجروب من نقطة الدخول)، و٢٦٩ (تعريف
+// مجموع العُري).
 const DEFAULTS = {
   // درجة الجزء المكشوف اللي بعدها بنقول عُري. NudeNet بيرجّع حاجات بدرجات
   // واطية كتير (٠.٣ و٠.٤ على وشوش وصدور متغطية)، فالقرار مش على أي نتيجة.
@@ -44,13 +46,18 @@ function decide(result, thresholds = DEFAULTS) {
   const porn = num(max.porn);
   const hentai = num(max.hentai);
   const sexy = num(max.sexy);
-  const sum = porn + hentai + sexy;
+  // مجموع «الإباحي» بيحسب إشارات العُري الصريح بس: porn + hentai + أقوى جزء
+  // مكشوف. sexy مش داخل فيه بالقصد: صورة سيرف أو بيتش فولي عادية بتقيس sexy
+  // عالي من غير أي عُري، وكانت بتتطرد لأن sexy لوحده كفى يوصل المجموع 0.9.
+  // sexy ليه قراره الخاص (مثير) اللي بيوقف عند المسح + الإنذار، مش الطرد.
+  const exposedTop = worst ? num(worst.score) : 0;
+  const sum = porn + hentai + exposedTop;
   const pornHit = porn >= t.porn;
   const sumHit = !pornHit && sum >= t.sexualSum;
   if (pornHit) reasons.push({ layer: 'whole', why: 'porn', score: porn });
   else if (sumHit) reasons.push({ layer: 'whole', why: 'sexual-sum', score: Number(sum.toFixed(4)) });
 
-  const scores = { porn, hentai, sexy, sum: Number(sum.toFixed(4)) };
+  const scores = { porn, hentai, sexy, exposed: exposedTop, sum: Number(sum.toFixed(4)) };
 
   // إباحي أو عُري صريح: حذف فوري وطرد من الجروب. القرار مش محتاج تأكيد —
   // صاحبه اختار كده، والتراجع موجود (أمر الرجوع في أوامر الجروب).

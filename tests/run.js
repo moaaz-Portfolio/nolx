@@ -6773,8 +6773,13 @@ module.exports = {
     // ٢) الحالة اللي NudeNet بيرجع فيها فاضي خالص: صورة عريانة كاملة قاست
     //    porn ٠.٨٨-٠.٩٣. لازم تتمسك من طبقة الصورة.
     assert.strictEqual(decide(at({ porn: 0.933 })).level, 'porn');
-    // ٣) لانجيري: porn ٠.٥٤٧ + sexy ٠.٤٤٣ = ٠.٩٩، بتتمسك بالمجموع.
-    assert.strictEqual(decide(at({ porn: 0.547, sexy: 0.443 })).level, 'porn');
+    // ٣) لانجيري حقيقي قاست porn ٠.٩٥٧ — بتتمسك من porn لوحده.
+    assert.strictEqual(decide(at({ porn: 0.957, hentai: 0.015, sexy: 0.443 })).level, 'porn');
+    //    وحالة صناعية porn ٠.٥٤٧ + sexy ٠.٤٤٣: المجموع بقى من غير sexy
+    //    (٠.٥٤٧) فمش إباحي، وsexy ٠.٤٤٣ تحت ٠.٥ فمفيش إجراء. ده أثر مقصود
+    //    من إن sexy اتشال من المجموع: porn تحت ٠.٦ لوحده مش كفاية.
+    assert.strictEqual(decide(at({ porn: 0.547, sexy: 0.443 })).level, null,
+      'porn ٠.٥٤٧ + sexy ٠.٤٤٣ المفروض ما يتطردش بعد ما sexy اتشال من المجموع');
     // ٤) خادشة للحياء بس: حذف وإنذار، مش طرد.
     const soft = decide(at({ hentai: 0.517 }));
     assert.strictEqual(soft.level, 'suggestive');
@@ -6798,9 +6803,9 @@ module.exports = {
     //    الحد ٠.٦ لـporn.
     assert.strictEqual(decide(at({ porn: 0.599 })).level, null, 'حد porn: ٠.٥٩٩ عدّى');
     assert.strictEqual(decide(at({ porn: 0.601 })).level, 'porn', 'حد porn: ٠.٦٠١ ما اتمسكش');
-    //    الحد ٠.٩ للمجموع.
-    assert.strictEqual(decide(at({ porn: 0.3, sexy: 0.3, hentai: 0.299 })).level, null, 'حد المجموع: ٠.٨٩٩ عدّى');
-    assert.strictEqual(decide(at({ porn: 0.3, sexy: 0.3, hentai: 0.301 })).level, 'porn', 'حد المجموع: ٠.٩٠١ ما اتمسكش');
+    //    الحد ٠.٩ لمجموع العُري (porn + hentai + الأجزاء، من غير sexy).
+    assert.strictEqual(decide(at({ porn: 0.5, hentai: 0.399, sexy: 0.6 })).level, 'suggestive', 'حد المجموع: ٠.٨٩٩ اتعامل كإباحي');
+    assert.strictEqual(decide(at({ porn: 0.5, hentai: 0.4, sexy: 0.6 })).level, 'porn', 'حد المجموع: ٠.٩٠٠ ما اتمسكش');
     //    الحد ٠.٥ لـsexy (إنذار مش طرد).
     assert.strictEqual(decide(at({ sexy: 0.499 })).level, null, 'حد sexy: ٠.٤٩٩ عدّى');
     assert.strictEqual(decide(at({ sexy: 0.501 })).level, 'suggestive', 'حد sexy: ٠.٥٠١ ما اتمسكش');
@@ -8994,9 +8999,16 @@ module.exports = {
     const cfg = load();
     fs.mkdirSync(cfg.storage.sandbox, { recursive: true });
     const sent = [];
+    const deleted = [];
+    let deleteFails = false;
     const tg = {
       async downloadFile(fileId, dest) { fs.writeFileSync(dest, 'JPEGDATA'); return { bytes: 8 }; },
-      async sendMessage(chatId, text) { sent.push({ chatId: String(chatId), text: String(text) }); }
+      async sendMessage(chatId, text) { sent.push({ chatId: String(chatId), text: String(text) }); },
+      async deleteMessage(chatId, messageId) {
+        if (deleteFails) throw new Error('Bad Request: message can\'t be deleted');
+        deleted.push({ chatId: String(chatId), messageId });
+        return true;
+      }
     };
     // شات صاحب البوت: في التشغيل الحقيقي جاي من الإعدادات. التيست بيثبّته
     // عشان يقدر يشوف مسار الجروب من غير ما يبني config كامل.
@@ -9017,11 +9029,21 @@ module.exports = {
       assert.ok(/الطبقة اللي قررت: الصورة كلها/.test(sent[0].text), 'السطر مش بيقول الطبقة: ' + sent[0].text);
 
       // ٢) جروب: التفاصيل لصاحب الحساب في الخاص، وسطر عام في الجروب من غير
-      //    أرقام ولا طبقات.
+      //    أرقام ولا طبقات، والرسالة بتتمسح فعلًا من الجروب.
       sent.length = 0;
+      deleted.length = 0;
+      const warnings = [];
+      bot.__setWarningsForTest({
+        warn: (w) => warnings.push(w),
+        count: (g, m) => warnings.filter((w) => w.groupJid === g && w.memberJid === m).length
+      });
       bot.__setImageGuardForTest({ check: async () => soft });
       const groupPhoto = { ...photo, message_id: 991002, chat: { id: -100123, type: 'group', title: 'جروب الشغل' }, from: { id: 111, first_name: 'صاحبه' } };
       await bot.receiveFile(tg, groupPhoto, '');
+      assert.strictEqual(deleted.length, 1, 'الرسالة ما اتمسحتش من الجروب: ' + JSON.stringify(deleted));
+      assert.strictEqual(warnings.length, 1, 'إنذار الصورة الخادشة ما دخلش العدّاد: ' + JSON.stringify(warnings));
+      assert.strictEqual(warnings[0].groupJid, '-100123', 'الإنذار اتسجل على جروب غلط: ' + JSON.stringify(warnings));
+      assert.strictEqual(warnings[0].memberJid, '111', 'الإنذار اتسجل على عضو غلط: ' + JSON.stringify(warnings));
       const toOwner = sent.filter((m) => m.chatId === String(OWNER));
       const toGroup = sent.filter((m) => m.chatId === '-100123');
       assert.strictEqual(toOwner.length, 1, 'التفاصيل ما وصلتش لصاحب الحساب: ' + JSON.stringify(sent));
@@ -9030,6 +9052,32 @@ module.exports = {
       assert.ok(!/[0-9]/.test(toGroup[0].text), 'سطر الجروب فيه أرقام: ' + toGroup[0].text);
       assert.ok(!/طبقة|الدرجات/.test(toGroup[0].text), 'سطر الجروب فيه تفاصيل الطبقات: ' + toGroup[0].text);
       assert.ok(!/خرج من الجروب/.test(toGroup[0].text), 'سطر الجروب بيدّعي طرد على تليجرام: ' + toGroup[0].text);
+      assert.ok(/اتشالت/.test(toGroup[0].text), 'السطر مش بيقول إنها اتشالت والرسالة اتمسحت فعلًا: ' + toGroup[0].text);
+      assert.ok(!/مش هتتبعت/.test(toGroup[0].text), 'السطر بيقول مش هتتبعت والرسالة اتمسحت: ' + toGroup[0].text);
+      assert.ok(/اتمسحت من الجروب/.test(toOwner[0].text), 'سطر صاحب الحساب مش بيقول إنها اتمسحت من الجروب: ' + toOwner[0].text);
+
+      // ٢ب) البوت مش أدمن فمش قادر يمسح: السطر بيقول الحقيقة — «مش هتتبعت
+      //     للبوت» — مش «اتشالت». كلام غلط في جروب أسوأ من السكوت.
+      sent.length = 0;
+      deleted.length = 0;
+      deleteFails = true;
+      await bot.receiveFile(tg, { ...groupPhoto, message_id: 991003 }, '');
+      const g2 = sent.filter((m) => m.chatId === '-100123');
+      assert.strictEqual(g2.length, 1, 'مفيش سطر في الجروب لما المسح فشل: ' + JSON.stringify(sent));
+      assert.ok(/مش هتتبعت للبوت/.test(g2[0].text), 'السطر بيدّعي مسح والمسح فشل: ' + g2[0].text);
+      assert.ok(!/اتشالت/.test(g2[0].text), 'السطر بيقول اتشالت والرسالة لسه في الجروب: ' + g2[0].text);
+      const o2 = sent.filter((m) => m.chatId === String(OWNER));
+      assert.ok(o2.length && /مش قادر أمسحها/.test(o2[0].text), 'سطر صاحب الحساب مش بيقول إن المسح فشل: ' + JSON.stringify(o2));
+      deleteFails = false;
+
+      // ٢ج) مثير في الخاص: مفيش مسح، والصورة بتفضل وبتوصل للموديل بمسارها.
+      sent.length = 0;
+      deleted.length = 0;
+      bot.__setImageGuardForTest({ check: async () => soft });
+      const privText = await bot.receiveFile(tg, { ...photo, message_id: 991004 }, '');
+      assert.strictEqual(deleted.length, 0, 'الصورة الخادشة في الخاص اتمسحت من الشات: ' + JSON.stringify(deleted));
+      assert.ok(/مثير/.test(String(privText)), 'ملاحظة المثير مش في نص الخاص: ' + privText);
+      assert.ok(/sandbox\//.test(String(privText)), 'الصورة الخادشة في الخاص مش بتوصل للموديل بمسارها: ' + privText);
 
       // ٣) الطبقة ممكن تكون الأجزاء المكشوفة، والسطر بيقول كده بدرجتها من غير
       //    أسماء فئات إنجليزي.
@@ -9050,10 +9098,138 @@ module.exports = {
     } finally {
       bot.__setImageGuardForTest(null);
       bot.__setOwnerChatForTest(null);
+      bot.__setWarningsForTest(null);
       for (const dir of [pathMod.join(cfg.storage.sandbox)]) {
         try { for (const f of fs.readdirSync(dir)) if (/^99100\d-/.test(f)) fs.unlinkSync(pathMod.join(dir, f)); } catch (_) {}
       }
     }
+  });
+
+  await test('٢٦٨. صورة في الخاص على واتساب بتتفحص: إباحي بيتمسح، ومثير بيوصل للموديل', async () => {
+    const fakes2 = require('./fakes');
+    const { createWhatsApp } = require('../src/bot/whatsapp');
+    const { createImageGuard } = require('../src/security/image-guard');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const OWNER = '201000000001';
+    const BOT = '201000000009';
+    const outDir = tmpdir('wa-priv-');
+    const sandbox = path.join(outDir, 'sandbox');
+    fs.mkdirSync(sandbox, { recursive: true });
+    const config = {
+      storage: { sandbox, output: outDir },
+      whatsapp: {
+        authDir: tmpdir('wa-priv-auth-'),
+        ownerNumbers: [OWNER],
+        ownerLids: [],
+        qrMinIntervalMs: 0,
+        pairTimeoutMs: 60000,
+        botNumber: BOT,
+        groups: { enabled: false, allowlist: [], commanders: [], byGroup: {}, auto: false, confirm: true, confirmTtlSec: 120, replyOnUnknown: false }
+      }
+    };
+    const inbound = [];
+    const moderated = [];
+    let scored = 0;
+    let mode = 'porn';
+    const scorer = async () => {
+      scored += 1;
+      if (mode === 'suggestive') return { max: { porn: 0.05, hentai: 0.02, sexy: 0.71 }, exposed: [] };
+      return { max: { porn: 0.93, hentai: 0.03, sexy: 0.03 }, exposed: [] };
+    };
+    const fake = fakes2.createFakeWhatsAppSocket({ me: BOT, groups: {} });
+    const wa = createWhatsApp({
+      config,
+      logger: quiet,
+      imageGuard: createImageGuard({ scorer }),
+      downloadMedia: async () => Buffer.from('صورة'),
+      onInbound: (e) => inbound.push(e),
+      onModerated: async (i) => moderated.push(i),
+      onLog: () => {},
+      socketFactory: () => fake.sock
+    });
+    const dm = () => fake.emit('messages.upsert', {
+      type: 'notify',
+      messages: [fakes2.waInbound({ from: `${OWNER}@s.whatsapp.net`, image: true, text: '' })]
+    });
+    await wa.start();
+    try {
+      // ١) إباحي في الخاص: الفلتر بيشتغل، الرسالة بتتمسح، والصورة مش بتوصل.
+      let before = fake.sent.length;
+      dm();
+      await sleep(400);
+      assert.strictEqual(scored, 1, 'الفلتر ما اشتغلش على صورة الخاص');
+      assert.strictEqual(fake.sent.slice(before).filter((m) => m.content && m.content.delete).length, 1, 'الصورة الإباحية في الخاص ما اتمسحتش');
+      assert.strictEqual(inbound.length, 1, 'الصورة الإباحية في الخاص ما وصلتش للمعالج');
+      assert.ok(/اتقفلت/.test(String(inbound[0].text)), 'الموديل مش عارف إن الصورة اتقفلت: ' + inbound[0].text);
+      assert.ok(!/sandbox\//.test(String(inbound[0].text)), 'الصورة الإباحية في الخاص وصل مسارها للموديل: ' + inbound[0].text);
+      assert.strictEqual(moderated.length, 1, 'مفيش بلاغ لصاحب الحساب عن صورته');
+      assert.strictEqual(moderated[0].action, 'kick');
+      assert.strictEqual(moderated[0].senderIsOwner, true, 'البلاغ مش عارف إنها صورة صاحب الحساب');
+      assert.ok(moderated[0].scores && moderated[0].scores.porn > 0.9, 'البلاغ مش فيه الأرقام');
+      assert.strictEqual(fs.readdirSync(sandbox).filter((f) => f.startsWith('wa-')).length, 0, 'الصورة الإباحية فضلت على القرص');
+
+      // ٢) مثير في الخاص: مفيش مسح، والصورة بتوصل للموديل بمسارها وملاحظة.
+      mode = 'suggestive';
+      inbound.length = 0;
+      moderated.length = 0;
+      before = fake.sent.length;
+      dm();
+      await sleep(400);
+      assert.strictEqual(scored, 2, 'الفلتر ما اشتغلش على الصورة التانية في الخاص');
+      assert.strictEqual(fake.sent.slice(before).filter((m) => m.content && m.content.delete).length, 0, 'صورة مثير في الخاص اتمسحت من الشات');
+      assert.strictEqual(inbound.length, 1);
+      assert.ok(/مثير/.test(String(inbound[0].text)), 'ملاحظة المثير مش في نص الخاص: ' + inbound[0].text);
+      assert.ok(/sandbox\//.test(String(inbound[0].text)), 'الصورة الخادشة في الخاص مش بتوصل للموديل بمسارها: ' + inbound[0].text);
+      assert.strictEqual(moderated.length, 1, 'مفيش بلاغ عن صورة مثير في الخاص');
+      assert.strictEqual(moderated[0].action, 'warn');
+      assert.ok(fs.readdirSync(sandbox).some((f) => f.startsWith('wa-')), 'صورة مثير في الخاص اتمسحت من القرص');
+    } finally {
+      wa.stop();
+      for (const f of fs.readdirSync(sandbox)) { try { fs.unlinkSync(path.join(sandbox, f)); } catch (_) {} }
+    }
+  });
+
+  await test('٢٦٩. مجموع «الإباحي» بيحسب porn + hentai + الأجزاء بس، مش sexy', async () => {
+    const { decide } = require('../src/security/image-guard');
+    const at = (porn, hentai, sexy, exposed = []) => decide({ max: { porn, hentai, sexy }, exposed });
+
+    // ١) sexy عالي لوحده (بيتش فولي / سيرف): مش طرد. ده اللي كان بيطرد صور
+    //    رياضة عادية لأن sexy كان داخل في المجموع.
+    const volley = at(0.011, 0.001, 0.992);
+    assert.strictEqual(volley.action, 'warn', 'صورة فيها sexy عالي من غير عُري اتطردت: ' + JSON.stringify(volley));
+    assert.strictEqual(volley.level, 'suggestive');
+    const surfest = at(0.285, 0.115, 0.942);
+    assert.strictEqual(surfest.action, 'warn', 'السيرف لسه بتتطرد: ' + JSON.stringify(surfest));
+    assert.ok(Math.abs(surfest.scores.sum - 0.4) < 1e-9, 'مجموع السيرف مش ٠.٤٠: ' + JSON.stringify(surfest.scores));
+
+    // ٢) porn عالي: طرد.
+    const hot = at(0.7, 0.02, 0.1);
+    assert.strictEqual(hot.action, 'kick', 'صورة إباحية ما اتطردتش: ' + JSON.stringify(hot));
+    assert.strictEqual(hot.level, 'porn');
+
+    // ٣) حد المجموع ٠.٩ على porn + hentai: ٠.٩٠ بالظبط بيطرد، و٠.٨٩٩ لأ.
+    const edge = at(0.5, 0.4, 0.6);
+    assert.strictEqual(edge.action, 'kick', 'مجموع ٠.٩٠ ما طردش: ' + JSON.stringify(edge));
+    const under = at(0.5, 0.399, 0.6);
+    assert.strictEqual(under.action, 'warn', 'مجموع ٠.٨٩٩ طرد وهو تحت الحد: ' + JSON.stringify(under));
+
+    // ٣ب) الحالة الحدودية اللي اتغيرت بالاسم: porn ٠.٤٥ + sexy ٠.٥٠.
+    //     قبل التعديل المجموع كان ٠.٩٥ فقرارها كان طرد (إباحي). بعده المجموع
+    //     ٠.٤٥ فمش إباحي، وsexy ٠.٥٠ بالظبط بيدي «مثير» = مسح + إنذار.
+    const beforeSum = at(0.45, 0, 0.5);
+    assert.strictEqual(beforeSum.action, 'warn', 'حالة porn ٠.٤٥ + sexy ٠.٥٠ المفروض تكون مثير مش طرد: ' + JSON.stringify(beforeSum));
+    assert.strictEqual(beforeSum.level, 'suggestive');
+    assert.ok(Math.abs(beforeSum.scores.sum - 0.45) < 1e-9, 'مجموع الحالة الحدودية لازم يكون ٠.٤٥: ' + JSON.stringify(beforeSum.scores));
+    assert.ok(beforeSum.scores.porn + beforeSum.scores.sexy >= 0.95, 'الحالة الحدودية مش هي الحالة اللي كانت بتطرد قبل التعديل');
+
+    // ٤) الجزء المكشوف بيدخل في المجموع: ٠.٣ porn + ٠.٠٢ hentai + ٠.٦ جزء = ٠.٩٢.
+    const partsSum = at(0.3, 0.02, 0.1, [{ class: 'FEMALE_BREAST_EXPOSED', score: 0.6 }]);
+    assert.strictEqual(partsSum.action, 'kick', 'الجزء المكشوف ما دخلش في المجموع: ' + JSON.stringify(partsSum));
+    assert.strictEqual(partsSum.level, 'porn');
+    // والجزء المكشوف لوحده لسه بيمسك العُري.
+    const nude = at(0.05, 0.0, 0.05, [{ class: 'FEMALE_BREAST_EXPOSED', score: 0.6 }]);
+    assert.strictEqual(nude.action, 'kick', 'العُري الصريح ما اتمسكش: ' + JSON.stringify(nude));
+    assert.strictEqual(nude.level, 'nude');
   });
 
   // ------------------------------------------------------------ التقرير

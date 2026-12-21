@@ -75,6 +75,44 @@ function __setImageGuardForTest(fn) { imageGuardRef = fn; }
 let ownerChatOverride = null;
 function __setOwnerChatForTest(id) { ownerChatOverride = id == null ? null : String(id); }
 
+// عدّاد إنذارات الجروح مشترك بين أوامر الجروب وفلتر الصور. الفلتر بيكتب فيه
+// من مسار الصورة، فبيحتاج المرجع ده وقت التشغيل.
+let warningsRef = null;
+function __setWarningsForTest(w) { warningsRef = w || null; }
+
+// مسح رسالة من الشات نفسه. بيرجّع true لو اتمسحت فعلًا، وfalse لو مش قادرين
+// (البوت مش أدمن، الرسالة قديمة، تليجرام/واتساب رفض). السطر اللي بيتقال
+// للجروب بيتكتب من النتيجة دي، مش من القرار.
+async function tryDeleteMessage(tg, chatId, messageId) {
+  if (!tg || typeof tg.deleteMessage !== 'function') return false;
+  try {
+    await tg.deleteMessage(chatId, messageId);
+    return true;
+  } catch (err) {
+    logger.warn('مسح الرسالة من الشات فشل —', err && err.message);
+    return false;
+  }
+}
+
+// إنذار صورة خادشة في جروب: بيدخل نفس عدّاد أمر «حذّره».
+function countImageWarning(chatId, senderJid, senderName) {
+  if (!warningsRef) return null;
+  try {
+    warningsRef.warn({
+      groupJid: chatId,
+      memberJid: senderJid,
+      memberNumber: String(senderJid || ''),
+      memberName: senderName || '',
+      by: 'image-filter',
+      reason: 'صورة خادشة'
+    });
+    return warningsRef.count(chatId, senderJid);
+  } catch (err) {
+    logger.warn('تسجيل إنذار الصورة فشل —', err && err.message);
+    return null;
+  }
+}
+
 // ملف أو صورة من صاحب البوت: بننزّلها في الـsandbox، وبندي الموديل مسارها
 // مع أداة المناسبة. من غير كده أي ملف بيضيع والبوت بيقول "ابعت نص".
 // الحد 20 ميجا (سقف تنزيل تليجرام للبوت).
@@ -112,39 +150,48 @@ async function receiveFile(tg, msg, caption) {
       // الصورة المرفوضة بتتمسح، والكلام اللي كتبه معاها بيفضل. قبل كده
       // الـcaption كان بيترمي في الحالتين دول، فالبوت كان بيرد «مفيش نص
       // وصل» على رسالة هو نفسه شاف كلامها.
-      // سطر ظاهر في نفس الشات مع كل إجراء بياخده الفلتر: القرار والسبب
-      // والأرقام والطبقة اللي قررت. من غيره الفلتر بيشتغل في صمت وصاحبه
-      // بيفتكره واقف. الأرقام دي لصاحبه بس.
-      if (verdict.action === 'kick' || verdict.action === 'warn') {
-        const inGroup = String((msg.chat && msg.chat.type) || 'private') !== 'private';
-        const chatId = String(msg.chat && msg.chat.id);
-        const ownerChat = String(ownerChatOverride || config.telegram.ownerId || '');
+      // سياسة الفلتر واحدة على القناتين، والفرق بين جروب وخاص مش بين تليجرام
+      // وواتساب:
+      //   جروب: إباحي/عري = مسح (وطرد في واتساب)، مثير = مسح + إنذار في العدّاد.
+      //   خاص صاحب الحساب: إباحي = مسح، مثير = مفيش مسح والصورة توصل للموديل.
+      const inGroup = String((msg.chat && msg.chat.type) || 'private') !== 'private';
+      const chatId = String(msg.chat && msg.chat.id);
+      const senderJid = String(msg.from && msg.from.id);
+      const senderName = (msg.from && msg.from.first_name) || '';
+      // مثير في الخاص مش إجراء على الرسالة: الصورة بتفضل وبتوصل للموديل.
+      const actsOnMessage = verdict.action === 'kick' || (verdict.action === 'warn' && inGroup);
+      if (actsOnMessage) {
+        // بنحاول نمسح الرسالة من الشات نفسه، والسطر بيتكتب من نتيجة المسح.
+        const removed = await tryDeleteMessage(tg, chatId, msg.message_id);
+        deleteQuietly(dest);
+        if (verdict.action === 'warn') countImageWarning(chatId, senderJid, senderName);
+        // سطر ظاهر في نفس الشات مع كل إجراء: القرار والسبب والأرقام والطبقة
+        // اللي قررت. الأرقام دي لصاحبه بس.
         const canSend = tg && typeof tg.sendMessage === 'function';
         if (canSend) {
-          const detailTo = inGroup ? ownerChat : chatId;
+          const detailTo = inGroup ? String(ownerChatOverride || config.telegram.ownerId || '') : chatId;
           if (detailTo) {
             try {
               await tg.sendMessage(detailTo, copy.chat.imageFilterAction({
                 action: verdict.action,
                 level: verdict.level || '',
                 scores: verdict.scores || null,
-                reasons: verdict.reasons || []
+                reasons: verdict.reasons || [],
+                inGroup,
+                removed
               }));
             } catch (err) { logger.warn('سطر فلتر الصورة ما اتبعتش —', err && err.message); }
           }
-          // في الجروب: سطر عام من غير أرقام ولا طبقات، والعضو مش بيتطرد على
-          // تليجرام — الصورة بس هي اللي بتتمسح.
+          // في الجروب: سطر عام من غير أرقام ولا طبقات. مكتوب من نتيجة المسح:
+          // «اتشالت» بس لو اتمسحت فعلًا، وإلا «مش هتتبعت للبوت».
           if (inGroup && chatId) {
             try {
-              await tg.sendMessage(chatId, copy.services.imageRemovedNotice({
-                name: (msg.from && msg.from.first_name) || '', kicked: false
-              }));
+              await tg.sendMessage(chatId, copy.services.imageRemovedNotice({ name: senderName, kicked: false, removed }));
             } catch (err) { logger.warn('سطر الفلتر في الجروب ما اتبعتش —', err && err.message); }
           }
         }
       }
       if (verdict.action === 'kick') {
-        deleteQuietly(dest);
         const head = caption ? `${caption}\n` : '';
         return `${head}${copy.model.imageBlocked({ level: verdict.level })}`;
       }
@@ -154,6 +201,8 @@ async function receiveFile(tg, msg, caption) {
       }
       if (verdict.action === 'warn') {
         const head = caption ? `${caption}\n` : '';
+        // في الجروب الصورة اتمسحت خلاص: مفيش مسار يتقال للموديل.
+        if (inGroup) return `${head}${copy.model.imageSuggestive()}`;
         return `${head}${copy.model.imageSuggestive()}\n${copy.model.fileSavedPhoto({ rel, bytes: got.bytes, caption: !!caption })}`;
       }
       if (verdict.error) {
@@ -242,6 +291,8 @@ async function main() {
   const groupAuthority = createGroupAuthority({ config, logger });
   // تحذيرات الأعضاء: في نفس قاعدة البيانات، فبتفضل بعد إعادة التشغيل.
   const groupWarnings = createGroupWarnings({ db });
+  // فلتر الصور بيكتب إنذاراته في نفس العدّاد ده.
+  warningsRef = groupWarnings;
   // إعدادات كل جروب (زي مفتاح فلتر الشتيمة): في نفس قاعدة البيانات.
   const groupSettings = createGroupSettings({ db });
   const groupApi = createGroupApi({
@@ -661,7 +712,13 @@ async function main() {
         // ملف بعته صاحبك: بيتنزّل في مجلد الـsandbox، ومساره بيروح للموديل
         // مع نص الرسالة. من غير كده كان أي ملف بيضيع والبوت يقول "ابعت نص".
         let text = msg.text || msg.caption || '';
-        if ((msg.document || (Array.isArray(msg.photo) && msg.photo.length)) && isOwner(fromId)) {
+        const chatType = (msg.chat && msg.chat.type) || 'private';
+        const isGroupChat = chatType === 'group' || chatType === 'supergroup';
+        const hasPhoto = Array.isArray(msg.photo) && msg.photo.length > 0;
+        const hasFile = !!(msg.document || hasPhoto);
+        // صور الجروبات بتتفحص من أي عضو — السياسة بتحكمها الحالة (جروب/خاص)
+        // مش القناة. الملفات (مش الصور) لسه لصاحب الحساب بس.
+        if (hasFile && (isOwner(fromId) || (isGroupChat && hasPhoto))) {
           text = await receiveFile(tg, msg, text);
         }
         handler.handleInbound({
@@ -709,4 +766,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { receiveFile, __setImageGuardForTest, __setOwnerChatForTest };
+module.exports = { receiveFile, __setImageGuardForTest, __setOwnerChatForTest, __setWarningsForTest };

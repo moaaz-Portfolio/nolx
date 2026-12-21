@@ -50,7 +50,40 @@ async function fetchDeepSeek({ url, ctx }) {
   }
 }
 
-async function fetchPlain({ url, allowedHosts = [] }) {
+
+// قراءة جسم الرد بسقف، بنفس التلاتة: content-length، عدّاد على المتدفق،
+// وفحص أخير بعد التجميع. read_url (بلا save) كان بيقرا الجسم كله في الرام
+// من غير سقف — وأداة متاحة لعضو في جروب بخطورة ٠، فرابط لملف ضخم بيقتل
+// العملية.
+const MAX_READ_BYTES = 10 * 1024 * 1024;
+
+async function readCapped(res, maxBytes, tooBig) {
+  const declared = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) throw tooBig(declared);
+  let buf;
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value && value.length ? value.length : 0;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch (_) {}
+        throw tooBig(total);
+      }
+      chunks.push(Buffer.from(value));
+    }
+    buf = Buffer.concat(chunks, total);
+  } else {
+    buf = Buffer.from(await res.arrayBuffer());
+  }
+  if (buf.length > maxBytes) throw tooBig(buf.length);
+  return buf;
+}
+
+async function fetchPlain({ url, allowedHosts = [], maxBytes = null }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 30000);
   try {
@@ -73,7 +106,12 @@ async function fetchPlain({ url, allowedHosts = [] }) {
         throw err;
       }
     }
-    const buf = Buffer.from(await res.arrayBuffer());
+    const readCap = Number(maxBytes) || MAX_READ_BYTES;
+    const buf = await readCapped(res, readCap, (size) => {
+      const err = new Error(`الصفحة أكبر من سقف القراءة: ${size} بايت (الحد ${readCap})`);
+      err.tooBig = true;
+      return err;
+    });
     const type = res.headers.get('content-type') || '';
     // ملف PDF: مش HTML ومش نص. من غير المسار ده الموديل بياخد بايتات الملف
     // زي ما هي ومش يقدر يقرا حاجة.
@@ -174,29 +212,7 @@ async function saveFromNetwork({ url, filename, allowedHosts = [], outputDir, ma
     // السيرفر باعته، وبعده عدّاد على القراءة المتدفقة (سيرفرات كتير مابتـبعتش
     // الطول)، وآخر سطر بعد التجميع. الفحص بعد التجميع لوحده بيحمّل ملف بحجم
     // جيجا في الرام قبل ما يرفضه — يعني العملية بتموت بدل ما ترفض.
-    const declared = Number(res.headers.get('content-length'));
-    if (Number.isFinite(declared) && declared > maxBytes) throw tooBig(declared);
-    let buf;
-    if (res.body && typeof res.body.getReader === 'function') {
-      const reader = res.body.getReader();
-      const chunks = [];
-      let total = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value && value.length ? value.length : 0;
-        if (total > maxBytes) {
-          try { await reader.cancel(); } catch (_) {}
-          throw tooBig(total);
-        }
-        chunks.push(Buffer.from(value));
-      }
-      buf = Buffer.concat(chunks, total);
-    } else {
-      buf = Buffer.from(await res.arrayBuffer());
-    }
-    // آخر سطر: لو مصدر مش متدفق عدّى من فوق.
-    if (buf.length > maxBytes) throw tooBig(buf.length);
+    const buf = await readCapped(res, maxBytes, tooBig);
     if (!buf.length) {
       const err = new Error('الرد فاضي — مفيش بايتات تنزل');
       err.empty = true;
@@ -284,7 +300,8 @@ module.exports = {
     try {
       const r = await fetchPlain({
         url: url.toString(),
-        allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || []
+        allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || [],
+        maxBytes: Number((ctx.config.limits && ctx.config.limits.maxReadBytes) || MAX_READ_BYTES)
       });
       const clean = r.text.trim();
       if (clean.length < 60) {
@@ -308,6 +325,11 @@ module.exports = {
       }
     } catch (err) {
       attempts.push(`fetch عادي: ${err.message}`);
+      // صفحة/ملف فوق سقف القراءة: بنقوله صريح بدل ما نجرّب طريقة تانية على
+      // نفس الملف الضخم.
+      if (err.tooBig) {
+        return `مش هقرا الملف ده كنص: ${err.message}. لو محتاجه كملف استخدم read_url مع save، أو حدّد حاجة أضيق.`;
+      }
       if (err.pdfNoText) {
         return `الملف PDF بس مفيش نص جواه (يمكن صور ممسوحة). مش هقدر أقراه كنص — محتاج نسخة فيها نص أو صورة أوضح. (${url.toString()})`;
       }

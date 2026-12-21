@@ -10022,6 +10022,49 @@ module.exports = {
     }
   });
 
+  // --------------------- 287) القراءة العادية ليها سقف زي التنزيل
+  await test('٢٨٧. read_url بلا save: الصفحة الضخمة بتترفض قبل ما تتقرا في الرام — نفس تلات فحوص التنزيل', async () => {
+    const tool = require('../src/tools/fetch');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const ctx = (limits = {}) => ({
+      chatId: '555003', channel: 'telegram', role: 'guest', task: { id: 1 }, logger: quiet,
+      config: { security: { allowedHosts: [] }, storage: { output: tmpdir('rd-') }, limits }
+    });
+    const realFetch = global.fetch;
+    let read = 0;
+    const streamOf = (n) => new ReadableStream({
+      pull(ctrl) {
+        if (read >= n) { ctrl.close(); return; }
+        read += 1024;
+        ctrl.enqueue(new Uint8Array(1024));
+      }
+    });
+
+    // ١) content-length معلن أكبر من السقف: رفض قبل قراءة الجسم
+    read = 0;
+    global.fetch = async () => new Response(streamOf(50 * 1024 * 1024), {
+      status: 200, headers: { 'content-type': 'text/html', 'content-length': String(50 * 1024 * 1024) }
+    });
+    try {
+      const out = await tool.handler({ url: 'https://example.com/huge' }, ctx({ maxReadBytes: 1024 * 1024 }));
+      assert.strictEqual(typeof out, 'string', 'صفحة ٥٠ ميجا عدّت: ' + JSON.stringify(out).slice(0, 200));
+      assert.ok(/أكبر من سقف القراءة|52428800/.test(out), 'الرفض مابيقولش إنها كبيرة: ' + out.slice(0, 200));
+      assert.ok(read <= 64 * 1024, 'اتقرأ ' + read + ' بايت قبل الرفض');
+    } finally { global.fetch = realFetch; }
+
+    // ٢) بدون content-length: العدّاد المتدفق بيوقفها
+    read = 0;
+    global.fetch = async () => new Response(streamOf(50 * 1024 * 1024), {
+      status: 200, headers: { 'content-type': 'text/html' }
+    });
+    try {
+      const out = await tool.handler({ url: 'https://example.com/huge2' }, ctx({ maxReadBytes: 64 * 1024 }));
+      assert.strictEqual(typeof out, 'string', 'صفحة بلا طول عدّت: ' + JSON.stringify(out).slice(0, 200));
+      assert.ok(/أكبر من سقف القراءة/.test(out), 'الرفض مابيقولش السبب: ' + out.slice(0, 200));
+      assert.ok(read <= 2 * 1024 * 1024, 'القراءة كمّلت ' + read + ' بايت بعد السقف');
+    } finally { global.fetch = realFetch; }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

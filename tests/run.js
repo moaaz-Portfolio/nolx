@@ -3719,6 +3719,59 @@ module.exports = {
     assert.strictEqual(mimeFor('/downloads/out/plan.md'), 'text/markdown');
   });
 
+  await test('٣٠٢. مهمة طويلة طلّعت ملف: سطر الملفات بيفضل في المحادثة، والمهمة اللي بعدها بتشوفه وتسأله عنه', async () => {
+    // الرد النهائي أطول من القص (٢٠٠٠ حرف)، فاللي بيتحفظ في التاريخ مقصوص.
+    // سطر الملفات قصير وبيجي بعده، فالمهمة اللي بعدها بتعرف إن الملف اتكتب
+    // واتبعت — وده اللي كان بيضيع.
+    const artifacts = require('../src/services/artifacts');
+    const longTail = 'سطر طويل في نهاية الرد. '.repeat(200);
+    const seen = [];
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([async ({ messages }) => {
+      const users = messages.filter((m) => m.role === 'user').map((m) => String(m.content || ''));
+      const last = users[users.length - 1] || '';
+      const all = users.join('\n');
+      if (/إيه اللي عملته|انت عملت ايه/.test(last)) {
+        seen.push(messages.map((m) => String(m.content || '')).join('\n'));
+        return { role: 'assistant', content: 'عملت ملف souq-el-nil-plan.md وبعته لك.' };
+      }
+      const used = messages.some((m) => m.role === 'tool');
+      if (!used) {
+        return fakes.toolCall('w1', 'write_file', { filename: 'souq-el-nil-plan.md', content: '# خطة\n' + 'بند.\n'.repeat(50), send_to_telegram: true });
+      }
+      return { role: 'assistant', content: 'الخطة جاهزة.' + longTail };
+    }]);
+    const dbFile = path.join(tmpdir('artifact-line-'), 'a.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    const store = openStore(dbFile);
+    try {
+      tg.pushMessage('اعمل خطة موقع سوق النيل');
+      await tg.waitForSend((m) => String(m.text || '').includes('الخطة جاهزة'), 25000);
+      await sleep(500);
+      const rows = store.db.all("SELECT role, content FROM messages ORDER BY id");
+      const line = rows.map((r) => String(r.content)).find((t) => t.includes('[ملفات المهمة'));
+      assert.ok(line, 'سطر الملفات ماتكتبش في المحادثة: ' + JSON.stringify(rows.map((r) => String(r.content).slice(0, 40))));
+      assert.ok(line.includes('souq-el-nil-plan.md'), 'السطر مش بيسمّي الملف: ' + line);
+      assert.ok(/\d+ بايت/.test(line), 'السطر مش بيقول الحجم: ' + line);
+
+      // والمهمة اللي بعدها بتشوف السطر
+      tg.pushMessage('انت عملت ايه؟');
+      await tg.waitForSend((m) => String(m.text || '').includes('بعته لك'), 25000);
+      assert.ok(seen.length >= 1, 'المهمة التانية ماسألتش الموديل');
+      assert.ok(seen[0].includes('[ملفات المهمة'), 'المهمة اللي بعدها ماشافتش سطر الملفات: ' + seen[0].slice(-300));
+    } finally {
+      debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 80))).slice(0, 900));
+      store.db.close();
+      artifacts.clear(1);
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';

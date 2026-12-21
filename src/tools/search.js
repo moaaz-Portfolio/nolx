@@ -362,12 +362,47 @@ module.exports = {
     }
     // الفلتر الأخير: الموديل هو اللي يحكم إذا كانت النتيجة ليها علاقة بالطلب.
     // مطابقة الكلمات احتياطي لما النداء يفشل. "صدق في مصدر غلط" أوحش من "مفيش مصادر".
-    const judged = await modelRelevance({ results: all, query: args.query, ctx });
-    const fallback = judged === null ? fallbackRelevance({ results: all, query: args.query, usedQueries }) : null;
-    const onTopic = judged !== null ? judged : fallback.results;
-    const decidedBy = judged !== null ? 'model' : `fallback:${fallback.name}`;
+    const judge = async (results) => {
+      const judged = await modelRelevance({ results, query: args.query, ctx });
+      if (judged !== null) return { onTopic: judged, decidedBy: 'model' };
+      const fb = fallbackRelevance({ results, query: args.query, usedQueries });
+      return { onTopic: fb.results, decidedBy: `fallback:${fb.name}` };
+    };
+    let verdict = await judge(all);
+    // النتايج رجعت بس مفيش ولا واحدة ليها علاقة: بنجرب المتصفح بالاستعلام
+    // المُعاد صياغته قبل ما نقول مفيش مصادر — الإجابة نفسها مش كفاية لما فيه
+    // طريقة تانية لسه ماتجربتش.
+    let browsed = false;
+    if (!verdict.onTopic.length) {
+      const bq = (rewritten && rewritten[0]) || args.query;
+      try {
+        const rows = await searchBrowser({ query: bq, count, ctx });
+        if (rows && rows.length) {
+          browsed = true;
+          usedQueries.push(bq);
+          for (const r of rows) {
+            const key = r.url || `${r.title}|${String(r.snippet).slice(0, 50)}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            all.push(r);
+          }
+          verdict = await judge(all);
+        }
+      } catch (err) {
+        failures.push(`browser: ${err.message}`);
+      }
+    }
+    const onTopic = verdict.onTopic;
+    const decidedBy = verdict.decidedBy;
     if (!onTopic.length) {
-      return `مفيش مصادر: كل اللي رجع من البحث مش متعلق بالطلب (${all.length} نتيجة، والقرار من ${decidedBy}). مش هقدّمها كمصادر ومش هكتب من دماغي. جرّب صياغة تانية أو read_url على مصدر انت عارفه.`;
+      // الرد بيقول جرّب إيه بالظبط، عشان طلب تاني بنفس الصياغة يبان إنه عمل
+      // حاجة مختلفة مش نفس الجملة.
+      const triedList = [
+        `${all.length} نتيجة من ${usedQueries.length} استعلام`,
+        browsed ? 'والمتصفح كمان' : 'والمتصفح ماجابش حاجة',
+        failures.length ? `(${failures.slice(0, 2).join(' | ')})` : ''
+      ].filter(Boolean).join('، ');
+      return `مفيش مصادر: كل اللي رجع من البحث مش متعلق بالطلب — جرّبت: ${triedList}. مش هقدّمها كمصادر ومش هكتب من دماغي. جرّب صياغة تانية أو read_url على مصدر انت عارفه.`;
     }
     const header = failures.length ? `(فشلت بعض الطرق: ${failures.length})\n\n` : '';
     return header + format(onTopic.slice(0, count * Math.max(1, usedQueries.length)), usedQueries.join(' + '));

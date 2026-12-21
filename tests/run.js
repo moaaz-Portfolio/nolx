@@ -3588,6 +3588,119 @@ module.exports = {
     assert.ok(captured.length > captured2, 'البحث الإنجليزي ماخرجش للمحرك');
   });
 
+  await test('٢٩٨. البحث لما كل النتايج برّه الموضوع: بيجرب المتصفح بالاستعلام المُعاد صياغته قبل ما يقول مفيش مصادر', async () => {
+    const search = require('../src/tools/search');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    let browserRuns = 0;
+    const orig = search.__browserForTest;
+    // المتصفح بيتنادى من داخل نفس الملف، فبنستبدل مدير المتصفح بمزود بيرجع صف.
+    const manager = require('../src/browser/manager');
+    const origGet = manager.getSession;
+    manager.getSession = async () => ({
+      page: {
+        goto: async () => {},
+        evaluate: async () => {
+          browserRuns += 1;
+          return [{ title: 'CSI sensing wifi repos', url: 'https://github.com/topic/csi-sensing', snippet: 'CSI sensing wifi repositories' }];
+        }
+      }
+    });
+    const navigation = require('../src/browser/navigation');
+    const origGoto = navigation.goto; const origBlock = navigation.detectBlock;
+    navigation.goto = async () => {};
+    navigation.detectBlock = async () => ({ blocked: false });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({ ok: true, text: async () => '{}', json: async () => ({ AbstractText: '', RelatedTopics: [{ FirstURL: 'https://example.com/x', Text: 'حاجة مالهاش علاقة' }], Results: [] }) });
+    let calls = 0;
+    const provider = {
+      modelName: 'fake',
+      chat: async ({ messages }) => {
+        const sys = String((messages && messages[0] && messages[0].content) || '');
+        if (sys.includes(search.QUERY_REWRITE_MARKER)) return { message: { content: '{"queries":["CSI sensing wifi github"]}' } };
+        calls += 1;
+        // أول حكم على نتايج البحث: مفيش حاجة ليها علاقة. تاني حكم بعد المتصفح: فيه.
+        if (calls === 1) return { message: { content: '{"relevant":[]}' } };
+        // الصف بتاع المتصفح هو التاني في القايمة بعد صف المحرك
+        return { message: { content: '{"relevant":[2]}' } };
+      }
+    };
+    const ctx = { config: { search: { provider: 'duckduckgo', count: 5 }, browser: { enabled: true, timeoutMs: 5000 } }, task: { id: 1 }, provider, logger: quiet, cost: null };
+    let out = '';
+    try {
+      out = await search.handler({ query: 'تعرف تجيبلي ريبوهات عن CSI sensing wifi' }, ctx);
+    } finally {
+      globalThis.fetch = realFetch;
+      manager.getSession = origGet;
+      navigation.goto = origGoto; navigation.detectBlock = origBlock;
+      if (orig !== undefined) search.__browserForTest = orig;
+    }
+    assert.ok(browserRuns >= 1, 'المتصفح ماتناداش بعد ما الفلتر رفض كل النتايج');
+    assert.ok(out.includes('github.com'), 'نتيجة المتصفح مش في الرد: ' + out.slice(0, 200));
+  });
+
+  await test('٢٩٩. مفيش مصادر: الرد بيقول جرّب إيه، فطلب تاني بيبان إنه عمل حاجة مش نفس الجملة', async () => {
+    const search = require('../src/tools/search');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({ ok: true, text: async () => '{}', json: async () => ({ AbstractText: '', RelatedTopics: [{ FirstURL: 'https://example.com/x', Text: 'حاجة مالهاش علاقة' }], Results: [] }) });
+    const manager = require('../src/browser/manager');
+    const origGet = manager.getSession;
+    manager.getSession = async () => { throw new Error('المتصفح مقفول'); };
+    const provider = { modelName: 'fake', chat: async ({ messages }) => {
+      const sys = String((messages && messages[0] && messages[0].content) || '');
+      if (sys.includes(search.QUERY_REWRITE_MARKER)) return { message: { content: '{"queries":["CSI sensing wifi github"]}' } };
+      return { message: { content: '{"relevant":[]}' } };
+    } };
+    const ctx = { config: { search: { provider: 'duckduckgo', count: 5 }, browser: { enabled: true, timeoutMs: 1000 } }, task: { id: 1 }, provider, logger: quiet, cost: null };
+    let out = '';
+    try { out = await search.handler({ query: 'تعرف تجيبلي ريبوهات عن CSI sensing wifi' }, ctx); }
+    finally { globalThis.fetch = realFetch; manager.getSession = origGet; }
+    assert.ok(out.includes('مفيش مصادر'), 'الرد مش بيقول مفيش مصادر: ' + out.slice(0, 200));
+    assert.ok(/جرّبت/.test(out), 'الرد مش بيقول جرّب إيه: ' + out.slice(0, 240));
+    assert.ok(/استعلام/.test(out) && /المتصفح/.test(out), 'الرد مش بيسمّي المحاولات: ' + out.slice(0, 240));
+  });
+
+  await test('٣٠٠. مهمة بتخلص: رسالة الحالة بتتحوّل لحالتها الأخيرة، ومفيش مسح في الشات', async () => {
+    // المسح في واتساب بيطلع «تم حذف هذه الرسالة» تحت رسالة صاحبك. فالمهمة لما
+    // تخلص، الرسالة بتتعدّل لحالتها الأخيرة — ومفيش نداء مسح خالص.
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'خلصت الشغل.' }]);
+    const dbFile = path.join(tmpdir('progress-final-'), 'p.db');
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '1', NUDGE_ENABLED: '0'
+    }), tg);
+    await bot.ready;
+    try {
+      tg.pushMessage('اعمل حاجة');
+      await tg.waitForSend((m) => String(m.text || '').includes('خلصت الشغل'), 25000);
+      await sleep(800);
+      assert.strictEqual(tg.state.deleted.length, 0, 'فيه مسح في الشات: ' + JSON.stringify(tg.state.deleted));
+
+      // والوحدة نفسها: رسالة حالة اتبعتت، وبعدين المهمة خلصت.
+      const { createProgress } = require('../src/services/progress');
+      const calls = { sent: [], edited: [], deleted: [] };
+      const fakeTg = {
+        sendMessage: async (chatId, text) => { calls.sent.push(text); return { message_id: 77 }; },
+        editMessage: async (chatId, id, text) => { calls.edited.push({ id, text }); return true; },
+        deleteMessage: async (chatId, id) => { calls.deleted.push(id); return true; }
+      };
+      const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+      const p = createProgress({ tg: fakeTg, logger: quiet, config: { notifyProgress: true, progress: { minEditMs: 0 } } }).begin('111');
+      await p.status('بشتغل على الطلب');
+      await p.finish('خلصت.');
+      assert.strictEqual(calls.deleted.length, 0, 'الوحدة بتمسح رسالة الحالة: ' + JSON.stringify(calls.deleted));
+      const last = calls.edited[calls.edited.length - 1];
+      assert.ok(last && String(last.text).includes('تم'), 'رسالة الحالة ماتحولتش لحالتها الأخيرة: ' + JSON.stringify(calls.edited));
+      assert.strictEqual(last.id, 77, 'التعديل مش على رسالة الحالة');
+    } finally {
+      debugBag.push('deleted=' + JSON.stringify(tg.state.deleted));
+      debugBag.push('edits=' + JSON.stringify(tg.state.edits.map((e) => String(e.text).slice(0, 40))).slice(0, 400));
+      await bot.stop();
+      await tg.close();
+      await model.close();
+    }
+  });
+
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';
@@ -4370,10 +4483,11 @@ module.exports = {
       // والسقف هنا سقف شغل الخلفية على مستوى الحساب — فالشغل لازم يتطلب من
       // أربع شاتات عشان السقف هو اللي يمسك، مش طابور الشات.
       for (const tag of ['a', 'b', 'c', 'd']) {
+        // من غير فاصل: الطلبات الأربعة لازم تكون موجودة قبل أول تيك، وإلا
+        // التست بيقيس التوقيت مش السقف.
         tg.pushMessage(`اعمل شغل ${tag} في الخلفية من خطوتين`, { chatId: 'g' + tag, fromId: '111', chatType: 'group', chatTitle: 'شغل ' + tag });
-        await sleep(150);
       }
-      const until = Date.now() + 25000;
+      const until = Date.now() + 45000;
       while (Date.now() < until) {
         await sleep(250);
         const rows = store.db.all('SELECT status FROM jobs');

@@ -418,11 +418,17 @@ function createAgent(deps) {
         let messageId = null;
         try {
           const sent = await tg.sendDocument(chatId, p, copy.agent.documentCaption);
-          messageId = sent && sent.message_id ? sent.message_id : null;
+          // تليجرام بيرجّع {ok, result:{message_id}}، وواتساب بيرجّع {message_id}.
+          const raw = sent || {};
+          messageId = raw.message_id || (raw.result && raw.result.message_id) || null;
         } catch (e) { logger.debug('sendDocument failed', e.message); }
-        let size = null;
-        try { size = require('fs').statSync(p).size; } catch (_) {}
-        require('../services/artifacts').note(task.id, { name: require('path').basename(String(p)), size, messageId });
+        // بس لو البعت رجع معرّف رسالة: الملف اللي ماطلعش من العملية مش
+        // بيتقال إنه اتبعت.
+        if (messageId) {
+          let size = null;
+          try { size = require('fs').statSync(p).size; } catch (_) {}
+          require('../services/artifacts').note(task.id, { name: require('path').basename(String(p)), size, messageId });
+        }
       }
     }
 

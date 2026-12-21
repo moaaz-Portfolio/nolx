@@ -88,8 +88,13 @@ async function startFakeTelegram() {
       return ok(true);
     }
     if (method === 'sendPhoto' || method === 'sendDocument') {
-      state.sent.push({ chatId: 'photo', text: `[${method}]` });
-      return ok({ message_id: state.sent.length });
+      if (state.documentFailure) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: false, description: state.documentFailure }));
+      }
+      const mid = state.sent.length + 1;
+      state.sent.push({ chatId: 'photo', text: `[${method}]`, message_id: mid });
+      return ok({ message_id: mid });
     }
     return ok(true);
   });

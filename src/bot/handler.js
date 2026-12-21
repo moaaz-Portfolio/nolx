@@ -888,6 +888,9 @@ function createHandler({
         if (!live.size) chatTasks.delete(chatId);
       }
       control.clear(task.id);
+      // التنضيف في نهاية المهمة نفسها: مهمة بتخلص من غير ما توصل لسطر الرد
+      // كانت بتسيب مدخلاتها في الذاكرة لعمر العملية.
+      try { require('../services/artifacts').clear(task.id); } catch (_) {}
       // طلب كان مستني الدور: بيبدأ دلوقتي، واحد ورا التاني في نفس الشات.
       const queue = queuedRequests.get(String(chatId));
       if (queue && queue.length) {

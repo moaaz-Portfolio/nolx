@@ -1741,7 +1741,7 @@ module.exports = {
     const texts = fake.sent.filter((s) => s.content && s.content.text).map((s) => s.content.text);
     // تعديل رسالة الحالة بيمشي على نفس sendMessage في الفيك (بـedit)، فبيظهر
     // هنا كنص. اللي بيتقاس: رد واحد، ورسالة الحالة انتهت بحالة «تم» مش بمسح.
-    const replies = texts.filter((t) => !t.startsWith('⏳') && !t.includes('تم'));
+    const replies = texts.filter((t) => !t.startsWith('⏳') && !t.startsWith('✅ تم'));
     assert.ok(sawReporter, 'رسالة الحالة لازم تتنده');
     assert.deepStrictEqual(replies, ['شفت رسالتك'], 'رد واحد بس: ' + JSON.stringify(texts));
     assert.ok(texts.some((t) => t.startsWith('⏳')), 'رسالة الحالة لازم تظهر');
@@ -3781,6 +3781,72 @@ module.exports = {
       await tg.close();
       await model.close();
     }
+  });
+
+  await test('٣٠٣. مستند ماطلعش من العملية مش بيتقال إنه اتبعت، واللي اتبعت بيتقال برقم رسالته', async () => {
+    const artifacts = require('../src/services/artifacts');
+    const runOnce = async ({ fail }) => {
+      const tg = await fakes.startFakeTelegram();
+      const model = await fakes.startFakeModel([async ({ messages }) => {
+        const used = messages.some((m) => m.role === 'tool');
+        if (!used) return fakes.toolCall('w1', 'write_file', { filename: 'plan.md', content: '# خطة', send_to_telegram: true });
+        return { role: 'assistant', content: 'خلصت.' };
+      }]);
+      const dbFile = path.join(tmpdir('artifact-send-'), 'a.db');
+      const bot = spawnBot(baseEnv({
+        TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile, NOTIFY_PROGRESS: '0', NUDGE_ENABLED: '0'
+      }), tg);
+      await bot.ready;
+      if (fail) tg.state.documentFailure = 'send failed';
+      const store = openStore(dbFile);
+      try {
+        tg.pushMessage('اعمل ملف');
+        await tg.waitForSend((m) => String(m.text || '').includes('خلصت'), 25000);
+        await sleep(400);
+        const rows = store.db.all('SELECT role, content FROM messages ORDER BY id');
+        return { rows: rows.map((r) => String(r.content)), sent: tg.state.sent.slice() };
+      } finally {
+        store.db.close();
+        await bot.stop();
+        await tg.close();
+        await model.close();
+      }
+    };
+
+    const okRun = await runOnce({ fail: false });
+    const line = okRun.rows.find((t) => t.includes('[ملفات المهمة'));
+    assert.ok(line, 'سطر الملفات ماتكتبش: ' + JSON.stringify(okRun.rows));
+    const doc = okRun.sent.find((m) => String(m.text || '').startsWith('[sendDocument]'));
+    assert.ok(doc, 'المستند ماتبعتش في الفيك');
+    assert.ok(line.includes(`كرسالة ${doc.message_id}`), 'السطر مش بيقول رقم الرسالة الحقيقي: ' + line);
+
+    artifacts.clear(1); artifacts.clear(2);
+    const badRun = await runOnce({ fail: true });
+    assert.ok(!badRun.rows.some((t) => t.includes('[ملفات المهمة')), 'البعت فشل والسطر اتكتب برضه: ' + JSON.stringify(badRun.rows));
+  });
+
+  await test('٣٠٤. تعديل رسالة الحالة لما المفتاح مش معروف: مفيش رسالة زيادة، ومفيش خطأ بيوصل لصاحبه', async () => {
+    const { createProgress } = require('../src/services/progress');
+    const calls = [];
+    const tg = {
+      sendMessage: async (chatId, text) => { calls.push({ op: 'send', text }); return { message_id: 900 }; },
+      editMessage: async (chatId, id, text, opts = {}) => {
+        calls.push({ op: 'edit', id, text, allowResend: opts.allowResend });
+        if (opts.allowResend === false) throw new Error('مفتاح الرسالة مش معروف ومفيش إعادة إرسال');
+        return { message_id: id };
+      },
+      deleteMessage: async () => { calls.push({ op: 'delete' }); return true; }
+    };
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const p = createProgress({ tg, logger: quiet, config: { notifyProgress: true, progress: { minEditMs: 0 } } }).begin('111');
+    await p.status('بشتغل');
+    await p.finish('خلصت.');   // مفيش throw بيطلع من هنا
+    const ops = calls.map((c) => c.op);
+    assert.ok(!ops.includes('delete'), 'فيه مسح: ' + ops.join(','));
+    assert.strictEqual(calls.filter((c) => c.op === 'send').length, 2, 'الرد + رسالة الحالة بس: ' + JSON.stringify(calls.map((c) => c.op)));
+    const settle = calls[calls.length - 1];
+    assert.strictEqual(settle.op, 'edit');
+    assert.strictEqual(settle.allowResend, false, 'نهاية المهمة لازم تمنع إعادة الإرسال: ' + JSON.stringify(settle));
   });
 
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {

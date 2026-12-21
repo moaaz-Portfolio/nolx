@@ -208,6 +208,9 @@ async function main() {
       // رسالة جروب مسموح: بتروح لمسار أوامر الجروب، مش للموديل على طول.
       onGroupMessage: (event) => (groupCommandsRef ? groupCommandsRef.handle(event) : null),
       settings: groupSettings,
+      // نفس عدّاد التحذيرات اللي أمر التحذير بيكتب فيه: إنذار فلتر الصور
+      // بيدخل فيه، وتلاتة بيطردوا.
+      warnings: groupWarnings,
       // حذف رسالة فيها شتيمة أو صورة مرفوضة: بيتبلغ في الخاص، ومفيش أي كلمة في الجروب.
       onModerated: async (info) => {
         const to = config.whatsapp.ownerNumbers[0];

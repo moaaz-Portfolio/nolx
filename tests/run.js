@@ -6733,12 +6733,16 @@ module.exports = {
       if (mode === 'clean') return { max: { porn: 0.01, hentai: 0, sexy: 0.01 }, exposed: [] };
       return { max: { porn: 0.93, hentai: 0.03, sexy: 0.03 }, exposed: [] };
     };
+    const { createGroupWarnings } = require('../src/memory/group-warnings');
+    const warnStore = openStore(path.join(tmpdir('wa-img-warn-'), 'w.db'));
+    const warnCounter = createGroupWarnings({ db: warnStore.db });
     const makeWa = (guard) => {
       const fake = newFake();
       const wa = createWhatsApp({
         config,
         logger: quiet,
         imageGuard: guard,
+        warnings: warnCounter,
         downloadMedia: async () => Buffer.from('صورة'),
         onGroupMessage: (e) => groupMsgs.push(e),
         onModerated: async (i) => moderated.push(i),
@@ -6786,7 +6790,8 @@ module.exports = {
     assert.strictEqual(kicked.length, 2, 'الستيكر أو صورة التشاهد-مرة ما اتحسبوش');
     wa.stop();
 
-    // ٢) خادش للحياء: حذف + إنذار في الجروب، ومن غير طرد.
+    // ٢) خادش للحياء: حذف + إنذار في الجروب، والإنذار بيدخل عدّاد التحذيرات
+    //    زي أي تحذير إداري — لكن أول إنذار مش طرد.
     mode = 'suggestive';
     moderated.length = 0;
     kicked.length = 0;
@@ -6797,10 +6802,36 @@ module.exports = {
     await sleep(400);
     const sent2 = fake.sent.slice(before);
     assert.strictEqual(sent2.filter((m) => m.content && m.content.delete).length, 1, 'الصورة الخادشة ما اتمسحتش');
-    assert.ok(sent2.some((m) => m.content && m.content.text === copy.services.groupImageWarning({ name: 'محمد' })), 'الإنذار ما اتبعتش في الجروب');
-    assert.strictEqual(fake.state.groupOps.filter((o) => o.action === 'remove').length, 0, 'فيه طرد على صورة خادشة');
+    assert.ok(sent2.some((m) => m.content && m.content.text === copy.services.groupWarn({ name: 'محمد', count: 1, limit: 3 })), 'الإنذار ما اتبعتش في الجروب: ' + JSON.stringify(sent2.map((m) => m.content)));
+    assert.strictEqual(fake.state.groupOps.filter((o) => o.action === 'remove').length, 0, 'فيه طرد على أول صورة خادشة');
     assert.strictEqual(moderated[0].action, 'warn');
+    // الإنذار لازم يكون اتكتب في نفس مخزن أمر «حذّره». لو الصورة رجعت
+    // تتجاهله، العدّاد بيفضل صفر والاختبار بيفشل هنا.
+    assert.strictEqual(warnCounter.count(GROUP, `${SENDER}@s.whatsapp.net`), 1, 'إنذار فلتر الصور ما دخلش عدّاد التحذيرات');
     wa.stop();
+
+    // ٢ب) الإنذار التالت بيطرد: نفس عدّاد أمر التحذير، ونفس الحد.
+    warnCounter.reset(GROUP, `${SENDER}@s.whatsapp.net`);
+    moderated.length = 0;
+    kicked.length = 0;
+    ({ wa, fake } = makeWa(createImageGuard({ scorer })));
+    await wa.start();
+    before = fake.sent.length;
+    image(fake);
+    await sleep(350);
+    assert.strictEqual(warnCounter.count(GROUP, `${SENDER}@s.whatsapp.net`), 1, 'العدّاد ما وصلش ١ بعد أول صورة');
+    image(fake);
+    await sleep(350);
+    assert.strictEqual(warnCounter.count(GROUP, `${SENDER}@s.whatsapp.net`), 2, 'العدّاد ما وصلش ٢ بعد تاني صورة');
+    image(fake);
+    await sleep(500);
+    const three = fake.sent.slice(before);
+    assert.strictEqual(fake.state.groupOps.filter((o) => o.action === 'remove' && o.ids.includes(`${SENDER}@s.whatsapp.net`)).length, 1, 'تلات إنذارات ما طردوش العضو');
+    assert.strictEqual(warnCounter.count(GROUP, `${SENDER}@s.whatsapp.net`), 0, 'العدّاد ما اتقفلش بعد الطرد');
+    assert.ok(three.some((m) => m.content && m.content.text === copy.services.groupWarnRemoved({ name: 'محمد', count: 3, limit: 3 })), 'رسالة الطرد بعد التلات إنذارات ما اتبعتتش');
+    assert.ok(kicked.some((k) => k.level === 'suggestive'), 'الطرد بعد الإنذارات ما اتسجلش للرجوع');
+    wa.stop();
+    warnStore.db.close();
 
     // ٣) العامل وقع: الصورة بتعدي زي ما هي، مفيش حذف ومفيش طرد، والبلاغ بيقول الخطأ.
     mode = 'throw';

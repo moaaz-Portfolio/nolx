@@ -125,6 +125,8 @@ function excerpts(text, find, { radius = 260, max = 5 } = {}) {
 
 module.exports = {
   name: 'read_url',
+  // قراءة صفحة بس: قراءة من غير حساب ولا ملف — عشان كده متاحة لعضو في الجروب كمان.
+  audience: 'guest',
   description: 'قراءة صفحة ويب ثابتة وإرجاع نصها من غير متصفح: أسرع من browser_open للأخبار والمقالات. لو الصفحة محتاجة جافاسكريبت أو رجّعت محجوبة، استخدم browser_open.',
   risk: 0,
   parameters: {

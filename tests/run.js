@@ -224,8 +224,48 @@ function makeReplyHarness({ reactionsSupported = true, failReaction = false, pro
 }
 
 
-// حلقة الوكيل بسكربت موديل، من غير شبكة ولا متصفح: كل رد في السكربت بيتبعت
-// بالترتيب، والأدوات اللي بيعرّفها الاختبار هي اللي بتشتغل. بتستعمل للتحقق من
+// معالج حقيقي بقناة وهمية للجروبات: بيسجل النصوص وسطور الدخول. القرارات
+// اللي بتتاخد جوّه المعالج (مين اتقبل ومين اترفض) بتتقرا من السطر اللي بيتكتب
+// لكل رسالة داخلة، مش من تخمين.
+function groupHarness({ agentRun = null } = {}) {
+  const { createHandler } = require('../src/bot/handler');
+  const { createApprovals } = require('../src/bot/approvals');
+  const human = require('../src/bot/human');
+  const lines = [];
+  const logger = { info: (m) => lines.push(String(m)), warn: (m) => lines.push(String(m)), error() {}, debug() {} };
+  const store = openStore(path.join(tmpdir('group-'), 'g.db'));
+  const texts = [];
+  const channels = {
+    supportsReactions: () => true,
+    setReaction: async () => true,
+    sendMessage: async (chatId, text) => { texts.push({ chatId, text }); return { message_id: texts.length }; },
+    sendChatAction: async () => null,
+    editMessage: async () => null,
+    deleteMessage: async () => null,
+    answerCallback: async () => null
+  };
+  const config = {
+    permissions: { defaultGrant: 1, approvalTimeoutSec: 60, askTimeoutSec: 60 },
+    limits: { maxMinutes: 5 },
+    progress: { minEditMs: 0 },
+    notifyProgress: false,
+    replyMode: { timeoutMs: 1000 },
+    telegram: { ownerId: '111' }
+  };
+  const approvals = createApprovals({ db: store.db, config, tg: channels, human, logger });
+  const progress = {
+    begin: (chatId) => ({ status: async () => {}, finish: async (text) => { if (text) texts.push({ chatId, text }); } })
+  };
+  const agent = { run: agentRun || (async () => ({ text: 'تمام.' })) };
+  const handler = createHandler({
+    config, logger, db: store.db, tasks: store.tasks, conversations: store.conversations,
+    facts: store.facts, cost: { record() {} }, registry: {}, recovery: store.recovery, approvals, agent,
+    channels, commands: { handle: async () => null }, progress, human
+  });
+  return { handler, store, texts, lines };
+}
+
+// حلقة الوكيل بسكربت موديل، من غير شبكة ولا متصفح: كل رد في السكربت بيتبعت// بالترتيب، والأدوات اللي بيعرّفها الاختبار هي اللي بتشتغل. بتستعمل للتحقق من
 // الحواجز على مستوى الحلقة الحقيقية (مش دالة معزولة).
 function agentHarness({ script, tools = [], resume = false, verifier = null, verifierDown = false }) {
   const { createAgent } = require('../src/ai/agent');
@@ -7977,6 +8017,127 @@ module.exports = {
     } finally {
       try { server.close(); } catch (_) {}
     }
+  });
+
+  // ------------------------------------------------ تليجرام: الجروبات
+  await test('٢٢٤. تليجرام جروب: رسالة من عضو مش صاحب الحساب بتوصل وبتترد في الجروب، وبأدوات قراءة بس', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'أهلاً يا محمد، أقدر أدور لك على النت.' }]);
+    const dbFile = path.join(tmpdir('tg-guest-'), 'g.db');
+    const bot = spawnBot(baseEnv({ TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile }), tg);
+    await bot.ready;
+    try {
+      const group = '-1007770001';
+      tg.pushMessage('انت بتعمل ايه؟', { chatId: group, fromId: '555001', chatType: 'supergroup', firstName: 'محمد' });
+      const reply = await tg.waitForSend((m) => String(m.chatId) === group && String(m.text || '').includes('أهلاً يا محمد'), 25000);
+      assert.ok(reply, 'مفيش رد في الجروب: ' + JSON.stringify(tg.state.sent.slice(-4)));
+
+      // الأدوات اللي الموديل شافها في مهمة العضو: قراءة بس
+      const offered = ((model.state.requests[0] && model.state.requests[0].tools) || [])
+        .map((t) => t && t.function && t.function.name);
+      assert.ok(offered.includes('web_search') && offered.includes('read_url'), 'أدوات القراءة مش معروضة: ' + offered.join(','));
+      for (const banned of ['browser_open', 'write_file', 'read_file', 'run_command', 'site_login', 'whatsapp_group', 'schedule_task']) {
+        assert.ok(!offered.includes(banned), `أداة مش من حقه اتعرّضت له: ${banned}`);
+      }
+
+      const store = openStore(dbFile);
+      const task = store.db.get('SELECT * FROM tasks WHERE chat_id = ? ORDER BY id DESC LIMIT 1', [group]);
+      assert.ok(task, 'مفيش مهمة للجروب');
+      assert.strictEqual(task.audience, 'guest', 'دور العضو اتسجل غلط: ' + task.audience);
+      assert.strictEqual(Number(task.grant_level), 0, 'تصريح العضو لازم يبقى صفر: ' + task.grant_level);
+      store.db.close();
+    } finally { await bot.stop(); await tg.close(); await model.close(); }
+  });
+
+  await test('٢٢٥. تليجرام جروب: صاحب الحساب في نفس الجروب بياخد قدراته الكاملة', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'تحت أمرك.' }]);
+    const dbFile = path.join(tmpdir('tg-owner-group-'), 'g.db');
+    const bot = spawnBot(baseEnv({ TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile }), tg);
+    await bot.ready;
+    try {
+      const group = '-1007770002';
+      tg.pushMessage('افتح الموقع ده', { chatId: group, fromId: OWNER, chatType: 'supergroup' });
+      const reply = await tg.waitForSend((m) => String(m.chatId) === group && String(m.text || '').includes('تحت أمرك'), 25000);
+      assert.ok(reply, 'مفيش رد لصاحب الحساب في الجروب');
+
+      const offered = ((model.state.requests[0] && model.state.requests[0].tools) || [])
+        .map((t) => t && t.function && t.function.name);
+      assert.ok(offered.includes('browser_open'), 'صاحب الحساب فقد أدواته في الجروب: ' + offered.join(','));
+
+      const store = openStore(dbFile);
+      const task = store.db.get('SELECT * FROM tasks WHERE chat_id = ? ORDER BY id DESC LIMIT 1', [group]);
+      assert.ok(task, 'مفيش مهمة للجروب');
+      assert.strictEqual(task.audience, 'owner', 'دور صاحب الحساب اتسجل غلط: ' + task.audience);
+      assert.ok(Number(task.grant_level) > 0, 'تصريح صاحب الحساب اتصفّر في الجروب');
+      store.db.close();
+    } finally { await bot.stop(); await tg.close(); await model.close(); }
+  });
+
+  await test('٢٢٦. تليجرام جروب: عضو بيطلب أداة مش من حقه — بتترفض ومبتتنفذش', async () => {
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([
+      fakes.toolCall('g1', 'browser_open', { url: 'https://example.com' }),
+      { role: 'assistant', content: 'المتصفح مش متاح هنا، أقدر أدور لك على النت بس.' }
+    ]);
+    const dbFile = path.join(tmpdir('tg-guest-tool-'), 'g.db');
+    const bot = spawnBot(baseEnv({ TELEGRAM_API_BASE: tg.apiBase, MODEL_BASE_URL: model.baseUrl, DB_PATH: dbFile }), tg);
+    await bot.ready;
+    try {
+      const group = '-1007770003';
+      tg.pushMessage('افتح example.com وقولي فيه ايه', { chatId: group, fromId: '555002', chatType: 'group', firstName: 'سارة' });
+      const reply = await tg.waitForSend((m) => String(m.chatId) === group && String(m.text || '').includes('مش متاح هنا'), 25000);
+      assert.ok(reply, 'مفيش رد بعد رفض الأداة: ' + JSON.stringify(tg.state.sent.slice(-4)));
+
+      const store = openStore(dbFile);
+      const task = store.db.get('SELECT * FROM tasks WHERE chat_id = ? ORDER BY id DESC LIMIT 1', [group]);
+      const row = store.db.get("SELECT * FROM tool_calls WHERE task_id = ? AND tool_name = 'browser_open' ORDER BY id DESC LIMIT 1", [task.id]);
+      assert.ok(row, 'المحاولة مش متسجلة');
+      assert.strictEqual(Number(row.ok), 0, 'الأداة اتنفذت لعضو مش من حقه');
+      assert.strictEqual(row.error, 'audience_denied', 'سبب الرفض مش مسجل: ' + row.error);
+      const results = store.db.get('SELECT COUNT(*) AS n FROM tool_results WHERE tool_call_id = ?', [row.id]);
+      assert.strictEqual(Number(results.n), 0, 'الأداة رجّعت نتيجة يعني اشتغلت');
+      store.db.close();
+    } finally { await bot.stop(); await tg.close(); await model.close(); }
+  });
+
+  await test('٢٢٧. سطر دخول لكل رسالة (شات ونوعه ومرسل وقرار)، والخاص لسه لصاحبه بس، وأوامر العضو مرفوضة', async () => {
+    const h = groupHarness();
+    const group = '-1007770004';
+
+    const guest = await h.handler.handleInbound({
+      chatKey: group, fromId: '555003', text: 'عايز أعرف حاجة عن القهوة',
+      isOwner: false, chatType: 'supergroup', channel: 'telegram', displayName: 'سارة'
+    });
+    assert.strictEqual(guest.handled, 'guest_task', 'رسالة العضو ما اتعملتش مهمة: ' + JSON.stringify(guest));
+    await fakes.waitUntil(() => h.texts.some((t) => t.chatId === group), 8000);
+    const accepted = h.lines.find((l) => l.includes(`chat=${group}`));
+    assert.ok(accepted, 'مفيش سطر دخول للجروب: ' + JSON.stringify(h.lines));
+    assert.ok(accepted.includes('type=supergroup'), 'نوع الشات مش في السطر: ' + accepted);
+    assert.ok(accepted.includes('from=555003'), 'رقم المرسل مش في السطر: ' + accepted);
+    assert.ok(accepted.includes('اتقبلت'), 'السطر مش بيقول إنها اتقبلت: ' + accepted);
+
+    // الخاص زي ما كان: غير صاحب الحساب مرفوض، ومفيش رد
+    const stranger = await h.handler.handleInbound({
+      chatKey: '999', fromId: '999', text: 'سلام', isOwner: false, chatType: 'private', channel: 'telegram'
+    });
+    assert.strictEqual(stranger.ignored, true, 'الخاص قبل حد مش صاحب الحساب');
+    const rejected = h.lines.find((l) => l.includes('chat=999'));
+    assert.ok(rejected && rejected.includes('type=private') && rejected.includes('اترفضت'), 'سطر الرفض ناقص: ' + JSON.stringify(h.lines));
+    assert.ok(!h.texts.some((t) => t.chatId === '999'), 'اترد على حد غريب في الخاص');
+
+    // أمر من عضو في الجروب: مبيتنفذش، وبيتقاله إن الأوامر لصاحب الحساب
+    const before = h.store.db.get('SELECT COUNT(*) AS n FROM tasks').n;
+    const cmd = await h.handler.handleInbound({
+      chatKey: group, fromId: '555003', text: '/stop', isOwner: false, chatType: 'supergroup', channel: 'telegram'
+    });
+    assert.strictEqual(cmd.handled, 'guest_command', 'أمر العضو عدّى: ' + JSON.stringify(cmd));
+    const after = h.store.db.get('SELECT COUNT(*) AS n FROM tasks').n;
+    assert.strictEqual(Number(after), Number(before), 'أمر العضو عمل مهمة');
+    const said = h.texts[h.texts.length - 1];
+    assert.strictEqual(said.text, require('../src/bot/copy').chat.guestCommands, 'رد الأمر للعضو غلط: ' + said.text);
+    h.store.db.close();
+
   });
 
   // ------------------------------------------------------------ التقرير

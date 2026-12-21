@@ -293,8 +293,10 @@ async function main() {
   const registry = {
     tools,
     get: (name) => tools.get(name),
-    schemas: () => registryLib.schemas(tools),
-    list: () => registryLib.list(tools)
+    // الدور بيحدد الأدوات اللي بتتعرض على الموديل: صاحب الحساب بيشوف الكل،
+    // والعضو في الجروب بيشوف اللي الأداة نفسها معلنة إنه آمن له بس.
+    schemas: (role) => registryLib.schemas(tools, role),
+    list: (role) => registryLib.list(tools, role)
   };
   logger.info(`الأدوات: ${[...tools.keys()].join(', ') || '(مفيش)'}`);
 
@@ -618,6 +620,9 @@ async function main() {
           fromId,
           text,
           isOwner: isOwner(fromId),
+          // نوع الشات هو اللي بيحدد الخاص من الجروب: الخاص لصاحبه بس،
+          // والجروب لأي عضو. القرار والحصر في src/security/audience.js.
+          chatType: (msg.chat && msg.chat.type) || 'private',
           channel: 'telegram',
           // رقم الرسالة هو اللي الرياكت بيترمى عليه. من غيره البوت بيسكت
           // أو بيكتب بدل ما يريأكت.

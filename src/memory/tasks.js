@@ -6,13 +6,13 @@ const now = () => new Date().toISOString();
 
 function createTasks(db) {
   const api = {
-    create({ chatId, userId = null, conversationId = null, objective, grantLevel = 1, maxMinutes = 15 }) {
+    create({ chatId, userId = null, conversationId = null, objective, grantLevel = 1, maxMinutes = 15, audience = 'owner' }) {
       const ts = now();
       const deadline = new Date(Date.now() + maxMinutes * 60000).toISOString();
       const r = db.run(
-        `INSERT INTO tasks (conversation_id, chat_id, user_id, objective, status, grant_level, deadline_at, created_at, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?)`,
-        [conversationId, String(chatId), userId, objective, 'running', grantLevel, deadline, ts, ts]
+        `INSERT INTO tasks (conversation_id, chat_id, user_id, objective, status, grant_level, audience, deadline_at, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        [conversationId, String(chatId), userId, objective, 'running', grantLevel, audience, deadline, ts, ts]
       );
       return api.get(r.lastInsertRowid);
     },

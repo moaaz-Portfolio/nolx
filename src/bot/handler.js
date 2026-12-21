@@ -15,6 +15,7 @@ const CONTINUE_WORD = /^(كمّل|كمل|كمّل\s*كده|كمل\s*كده|conti
 const { isCasual, isMistake } = require('../ai/guards');
 const { createPendingQuestions } = require('./pending-questions');
 const { decideReply, RESUMABLE_STATUSES, stopFloor, cancelFloor } = require('./reply-mode');
+const audience = require('../security/audience');
 
 // كلمات الموافقة ضيقة بالقصد: "تمام" و"ok" كلام حشو، ومينفعش يبقوا موافقة
 // على فلوس أو إرسال باسمه أو حذف. الموافقة كلمة واحدة صريحة + رقم الطلب.
@@ -158,7 +159,7 @@ function createHandler({
     return copy.approvals.actionFor({ name: toolName, args, description: tool && tool.description });
   }
 
-  async function handleInbound({ chatKey, fromId, text: rawText, isOwner, channel = 'telegram', displayName = null, username = null, messageId = null }) {
+  async function handleInbound({ chatKey, fromId, text: rawText, isOwner, chatType = 'private', channel = 'telegram', displayName = null, username = null, messageId = null }) {
     const chatId = String(chatKey);
     // حاجز الأسرار: توكن أو مفتاح أو كلمة سر في الرسالة بيتشال قبل أي حاجة —
     // قبل التخزين، وقبل ما تتبعت للموديل في أي دور جاي، وقبل ما تبقى مهمة أو
@@ -166,12 +167,18 @@ function createHandler({
     const scan = secrets.redact(String(rawText || ''));
     const text = scan.text.trim();
 
-    if (!isOwner) {
+    // مين اللي بيكلم: القرار في security/audience، وفي سطر لوج واحد لكل رسالة
+    // داخلة — الشات ونوعه والمرسل، واتقبلت ولا اترفضت وليه. الرسالة اللي مش
+    // بتوصل للبوت أصلاً (privacy mode في تليجرام) مش بتعدي من هنا، فغياب
+    // السطر نفسه معناه إن البوت مش شايفها، مش إنه شايفها واتجاهلها.
+    const access = audience.decide({ channel, chatId, chatType, fromId, isOwner });
+    logger.info(access.line);
+    if (!access.allowed) {
       db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
-        [null, 'unknown', 'access.denied', `${channel} ${fromId} حاول يستخدم البوت`, now()]);
-      logger.warn(`رفضت رسالة من ${fromId} على ${channel} (مش المالك)`);
+        [null, 'unknown', 'access.denied', `${channel} ${fromId} حاول يستخدم البوت (${chatType})`, now()]);
       return { ignored: true };
     }
+    const role = access.role;
 
     // رسالة فيها سر: بنقوله مرة واحدة في الشات ده إن الحاجة اتشالت، عشان
     // مايفتكرش إنها اتسجلت. القيمة نفسها مش بتتقال في أي رد.
@@ -183,6 +190,14 @@ function createHandler({
       // كل مرة بيكتب سر بنقوله — مش مرة واحدة في عمر القاعدة. السكوت عن التانية
       // كان معناه إنه بيسرب تاني من غير ما يعرف.
       try { await channels.sendMessage(chatId, copy.chat.secretRemoved(scan.kinds)); } catch (_) {}
+    }
+
+    // عضو في جروب (مش صاحب الحساب): مساره بسيط ومقفول — كلام وأدوات قراءة
+    // آمنة وبس. مش بيروح لمسار صاحب الحساب خالص: مفيش أوامر، مفيش موافقات،
+    // مفيش إيقاف شغل، مفيش أسئلة معلّقة، ومفيش رد على شغل في الخلفية — كل دي
+    // بتتحكم في شغل صاحب الحساب، ومينفعش عضو في الجروب يوقفها أو يجاوب عليها.
+    if (role === audience.ROLES.GUEST) {
+      return await handleGuest({ chatId, fromId, text, channel, displayName, username });
     }
 
     // سؤال عدّى وقته بيتقفل وصاحبه بيتبلغ — سؤال بيموت في السكوت أسوأ من
@@ -634,7 +649,32 @@ function createHandler({
     return reply;
   }
 
-  async function runTask({ chatId, text, userId, conversationId, casual = false, decision = null }) {
+  // عضو في جروب مش صاحب الحساب: كلام وأدوات قراءة آمنة وبس.
+  // المسار ده مقفول بالقصد: مش بيعدي على الأوامر ولا الموافقات ولا الشغل
+  // المستني رد ولا الأسئلة المعلّقة ولا إيقاف الشغل. كل دي بتتحكم في شغل صاحب
+  // الحساب، ومينفعش عضو في الجروب يوقف شغله أو يجاوب على سؤاله.
+  async function handleGuest({ chatId, fromId, text, channel, displayName, username }) {
+    if (!text) {
+      await channels.sendMessage(chatId, copy.chat.emptyMessage);
+      return { handled: 'empty', role: audience.ROLES.GUEST };
+    }
+    const user = conversations.ensureUser({ externalId: fromId, username, firstName: displayName, channel });
+    const conversation = conversations.openConversation({ chatId, userId: user.id, title: text.slice(0, 60) });
+    conversations.addMessage({ conversationId: conversation.id, chatId, role: 'user', content: text });
+    if (text.startsWith('/')) {
+      await channels.sendMessage(chatId, copy.chat.guestCommands);
+      return { handled: 'guest_command', role: audience.ROLES.GUEST };
+    }
+    try {
+      db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
+        [null, 'guest', 'guest.message', `${channel} ${fromId}: ${text.slice(0, 120)}`, now()]);
+    } catch (_) {}
+    runTask({ chatId, text, userId: user.id, conversationId: conversation.id, role: audience.ROLES.GUEST })
+      .catch((err) => logger.error('guest task failed', err.stack || err.message));
+    return { handled: 'guest_task', role: audience.ROLES.GUEST };
+  }
+
+  async function runTask({ chatId, text, userId, conversationId, casual = false, decision = null, role = audience.ROLES.OWNER }) {
     await channels.sendChatAction(chatId, 'typing');
     // رسالة حالة واحدة للمهمة دي. كل خطوة بتعدّلها، والرد النهائي بيروح لوحده
     // في الآخر، فالمخرج النهائي رسالة واحدة.
@@ -649,9 +689,13 @@ function createHandler({
     } catch (err) { logger.debug('history load failed', err.message); }
     const task = tasks.create({
       chatId, userId, conversationId, objective: text,
-      grantLevel: config.permissions.defaultGrant, maxMinutes: config.limits.maxMinutes
+      // العضو في الجروب تصريحه صفر: الأدوات اللي معاه كلها قراءة، وأي حاجة
+      // أعلى من كده مش بتوصل له من الأصل (الحصر في security/audience).
+      grantLevel: role === audience.ROLES.GUEST ? 0 : config.permissions.defaultGrant,
+      audience: role,
+      maxMinutes: config.limits.maxMinutes
     });
-    approvals.audit(task.id, 'task.created', text.slice(0, 300), 'owner');
+    approvals.audit(task.id, 'task.created', text.slice(0, 300), role === audience.ROLES.GUEST ? 'guest' : 'owner');
     activeReporters.set(task.id, { chatId, reporter, objective: text });
     if (!chatTasks.has(chatId)) chatTasks.set(chatId, new Set());
     chatTasks.get(chatId).add(task.id);
@@ -666,7 +710,9 @@ function createHandler({
       // «كلام ختامي»: نوع الرسالة من الموديل (intent=chat) هو اللي بيقول إنها
       // مش طلب يستاهل سطر متابعة؛ والليستة أرضية لو مفيش قرار.
       const closing = decision ? decision.intent === 'chat' : CLOSING_WORDS.test(text.trim());
-      if (resume && text && !closing) {
+      // المتابعة والحلقات المفتوحة بتاعة صاحب الحساب: شغل العضو في الجروب
+      // مبيعملش له سطر متابعة ولا حلقة تفضل معلّقة عليه.
+      if (role !== audience.ROLES.GUEST && resume && text && !closing) {
         try {
           const row = resume.get(chatId);
           const modelWrote = row && row.updated_at && row.updated_at >= taskStartedAt;
@@ -676,7 +722,7 @@ function createHandler({
         } catch (_) {}
       }
       // مهمة وقفت في النص (وقت/حد أدوات/حد صرف) = حلقة مفتوحة، مش نهاية.
-      if (loops && res && (res.status === 'paused' || res.status === 'blocked')) {
+      if (role !== audience.ROLES.GUEST && loops && res && (res.status === 'paused' || res.status === 'blocked')) {
         try {
           loops.create({
             chatId, kind: 'unfinished', summary: String(text).slice(0, 200),

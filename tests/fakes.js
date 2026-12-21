@@ -101,15 +101,15 @@ async function startFakeTelegram() {
     apiBase,
     token,
     state,
-    pushMessage(text, { chatId = '111', fromId = '111', updateId = null } = {}) {
+    pushMessage(text, { chatId = '111', fromId = '111', updateId = null, chatType = 'private', firstName = 'Owner' } = {}) {
       const id = updateId || state.nextUpdateId++;
       state.updates.push({
         update_id: id,
         message: {
           message_id: id,
           date: Math.floor(Date.now() / 1000),
-          chat: { id: Number(chatId), type: 'private' },
-          from: { id: Number(fromId), is_bot: false, first_name: 'Owner', username: 'owner' },
+          chat: { id: Number(chatId), type: chatType },
+          from: { id: Number(fromId), is_bot: false, first_name: firstName, username: 'owner' },
           text
         }
       });

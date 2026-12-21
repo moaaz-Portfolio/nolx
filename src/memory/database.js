@@ -120,6 +120,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   status TEXT NOT NULL DEFAULT 'running',
   plan_json TEXT,
   grant_level INTEGER NOT NULL DEFAULT 1,
+  audience TEXT NOT NULL DEFAULT 'owner',
   completed_steps TEXT,
   remaining_steps TEXT,
   last_success TEXT,
@@ -421,6 +422,9 @@ function migrate(db) {
   addColumn('jobs', 'first_started_at TEXT');
   // حقول نتيجة الأداة بشكل منظم: التحقق من الادعاء بيتحقق منها مش من نص حر
   addColumn('tool_results', 'evidence_json TEXT');
+  // مين اللي طلب الشغل: صاحب الحساب ولا عضو في جروب. المهام القديمة كلها
+  // كانت لصاحب الحساب، فالافتراضي 'owner' هو الصح ليها.
+  addColumn('tasks', "audience TEXT NOT NULL DEFAULT 'owner'");
 }
 
 // فحص سريع للقاعدة قبل ما نشتغل عليها. quick_check بيرجع 'ok' لو كل حاجة

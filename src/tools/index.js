@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { isRisk } = require('../security/permissions');
+const audience = require('../security/audience');
 
 function validateTool(tool, file) {
   const errors = [];
@@ -13,6 +14,10 @@ function validateTool(tool, file) {
   if (!tool.parameters || tool.parameters.type !== 'object') errors.push('parameters: لازم JSON Schema نوعها object');
   if (!isRisk(tool.risk)) errors.push('risk: رقم صحيح من 0 لـ3');
   if (typeof tool.handler !== 'function') errors.push('handler: لازم دالة');
+  // مين مسموح له بالأداة: غياب الحقل = صاحب الحساب بس (الفشل المقفول).
+  if (tool.audience !== undefined && tool.audience !== audience.ROLES.GUEST && tool.audience !== audience.ROLES.OWNER) {
+    errors.push("audience: 'guest' أو 'owner' بس");
+  }
   return errors;
 }
 
@@ -50,9 +55,9 @@ function load(dir, logger) {
   return { tools, problems };
 }
 
-function schemas(tools) {
+function schemas(tools, role = audience.ROLES.OWNER) {
   const out = [];
-  for (const tool of tools.values()) {
+  for (const tool of audience.filter(role, tools).values()) {
     out.push({
       type: 'function',
       function: {
@@ -65,8 +70,8 @@ function schemas(tools) {
   return out;
 }
 
-function list(tools) {
-  return [...tools.values()].map((t) => ({ name: t.name, risk: t.risk, description: t.description.split('\n')[0], source: t.source }));
+function list(tools, role = audience.ROLES.OWNER) {
+  return [...audience.filter(role, tools).values()].map((t) => ({ name: t.name, risk: t.risk, description: t.description.split('\n')[0], source: t.source }));
 }
 
 module.exports = { load, schemas, list, validateTool };

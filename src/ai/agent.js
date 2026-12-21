@@ -3,6 +3,7 @@
 const { buildSystemPrompt } = require('./prompts');
 const { validateArgs } = require('../security/validation');
 const { effectiveRisk } = require('../security/permissions');
+const audience = require('../security/audience');
 const { classifyError } = require('../utils/retry');
 const { truncate, summarize } = require('../utils/text');
 const control = require('../services/control');
@@ -161,7 +162,21 @@ function createAgent(deps) {
     return `${name}|${JSON.stringify(args || {})}`;
   }
 
+  // أسماء الأدوات اللي الدور ده يقدر يستخدمها — الرسالة اللي بتقول "مش متاح"
+  // لازم تعدّد المتاح للدور ده، مش كل أدوات صاحب الحساب.
+  function availableNames(role) {
+    return [...audience.filter(role, registry.tools || new Map()).keys()].join(', ') || '(مفيش)';
+  }
+
   async function executeTool({ tool, args, task, chatId, callId, counters, stepIndex }) {
+    // ٠) مين طلب الشغل: أداة مش معلنة لعضو جروب مبتتنفذش حتى لو الموديل
+    // سماها. ده نفس المكان اللي كل استدعاء بيمر منه، فمفيش طريق تاني للأداة.
+    const role = task.audience || audience.ROLES.OWNER;
+    if (!audience.allows(role, tool)) {
+      tasks.recordToolCall({ taskId: task.id, toolName: tool.name, args, risk: 0, ok: false, error: 'audience_denied', errorClass: 'permission', ms: 0 });
+      return { text: `الأداة "${tool.name}" مش متاحة هنا. اللي متاح: ${availableNames(role)}.`, ok: false, blocked: true, blockedReason: 'audience' };
+    }
+
     // خطر الاستدعاء نفسه: أداة زي run_command خطرها 3، لكن أمر قراءة بحت خطرها 0.
     const risk = effectiveRisk(tool, args, config);
 
@@ -401,6 +416,9 @@ function createAgent(deps) {
 
   async function run({ task, chatId, userText = null, resume = false, history = [], reporter = null, background = false, casual = false, seedFrom = null, seedBefore = null }) {
     const started = Date.now();
+    // مين طلب الشغل: صاحب الحساب ولا عضو في جروب. الدور ده هو اللي بيحدد
+    // الأدوات اللي بتتعرض على الموديل واللي بتتنفذ — مش نص في البرومبت.
+    const role = task.audience || audience.ROLES.OWNER;
     const counters = { calls: new Map(), toolCalls: 0, toolOk: 0 };
     // سجل الدليل بتاع المهمة دي: استدعاء واحد = صف واحد. لو المهمة مستكملة،
     // الاستدعاءات الناجحة اللي اتسجلت قبل القطع بتترجع للسجل.
@@ -446,11 +464,14 @@ function createAgent(deps) {
     // تعريفات الأدوات مرة واحدة: البرومبت والطلب لازم يشوفوا نفس الحاجة.
     // قبل كده كانوا بيتحسبوا مرتين، والبرومبت كان بياخد الأدوات كاملة حتى
     // في الرد العادي اللي بيتبعت من غير أدوات خالص.
-    const toolSchemas = casual ? [] : registry.schemas();
+    const toolSchemas = casual ? [] : registry.schemas(role);
     const system = buildSystemPrompt({
       config,
-      facts: facts.forPrompt(),
+      // ذاكرة صاحب الحساب مش بتدخل مهمة عضو في جروب: اللي بيسأل حد تاني
+      // مش من حقه يشوف اللي محفوظ عن صاحبه.
+      facts: role === audience.ROLES.GUEST ? [] : facts.forPrompt(),
       tools: toolSchemas,
+      role,
       resume: resume ? recovery.resumePoint(task.id) : null,
       plan: readPlan(db, task.id)
     });
@@ -594,7 +615,11 @@ function createAgent(deps) {
           logger.warn('agent: نفي قدرة من غير أداة — دفع لتجربة الأداة');
           messages.push({
             role: 'user',
-            content: 'انت قلت إنك مش قادر، وانت لسه ما جربت ولا أداة في المهمة دي. عندك أدوات بتعمل ده فعلًا: web_search للبحث، browser_open لفتح موقع، read_url لصفحة، read_document لملف، view_image لصورة. جرّب الأداة اللي بتعمل الحاجة دي دلوقتي، وبعدها قول اللي حصل. لو الأداة نفسها فشلت، قول ايه اللي وقفك بالظبط بدل ما تقول إنك مش قادر.'
+            // اللي بيتعدّد هو أدوات الدور ده بس: عضو في جروب مش هيشوف
+            // browser_open في قايمة "عندك"، لأنها مش معاه من الأصل.
+            content: role === audience.ROLES.GUEST
+              ? `انت قلت إنك مش قادر، وانت لسه ما جربت ولا أداة في المهمة دي. اللي معاك: ${availableNames(role)}. جرّب الأداة اللي بتعمل الحاجة دي دلوقتي، وبعدها قول اللي حصل. لو الحاجة مش من الأدوات اللي معاك، قول إنها مش متاحة لك هنا بدل ما تقول إنك مش قادر.`
+              : 'انت قلت إنك مش قادر، وانت لسه ما جربت ولا أداة في المهمة دي. عندك أدوات بتعمل ده فعلًا: web_search للبحث، browser_open لفتح موقع، read_url لصفحة، read_document لملف، view_image لصورة. جرّب الأداة اللي بتعمل الحاجة دي دلوقتي، وبعدها قول اللي حصل. لو الأداة نفسها فشلت، قول ايه اللي وقفك بالظبط بدل ما تقول إنك مش قادر.'
           });
           tasks.appendStep(task.id, { kind: 'internal', summary: 'حاجز: نفي قدرة من غير أداة', payload: { draft: draft.slice(0, 200) } });
           forceCallShape = true;
@@ -808,9 +833,13 @@ function createAgent(deps) {
           outcome = { text: `وسائط ${name} مش JSON صالح (${argError}). ابعت JSON صح.`, ok: false, shapeError: true };
           tasks.recordToolCall({ taskId: task.id, toolName: name || '?', args: {}, risk: 0, ok: false, error: `bad_json: ${argError}`, errorClass: 'validation', ms: 0 });
         } else if (!tool) {
-          const available = [...registry.tools.keys()].join(', ');
+          const available = availableNames(role);
           outcome = { text: `مفيش أداة اسمها "${name}". المتاح: ${available}`, ok: false, shapeError: true };
           tasks.recordToolCall({ taskId: task.id, toolName: name || '?', args, risk: 0, ok: false, error: 'unknown_tool', errorClass: 'validation', ms: 0 });
+        } else if (!audience.allows(role, tool)) {
+          // الموديل شاف الأداة في مكان تاني أو خمّن اسمها: مبتتنفذش ومبتعديش.
+          outcome = { text: `الأداة "${name}" مش متاحة هنا. اللي متاح: ${availableNames(role)}.`, ok: false, shapeError: true };
+          tasks.recordToolCall({ taskId: task.id, toolName: name, args, risk: 0, ok: false, error: 'audience_denied', errorClass: 'permission', ms: 0 });
         } else {
           // رسالة حالة واحدة بتتعدّل، مش رسالة لكل أداة
           if (reporter) await reporter.status(copy.agent.toolStatus(name));

@@ -103,6 +103,9 @@ jobs:
           # لجروب واحد لما يبقى مزعج.
           WA_GROUPS_ENABLED: '1'
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          # مفتاح corr في اللوج: HMAC-SHA256 بيه بدل hash عادي، عشان رقم
+          # التليفون مايتفكش من لوج عام. غايبه = corr=disabled، مش hash عادي.
+          LOG_CORR_KEY: ${{ secrets.LOG_CORR_KEY }}
           OWNER_TELEGRAM_ID: ${{ secrets.OWNER_TELEGRAM_ID }}
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
           # helium: الـAPI أكد إن المفتاح الحالي بيغطيه (HTTP 200 على نفس

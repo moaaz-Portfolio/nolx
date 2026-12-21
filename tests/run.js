@@ -13,6 +13,10 @@ const results = [];
 let filtered = 0;
 let debugBag = [];
 const OWNER = '111';
+// مفتاح corr في اللوج. في الريبو الحقيقي سيكرت (LOG_CORR_KEY)؛ هنا ثابت
+// اختبار عشان الـHMAC يبقى حتمي، والاختبار ٢٧٤ بيفحص اللي بيحصل لما يغيب.
+const TEST_CORR_KEY = 'test-log-corr-key-2f7c1d';
+process.env.LOG_CORR_KEY = TEST_CORR_KEY;
 
 function tmpdir(prefix = 'dsa-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -26,6 +30,7 @@ function baseEnv(extra = {}) {
     TELEGRAM_BOT_TOKEN: 'TEST:TOKEN',
     OWNER_TELEGRAM_ID: OWNER,
     MODEL_API_KEY: 'test-key',
+    LOG_CORR_KEY: TEST_CORR_KEY,
     MODEL_NAME: 'fake-model',
     MODEL_BASE_URL: 'http://127.0.0.1:1/v1',
     TELEGRAM_POLL_TIMEOUT_SEC: '1',
@@ -7121,12 +7126,12 @@ module.exports = {
       scores: moderated[0].scores, reasons: moderated[0].reasons, self: true
     });
     assert.ok(/صورة منك في الجروب/.test(selfReport), 'بلاغ صاحب البوت مش مكتوب بصيغة «منك»: ' + selfReport);
-    // مسار الصورة مابيشيلش صاحب الحساب من الجروب. اللي بيمنع الطرد هنا هو
-    // السطر اللي بيسأل «المرسل صاحب الحساب؟» قبل الطرد في src/bot/whatsapp.js:563
-    // (!senderIsOwner) — مش assertMayAct: البوابة دي مسار الصورة مابيوصللهاش
-    // أصلاً لصاحب الحساب. اتأكد بالكسر في pass 46: شيل البوابة من
-    // whatsapp-groups.js → ١٩٦ و١٧٥ و٢٦٨ كلهم بيفضلوا خضر؛ شيل !senderIsOwner
-    // → ١٩٦ بيفشل. بوابة مسار الأوامر متغطية في ١٧٥.
+    // مسار الصورة مابيشيلش صاحب الحساب من الجروب، وفيه بوابتين بيمنعوه:
+    // (!senderIsOwner) قبل الطرد في src/bot/whatsapp.js:563، وبوابة الصلاحية في
+    // whatsapp-groups.js. القياس (0a1b059) بيقول الاتنين متغطيين: لو assertMayAct
+    // رجّع true، ١٩٦ و١٧٥ بيفشلوا؛ ولو اتشال !senderIsOwner، ١٩٦ بيفشل.
+    // كان مكتوب هنا إن البوابة الأولى من غير تغطية — القياس بيقول العكس، فالتصحيح
+    // ده مقصود: كل بوابة ليها اختبار بيمسكها لوحدها.
     const removedOwner = fake.state.groupOps.filter((o) => o.action === 'remove' && (o.ids || []).includes(`${OWNER}@s.whatsapp.net`));
     assert.strictEqual(removedOwner.length, 0, 'البوت حاول يشيل صاحب الحساب من الجروب على صورة: ' + JSON.stringify(fake.state.groupOps));
     assert.strictEqual(fake.state.groupOps.filter((o) => o.action === 'remove').length, 0, 'فيه عملية طرد اتعملت من مسار صورة صاحب الحساب: ' + JSON.stringify(fake.state.groupOps));
@@ -8342,7 +8347,7 @@ module.exports = {
     assert.ok(accepted, 'مفيش سطر دخول للجروب: ' + JSON.stringify(h.lines));
     assert.ok(accepted.includes('type=supergroup'), 'نوع الشات مش في السطر: ' + accepted);
     assert.ok(accepted.includes('decision=accepted'), 'السطر مش بيقول إنها اتقبلت: ' + accepted);
-    assert.ok(/corr=[0-9a-f]{8}/.test(accepted), 'مفيش corr في السطر: ' + accepted);
+    assert.ok(/corr=[0-9a-f]{16}/.test(accepted), 'مفيش corr ١٦ حرف في السطر: ' + accepted);
     assert.ok(!accepted.includes(group), 'سطر الدخول فيه chat id: ' + accepted);
     assert.ok(!accepted.includes('555003'), 'سطر الدخول فيه رقم المرسل: ' + accepted);
     assert.ok(!accepted.includes('القهوة'), 'سطر الدخول فيه نص الرسالة: ' + accepted);
@@ -9469,11 +9474,44 @@ module.exports = {
     b.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: '201000000009@s.whatsapp.net', text: 'سلام', id: 'L3' })] });
     await sleep(500);
     const joined = b.logLines.join('\n');
-    assert.ok(joined.includes('corr='), 'مفيش corr في لوج واتساب: ' + joined.slice(0, 400));
+    assert.ok(/corr=[0-9a-f]{16}/.test(joined), 'مفيش corr ١٦ حرف في لوج واتساب: ' + joined.slice(0, 400));
     assert.ok(!joined.includes(WA_OTHER_GROUP), 'اللوج فيه jid الجروب الممنوع: ' + joined.slice(0, 400));
     assert.ok(!joined.includes('201000000009'), 'اللوج فيه رقم مرسل مش صاحب الحساب: ' + joined.slice(0, 400));
     assert.ok(!joined.includes('كلام عادي'), 'اللوج فيه نص الرسالة: ' + joined.slice(0, 400));
     b.wa.stop();
+  });
+
+  // ---------------------------------------- 274) corr مفاتيحه سرّية وحتمية
+  await test('٢٧٤. corr مفتاح HMAC ١٦ حرف بمفتاح سرّي: ثابت للشات الواحد بين تشغيلين، مختلف لشات تاني، ومقفول من غير المفتاح', async () => {
+    // الثغرة اللي الاختبار ده بيقفلها: corr كان sha256(chatId) مقطوع ٨ حروف.
+    // الـchat id هنا رقم تليفون، فالفاضي ٢^٣٢ والمرشحين ٤×١٠^٨ — مطابقة واحدة
+    // بتقول الرقم. من غير مفتاح سرّي مفيش حاجة تتحسب برّه.
+    const { execFileSync } = require('child_process');
+    const script = 'const l=require("./src/security/logsafe");process.stdout.write(l.corr(process.argv[1])+" "+l.tag(process.argv[2]));';
+    const run = (id, tagValue, env) => execFileSync(process.execPath, ['-e', script, id, tagValue], {
+      cwd: ROOT, encoding: 'utf8',
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env }
+    });
+    const phone = '201156323742@s.whatsapp.net';
+    const other = '120363432856548882@g.us';
+
+    const a = run(phone, 'file.pdf', { LOG_CORR_KEY: TEST_CORR_KEY }).split(' ');
+    const b = run(phone, 'file.pdf', { LOG_CORR_KEY: TEST_CORR_KEY }).split(' ');
+    const c = run(other, 'other.pdf', { LOG_CORR_KEY: TEST_CORR_KEY }).split(' ');
+
+    assert.ok(/^[0-9a-f]{16}$/.test(a[0]), 'corr مش ١٦ حرف hex: ' + a[0]);
+    assert.ok(/^[0-9a-f]{16}$/.test(a[1]), 'tag مش ١٦ حرف hex: ' + a[1]);
+    assert.strictEqual(a[0], b[0], 'نفس الشات طلع له corr مختلف في تشغيل تاني — الربط بيتكسر');
+    assert.strictEqual(a[1], b[1], 'نفس اسم الملف طلع له tag مختلف في تشغيل تاني');
+    assert.notStrictEqual(a[0], c[0], 'شاتين مختلفين طلع لهم نفس الـcorr');
+    assert.notStrictEqual(a[1], c[1], 'قيمتين مختلفتين طلع لهم نفس الـtag');
+    const d = run(phone, 'file.pdf', { LOG_CORR_KEY: 'another-key-9a1f' }).split(' ');
+    assert.notStrictEqual(a[0], d[0], 'تغيير المفتاح ماغيّرش الـcorr — يعني المفتاح مش مستخدم');
+
+    // fail closed: من غير مفتاح مفيش hash عادي، فيه ثابت معروف
+    const off = run(phone, 'file.pdf', {}).split(' ');
+    assert.strictEqual(off[0], 'disabled', 'من غير مفتاح طلع corr محسوب: ' + off[0]);
+    assert.strictEqual(off[1], 'disabled', 'من غير مفتاح طلع tag محسوب: ' + off[1]);
   });
 
   // ------------------------------------------------------------ التقرير

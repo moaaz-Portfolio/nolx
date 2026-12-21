@@ -8824,6 +8824,24 @@ module.exports = {
     assert.ok(models.includes(botModel()), `التسجيل على ${models.join(', ')} والبوت على ${botModel()} — أي تغيير في MODEL_NAME لازم معاه تسجيل جديد ورقم من نفس الـ12 حالة`);
   });
 
+  await test('٢٥٩. حالات الكوربس: كل رسالة بنصها وقرارها المتوقع، ومفيش رسالة ساقطة', async () => {
+    const corpus = require('./fixtures/arabic-corpus');
+    const { CASES, decisionFor } = require('./bench/corpus');
+    assert.strictEqual(CASES.length, corpus.items.length, `حالات الكوربس ${CASES.length} والكوربس ${corpus.items.length} — رسالة ساقطة أو مكررة`);
+    const bad = [];
+    corpus.items.forEach((item, i) => {
+      const c = CASES[i];
+      if (!c) { bad.push(`#${i}: مفيش حالة`); return; }
+      if (c.text !== item.text) bad.push(`#${i}: النص مش نص الرسالة`);
+      if (!c.source || c.source.index !== i) bad.push(`#${i}: الحالة مش مربوطة برقم الرسالة`);
+      if (c.decision !== decisionFor(item)) bad.push(`#${i}: القرار مش قرار التسمية`);
+      if (!c.expected || c.expected.route !== item.route || c.expected.action !== item.action) bad.push(`#${i}: التوقع مش تسمية الكوربس`);
+    });
+    assert.deepStrictEqual(bad, [], 'حالات الكوربس مش مطابقة للرسالة: ' + bad.slice(0, 6).join(' | '));
+    const ids = new Set(CASES.map((c) => c.id));
+    assert.strictEqual(ids.size, CASES.length, 'فيه id مكرر في حالات الكوربس');
+  });
+
   // ---------------------------------------- عزل الشاتات (٢٤٤-٢٤٩)
   // الحادثة: صاحب الحساب كان فاتح موقع في محادثة واتساب، وسأل في تليجرام،
   // فالبوت رد بالصفحة اللي في واتساب. الاختبارات دي بتفشل من غير الإصلاح:

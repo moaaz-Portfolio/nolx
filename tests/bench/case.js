@@ -103,7 +103,11 @@ async function recordDecision({ messages, key, request_sha }) {
   recorded.push({ key, request_sha, content, model });
   return content;
 }
-const { byId } = require('./cases');
+const casesLib = require('./cases');
+const corpusLib = require('./corpus');
+// حالات المقياس الأصلية وحالات الكوربس في نفس المشغّل: الحالة الواحدة في
+// عملية لوحدها زي ما هي، والمصدر بيتحدد من الاسم.
+const byId = (id) => casesLib.byId(id) || corpusLib.byId(id);
 
 // خطأ جوه سيرفر الموديل الوهمي (مثلاً التسجيل وقع والشبكة قطعت) مش بيعدي من
 // c.run، فكان بيطلع process crash من غير سطر JSON، وrecord-decisions.js كان
@@ -158,7 +162,8 @@ async function main() {
       env: { ...(c.env || {}), ...(RECORD ? { REPLY_DECISION_TIMEOUT_MS: String(process.env.BENCH_RECORD_TIMEOUT_MS || 180000) } : {}) },
       files,
       caseId: c.id,
-      recordDecision: RECORD ? recordDecision : null
+      recordDecision: RECORD ? recordDecision : null,
+      caseDecision: c.decision || null
     });
     out = await c.run(h);
   } catch (err) {
@@ -167,6 +172,7 @@ async function main() {
 
   const unscored = h && h.model && h.model.state && h.model.state.benchUnscored ? String(h.model.state.benchUnscored) : null;
   const payload = {
+    decision_source: h && h.model && h.model.state ? (h.model.state.decisionSource || null) : null,
     id: c.id,
     category: c.category,
     title: c.title,

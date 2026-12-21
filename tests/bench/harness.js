@@ -62,7 +62,7 @@ function makeChannel(log) {
 // ------------------------------------------------------------------ الإقلاع
 // files: { 'name.md': 'محتوى' } بتتكتب في مجلد المخرجات قبل الإقلاع، عشان
 // read_file/list_files يلاقوها. ده "رف المصادر" اللي الموديل بيقرا منه بدل النت.
-async function boot({ modelScript, env: extraEnv = {}, files = {}, chat = '111', dbFile = null, caseId = null, recordDecision = null } = {}) {
+async function boot({ modelScript, env: extraEnv = {}, files = {}, chat = '111', dbFile = null, caseId = null, recordDecision = null, caseDecision = null } = {}) {
   const model = await fakes.startFakeModel(modelScript || [{ role: 'assistant', content: 'تمام.' }]);
   // قرار الرد (reply-mode) طلب موديل تاني، والسيرفر الوهمي بيعتذر عنه برد
   // افتراضي {"mode":"text","why":"fake"} لو محدش حدد قرار. القرار ده معنى،
@@ -80,6 +80,12 @@ async function boot({ modelScript, env: extraEnv = {}, files = {}, chat = '111',
       if (recordDecision) {
         const content = await recordDecision({ messages, key, request_sha: sha });
         return { role: 'assistant', content };
+      }
+      // قرار الكوربس: القرار المتوقع من تسمية الرسالة، مش قرار موديل. الحالة
+      // بتتعلّم بالمصدر عشان الرقم ما يتقالش كأنه حكم موديل.
+      if (caseDecision) {
+        model.state.decisionSource = 'corpus-label';
+        return { role: 'assistant', content: caseDecision };
       }
       const live = replyModePromptSha();
       const liveModel = botModel() || String((config.model && config.model.name) || '');

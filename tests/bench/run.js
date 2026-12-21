@@ -13,6 +13,11 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const { CASES, CATEGORIES } = require('./cases');
+const { CASES: CORPUS_CASES } = require('./corpus');
+
+// الكوربس بيتقاس كتصنيف واحد: نسبة الحالات اللي عدت من ١٩٤. مش بنقسمه
+// تصنيفات فرعية عشان الرقم ما يبقاش متوسط تصنيفات صغيرة.
+const CORPUS_CATEGORIES = [{ id: 'corpus', title: 'الكوربس العربي (١٩٤ رسالة)' }];
 const { instrument } = require('./harness');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -79,9 +84,9 @@ async function once(list, verbose = true) {
   return results;
 }
 
-function score(results) {
+function score(results, cats = CATEGORIES) {
   const categories = {};
-  for (const cat of CATEGORIES) {
+  for (const cat of cats) {
     const rows = results.filter((r) => r.category === cat.id && !r.unscored);
     const passed = rows.filter((r) => r.pass).length;
     categories[cat.id] = {
@@ -91,19 +96,19 @@ function score(results) {
       score: rows.length ? Math.round((passed / rows.length) * 100) : 0
     };
   }
-  const used = CATEGORIES.filter((c) => categories[c.id].total > 0);
+  const used = cats.filter((c) => categories[c.id].total > 0);
   const overall = used.length
     ? Math.round(used.reduce((sum, c) => sum + categories[c.id].score, 0) / used.length)
     : 0;
   return { categories, overall, passed: results.filter((r) => r.pass).length, total: results.length };
 }
 
-function table(results, scored) {
+function table(results, scored, cats = CATEGORIES) {
   const lines = [];
   lines.push('');
   lines.push('التصنيف'.padEnd(26) + 'النتيجة'.padEnd(12) + 'الحالات');
   lines.push('-'.repeat(64));
-  for (const cat of CATEGORIES) {
+  for (const cat of cats) {
     const s = scored.categories[cat.id];
     if (!s.total) continue;
     const rows = results.filter((r) => r.category === cat.id);
@@ -129,7 +134,14 @@ function table(results, scored) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const list = args.only ? CASES.filter((c) => c.id === args.only) : CASES;
+  const all = args.corpus ? CORPUS_CASES : CASES;
+  const cats = args.corpus ? CORPUS_CATEGORIES : CATEGORIES;
+  let list = args.only ? all.filter((c) => c.id === args.only) : all;
+  // شريحة للتحقق المحلي: أمر واحد هنا محدود بدقيقتين. الحالات بتتعدّ كلها
+  // (مفيش تخطي)، والمجموع بيتجمع بره.
+  const from = args.from === undefined ? 0 : Number(args.from);
+  const to = args.to === undefined ? list.length : Number(args.to);
+  if (args.from !== undefined || args.to !== undefined) list = list.slice(from, to);
   if (!list.length) {
     console.error(`مفيش حالة بالاسم ده: ${args.only}`);
     process.exit(2);
@@ -139,12 +151,13 @@ async function main() {
   for (let i = 0; i < repeat; i++) {
     runs.push(await once(list, !args.json));
   }
-  const scoredRuns = runs.map(score);
+  const scoredRuns = runs.map((r) => score(r, cats));
   const stable = scoredRuns.every((s) => s.overall === scoredRuns[0].overall);
   const tool = instrument();
   const payload = {
     commit: commit(),
     instrument: tool,
+    decision_source: args.corpus ? 'corpus-label' : 'recorded',
     overall: scoredRuns[0].overall,
     passed: scoredRuns[0].passed,
     total: scoredRuns[0].total,
@@ -176,7 +189,12 @@ async function main() {
   const header = () => {
     console.log(`\nمقياس nolx — الـcommit ${payload.commit}`);
     const said = Object.entries(tool.model_counts || {}).map(([m, n]) => `${m} (${n})`).join('، ') || '؟';
-    console.log(`الأداة: موديلات القرارات ${said} — البوت: ${tool.bot_model || '؟'} (السلسلة: ${(tool.bot_chain || []).join(' → ') || '؟'})`);
+    if (args.corpus) {
+      console.log('الأداة: قرارات متوقعة من الكوربس العربي — مش مسجّلة من موديل. الرقم بيقيس المنتج على قرار صح، مش حكم الموديل.');
+      console.log(`البوت: ${tool.bot_model || '؟'} (السلسلة: ${(tool.bot_chain || []).join(' → ') || '؟'})`);
+    } else {
+      console.log(`الأداة: موديلات القرارات ${said} — البوت: ${tool.bot_model || '؟'} (السلسلة: ${(tool.bot_chain || []).join(' → ') || '؟'})`);
+    }
     console.log(`تعليمات reply-mode ${tool.prompt_sha || '؟'}، تسجيل ${tool.decisions_sha || 'مفيش'}${tool.decisions_at ? ' من ' + tool.decisions_at : ''}`);
     const odd = Object.keys(tool.model_counts || {}).filter((m) => m !== tool.bot_model);
     if (odd.length) console.log(`تنبيه: القرارات دي مش من موديل البوت الحالي (${odd.join(', ')}) — الرقم بيوصف البوت على السلسلة، مش على ${tool.bot_model || 'الأساسي'}.`);
@@ -189,7 +207,10 @@ async function main() {
     console.log(`مفيش رقم: ${unscoredCount} من ${runs[0].length} حالة مش مقاسة.`);
   } else {
     header();
-    console.log(table(runs[0], scoredRuns[0]));
+    console.log(table(runs[0], scoredRuns[0], cats));
+    if (list.length < all.length) {
+      console.log(`\nشريحة: ${list.length} من ${all.length} حالة — الرقم فوق مش رقم المجموعة.`);
+    }
     if (repeat > 1) console.log(`\nتكرار ${repeat} مرات: ${payload.overalls.join(' / ')} — ${stable ? 'الرقم ثابت' : 'الرقم اتغير بين التشغيلين'}`);
     console.log('');
   }

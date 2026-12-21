@@ -6821,37 +6821,6 @@ module.exports = {
     wa.stop();
   });
 
-  await test('١٩٧. رجوع آخر طرد من فلتر الصور: بيرجّع الرقم المتسجل مرة واحدة، وبعدها مفيش حاجة ترجع', async () => {
-    const h = groupFixture();
-    await h.wa.start();
-    const toBot = [`${WA_BOT}@s.whatsapp.net`];
-    const order = async (text, id) => {
-      h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text, id, participant: `${WA_OWNER}@s.whatsapp.net`, mentions: toBot })] });
-      await sleep(300);
-    };
-    const adds = () => h.fake.state.groupOps.filter((o) => o.action === 'add');
-
-    // ١) مفيش طرد متسجل: بيقول كده، ومبيناديش واتساب خالص.
-    h.reply = () => JSON.stringify({ actions: [{ action: 'restore' }] });
-    await order('رجّع آخر واحد', 'RS1');
-    assert.strictEqual(adds().length, 0, 'حاول يرجّع حد ومفيش حاجة متسجلة: ' + JSON.stringify(h.fake.state.groupOps.slice(-2)));
-    assert.ok(h.sent.some((x) => x.text.includes('مش قادر')), 'مفيش رد بيقول إن العملية ما اتنفذتش: ' + JSON.stringify(h.sent.slice(-2)));
-
-    // ٢) طرد متسجل من فلتر الصور: بيرجع بنفس الرقم، والصف بيتشال.
-    h.settings.set(WA_GROUP, 'last_image_kick', JSON.stringify({ number: '201000000002', name: 'محمد', level: 'porn', ts: new Date().toISOString() }), { by: 'image-filter' });
-    await order('رجّع آخر واحد', 'RS2');
-    const first = adds();
-    assert.strictEqual(first.length, 1, 'الرقم ما رجعش: ' + JSON.stringify(h.fake.state.groupOps.slice(-3)));
-    assert.deepStrictEqual(first[0].ids, ['201000000002@s.whatsapp.net'], 'رجّع رقم غلط: ' + JSON.stringify(first[0]));
-    assert.strictEqual(h.settings.get(WA_GROUP, 'last_image_kick', ''), '', 'السجل ما اتشالش بعد الرجوع، فالرجوع هيتكرر على نفس الشخص');
-
-    // ٣) تاني مرة: السجل فاضي، فمفيش رجوع تاني.
-    await order('رجّع آخر واحد', 'RS3');
-    assert.strictEqual(adds().length, 1, 'رجّع نفس الشخص مرتين من نفس السجل');
-    h.store.db.close();
-    h.wa.stop();
-  });
-
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

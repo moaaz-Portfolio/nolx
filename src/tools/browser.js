@@ -631,6 +631,8 @@ const baseProps = {
   session: { type: 'string', description: 'سيبه فاضي. المتصفح تابع للشات اللي إنت فيه، واسم جلسة تانية بيترفض.', maxLength: 60 }
 };
 
+const lock = require('../browser/lock');
+
 module.exports = [
   {
     riskFor: openRisk,
@@ -931,3 +933,10 @@ module.exports = [
     handler: closeBrowser
   }
 ];
+// كل أداة متصفح بتعدي من صف الشات: مهمتين في شات واحد مايقدروش يدوسوا
+// ويقروا نفس الصفحة في نفس اللحظة. اللف بيحصل مرة واحدة عند التحميل،
+// والهاندلر نفسه ما اتغيرش.
+module.exports = module.exports.map((tool) => (
+  tool && typeof tool.handler === 'function' ? { ...tool, handler: lock.wrap(tool.handler) } : tool
+));
+

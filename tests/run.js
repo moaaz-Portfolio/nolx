@@ -9640,6 +9640,54 @@ module.exports = {
     store.db.close();
   });
 
+  // ------------------------- 281) صف المتصفح لكل شات: مهمتين مايتداخلوش
+  await test('٢٨١. نداءات المتصفح في نفس الشات بتمشي واحدة ورا التانية، والشاتات المختلفة مابتستناش بعض', async () => {
+    const lock = require('../src/browser/lock');
+    lock.reset();
+    const order = [];
+    const a = lock.run('chat:a', async () => { order.push('a-start'); await sleep(120); order.push('a-end'); });
+    const b = lock.run('chat:a', async () => { order.push('b-start'); await sleep(10); order.push('b-end'); });
+    const c = lock.run('chat:b', async () => { order.push('c-start'); await sleep(10); order.push('c-end'); });
+    await Promise.all([a, b, c]);
+    assert.ok(order.indexOf('a-end') < order.indexOf('b-start'), 'نداءين في نفس الشات اتداخلوا: ' + JSON.stringify(order));
+    assert.ok(order.indexOf('c-start') < order.indexOf('a-end'), 'شات تاني استنى شات مش شغله: ' + JSON.stringify(order));
+
+    // الصف مابيرميش: اللي قبله لو فشل، اللي بعده بيمشي عادي
+    await assert.rejects(() => lock.run('chat:x', async () => { throw new Error('وقع'); }));
+    const after = await lock.run('chat:x', async () => 'ماشي');
+    assert.strictEqual(after, 'ماشي', 'الصف اتقفل بعد فشل نداء');
+
+    // الأداة نفسها: هاندلرز المتصفح معدّيين من الصف. بنحسب أقصى عدد نداءات
+    // متزامنة على نفس الجلسة — لازم يبقى ١.
+    const manager = require('../src/browser/manager');
+    const tools = require('../src/tools/browser');
+    const open = tools.find((t) => t.name === 'browser_open').handler;
+    const orig = manager.getSession;
+    let active = 0;
+    let maxActive = 0;
+    manager.getSession = async () => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await sleep(80);
+      active--;
+      const err = new Error('stub: مفيش متصفح في الاختبار');
+      err.code = 'BROWSER_MISSING';
+      throw err;
+    };
+    try {
+      const ctx = { chatId: '111', channel: 'telegram', config: { security: { allowedHosts: [] } }, logger: { info() {}, warn() {}, error() {}, debug() {} } };
+      await Promise.all([
+        open({ url: 'https://example.com/a' }, ctx),
+        open({ url: 'https://example.com/b' }, ctx),
+        open({ url: 'https://example.com/c' }, ctx)
+      ]);
+      assert.strictEqual(maxActive, 1, 'أكتر من نداء متصفح اشتغل في نفس اللحظة على نفس الشات: ' + maxActive);
+    } finally {
+      manager.getSession = orig;
+      lock.reset();
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

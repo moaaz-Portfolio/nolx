@@ -39,7 +39,7 @@ function amountKey(raw) {
 // fallback: إيه اللي بيتقري كـ"مبلغ" (رقم + كلمة عملة). الرقم اللي في حقل
 // باسم مبلغ (MONEY_FIELD) بيتقري من غير القايمة دي.
 // كل المبالغ اللي في نص: ١٢٥٠ جنيه، 150 EGP، 3.5 دولار
-const MONEY_RE = /(\d[\d.,\u0660-\u0669]*)\s*(?:جنيه|جنية|ج\.م|ريال|درهم|دينار|دولار|يورو|EGP|USD|SAR|AED|EUR)/gi;
+const MONEY_RE = /(\d[\d.,\u0660-\u0669]*)\s*(?:جنيه|جنية|ج\.م|ريال|درهم|دينار|دولار|يورو|EGP|USD|SAR|AED|EUR|مليون|مليار|ألف|الف|آلاف)/gi;
 
 // رقم كبير من غير كلمة عملة: «1300»، «ال 250»، «4 مليون». ده جه من main
 // (9b7251b) وبيفضل هنا بعد ما الدالة انتقلت من guards.js: اللي بيهمّه في الرد
@@ -240,6 +240,20 @@ const CLAIM_SPECS = [
     claim: /(تم\s*(الحذف|حذف))|(مسحت)|(اتحذف)|(اتمسح)|(حذفت)|(deleted|removed)/i,
     accepts: [
       { tool: DELETE_TOOL, fields: ['deleted', 'removed', 'ok', 'id', 'ref_id'] }
+    ]
+  },
+  {
+    // ادعاء حجز/شراء/دفع من غير أثر أداة. القاعدة دي كانت على main (4f7d632)
+    // ومسافتش هنا: «تم الحجز» أو «دفعت» معناه إن فلوس صاحبك اتصرفت، ولازم
+    // يبقى فيه استدعاء دفع أو حجز ناجح وراه — مش كلام من دماغ الموديل.
+    kind: 'purchase',
+    claim: /(تم\s*(الحجز|الشراء|الدفع|الخصم)|اشتريت(ه|ها)?(\s*لك)?|دفعت|اتدفع|حجزت|اتحجز|اتشرى|(booking|payment|purchase)\s*(was\s*)?(made|confirmed|completed))/i,
+    accepts: [
+      { tool: /(^|_)(pay|payment|checkout|order|book|booking|reserve|purchase|buy)($|_)/i, fields: ['order_id', 'orderId', 'booking_id', 'bookingId', 'receipt', 'receipt_id', 'paid', 'payment_id', 'confirmation', 'confirmed', 'total', 'amount', 'id'] },
+      { tool: SEND_TOOL, fields: ['receipt', 'order_id', 'booking_id'] },
+      // الحجز والدفع بيحصلوا من المتصفح: الضغط على «ادفع» أو استخراج تأكيد
+      // الحجز. الدليل هو الحقل اللي رجع (رقم الطلب/تأكيد)، مش اسم الأداة لوحده.
+      { tool: /(^|_)(browser|click|navigate|extract|fill|type|submit)($|_)/i, fields: ['booking_id', 'order_id', 'confirmed', 'confirmation', 'receipt', 'paid', 'payment_id', 'total', 'amount'] }
     ]
   },
   {

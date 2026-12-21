@@ -3936,14 +3936,22 @@ module.exports = {
     assert.ok(search.matchCount(it('إيطاليا', 'وزراء'), 'رئيس وزراء ايطاليا') >= 1);
   });
 
-  await test('١٢٢. احتياطي التحقق (قايمة الكلمات): «الخطة اتسجلت» مش ادعاء تسجيل حساب', async () => {
-    // الحاجز كان بيقفل أي رد فيه "اتسجلت" على إنه ادعاء إنشاء حساب، فالرد
-    // الصحيح "الخطة اتسجلت والحلقة اتقفلت" كان بيتحول لـ"مش قادر أوصل للمعلومة".
-    const g = require('../src/ai/guards');
-    assert.deepStrictEqual(g.claimsWithoutProof('الخطة اتسجلت، والحلقة اتقفلت.', 'سجلت الخطة\nقفلت الحلقة'), []);
-    assert.deepStrictEqual(g.claimsWithoutProof('تم إنشاء الحساب على الموقع', 'page loaded'), ['signup']);
-    assert.deepStrictEqual(g.claimsWithoutProof('اتسجلت في الموقع', 'Welcome to your dashboard'), []);
-    assert.deepStrictEqual(g.claimsWithoutProof('تم إرسال كود التحقق', 'sent a verification code'), []);
+  await test('١٢٢. التحقق من الادعاء: «الخطة اتسجلت» مش ادعاء إنشاء حساب', async () => {
+    // نفس الحالة اللي كانت بتتكسر بالقايمة: رد صحيح بيقول إن الخطة اتسجلت
+    // كان بيتقري كإنه ادعاء إنشاء حساب ويتحول لـ«مش قادر أوصل». دلوقتي الحكم
+    // من الاستدعاء مش من الكلمة: مفيش استدعاء تسجيل، ومفيش ادعاء تسجيل.
+    const { createLedger, checkClaims } = require('../src/ai/evidence');
+    const l = createLedger();
+    l.record({ tool: 'write_file', ok: true, text: 'الخطة اتسجلت في ملف', fields: { documents: 1 } });
+    const ok = checkClaims({ draft: 'الخطة اتسجلت، والحلقة اتقفلت.', ledger: l });
+    assert.ok(!ok.unverified.some((u) => u.kind === 'signup'), '«الخطة اتسجلت» اتقريت كادعاء حساب: ' + JSON.stringify(ok.unverified));
+
+    const empty = createLedger();
+    const bad = checkClaims({ draft: 'تم إنشاء الحساب على الموقع', ledger: empty });
+    assert.ok(bad.unverified.some((u) => u.kind === 'signup'), 'ادعاء حساب من غير أي استدعاء عدّى: ' + JSON.stringify(bad.unverified));
+    // و«اتسجلت في الموقع» لسه ادعاء حساب، لأن الفعل على الحساب مش على الشغل.
+    const site = checkClaims({ draft: 'اتسجلت في الموقع', ledger: empty });
+    assert.ok(site.unverified.some((u) => u.kind === 'signup'), '«اتسجلت في الموقع» عدّت من غير استدعاء');
   });
 
   await test('١٢٣. سقف الشغل المتزامن بيتحترم: مفيش شغل زيادة على السقف', async () => {
@@ -4000,9 +4008,22 @@ module.exports = {
   // التحقق من الادعاءات مش هنا: فرع fix/verified-claims فيه دفتر أدلة (ledger)
   // بيحكم على كل ادعاء مقابل استدعاء ناجح بعينه. الاختبار ده بيتنقل على الدفتر
   // لما ينزل، ومتعلّم skip بسبب واضح بدل ما يتمسح أو يعدّي على مدقق تاني.
-  await test('١٢٤. التحقق من ادعاءات الرد: بيتنقل على دفتر الأدلة (fix/verified-claims)', async () => {
-    throw new Error('غير مفعّل');
-  }, { skip: true, reason: 'مستني فرع fix/verified-claims (ledger). مدقق تاني على نفس الفرع مش مسموح — التحقق بيتنقل على الدفتر ويتأكد إن ادعاء غير مدعوم مبيوصلش لصاحبك.' });
+  await test('١٢٤. التحقق من ادعاءات الرد: الدفتر بيحكم، والادعاء من غير استدعاء مبيعديش', async () => {
+    // الدفتر بقى موجود، فالاختبار بقى حقيقي: استدعاء ناجح بيثبت الادعاء،
+    // وادعاء من غير استدعاء بيتقفل — والاتنين من نفس الدالة اللي الوكيل بيناديها.
+    const { createLedger, checkClaims } = require('../src/ai/evidence');
+    const withProof = createLedger();
+    withProof.record({ tool: 'send_email', ok: true, text: 'sent a verification code', fields: { message_id: 'MSG-1' } });
+    const verified = checkClaims({ draft: 'تم إرسال كود التحقق', ledger: withProof });
+    assert.strictEqual(verified.unverified.length, 0, 'ادعاء عنده استدعاء ناجح اتقفل: ' + JSON.stringify(verified.unverified));
+    assert.ok(verified.verified.some((v) => v.kind === 'code' || v.kind === 'sent'), 'الادعاء ما اتسجلش كدليل: ' + JSON.stringify(verified.verified));
+
+    const without = createLedger();
+    without.record({ tool: 'send_email', ok: false, text: 'error', error: 'smtp refused' });
+    const bad = checkClaims({ draft: 'تم إرسال كود التحقق', ledger: without });
+    assert.ok(bad.unverified.length > 0, 'ادعاء على استدعاء فاشل عدّى كدليل');
+    assert.strictEqual(bad.verified.length, 0, 'استدعاء فاشل اتحسب دليل');
+  });
 
   await test('١٢٥. ملاءمة نتايج البحث يحكمها الموديل، والكلمات احتياطي', async () => {
     const search = require('../src/tools/search');
@@ -5823,20 +5844,25 @@ module.exports = {
   });
 
   await test('١٧٠. ادعاء شراء أو دفع من غير أثر أداة بيتلقط، واللي قاله هو مش ادعاء', async () => {
-    // الجرد: CLAIM_RULES بتغطي الإرسال والكود والتسجيل والحذف، ومش مغطية
-    // «تم الحجز» و«تم الشراء» و«دفعت» و«اشتريت». يعني البوت يقدر يقول لصاحبه
-    // إن حاجة اتحجزت أو فلوسه اتصرفت وهو مش متأكد.
-    const g = require('../src/ai/guards');
-    assert.deepStrictEqual(g.claimsWithoutProof('تم الحجز يا فندم، الفندق أكد.', '', ''), ['purchase'], 'ادعاء حجز من غير أثر');
-    assert.deepStrictEqual(g.claimsWithoutProof('دفعت تمن التذكرة خلاص.', '', ''), ['purchase'], 'ادعاء دفع من غير أثر');
-    assert.deepStrictEqual(g.claimsWithoutProof('اشتريت لك المقعد اللي جنب الشباك.', '', ''), ['purchase'], 'ادعاء شراء من غير أثر');
+    // «تم الحجز» و«دفعت» و«اشتريت» ادعاءات عن فلوس صاحبك. على main كانت
+    // بتتلقط بقايمة كلمات؛ هنا بيتلقطوا من الدفتر: مفيش استدعاء دفع/حجز
+    // ناجح = الادعاء مش مثبت.
+    const { createLedger, checkClaims } = require('../src/ai/evidence');
+    const empty = createLedger();
+    for (const draft of ['تم الحجز يا فندم، الفندق أكد.', 'دفعت تمن التذكرة خلاص.', 'اشتريت لك المقعد اللي جنب الشباك.']) {
+      const r = checkClaims({ draft, ledger: empty });
+      assert.ok(r.unverified.some((u) => u.kind === 'purchase'), 'ادعاء شراء/دفع عدّى من غير استدعاء: ' + draft + ' → ' + JSON.stringify(r.unverified));
+    }
     // أثر من أداة حقيقية = مش ادعاء
-    assert.deepStrictEqual(g.claimsWithoutProof('تم الحجز يا فندم.', 'booking confirmed #12345', ''), [], 'الحجز حصل فعلًا');
-    // هو اللي قالها بنفسه: مش ادعاء من البوت
-    assert.deepStrictEqual(g.claimsWithoutProof('دفعت الفاتورة.', '', 'دفعت الفاتورة خلاص'), [], 'كلامه هو مش ادعاء');
-    // والقواعد القديمة لسه شغالة
-    assert.deepStrictEqual(g.claimsWithoutProof('مسحت الملف.', '', ''), ['delete'], 'قاعدة الحذف');
-    assert.deepStrictEqual(g.claimsWithoutProof('تمام، معاك.', '', ''), [], 'كلام عادي');
+    const paid = createLedger();
+    paid.record({ tool: 'browser_click', ok: true, text: 'booking confirmed #12345', fields: { booking_id: '12345', confirmed: true } });
+    const ok = checkClaims({ draft: 'تم الحجز يا فندم.', ledger: paid });
+    assert.strictEqual(ok.unverified.length, 0, 'الحجز حصل وفيه استدعاء، وبرضه اتقفل: ' + JSON.stringify(ok.unverified));
+    // الحذف لسه بيتلقط، والكلام العادي لسه بيعدي
+    const del = checkClaims({ draft: 'مسحت الملف.', ledger: empty });
+    assert.ok(del.unverified.some((u) => u.kind === 'delete'), 'قاعدة الحذف وقعت');
+    const plain = checkClaims({ draft: 'تمام، معاك.', ledger: empty });
+    assert.strictEqual(plain.unverified.length, 0, 'كلام عادي اتقفل: ' + JSON.stringify(plain.unverified));
   });
 
   await test('١٧١. «واتساب اتوصل» مش بتتقال لحظة فتح السوكيت: لازم الاتصال يثبت الأول', async () => {

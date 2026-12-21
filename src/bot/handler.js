@@ -63,6 +63,9 @@ function createHandler({
   // الشات. الردود بتروح لصاحب الرسالة، والشغل بيكمل لوحده في حاله.
   const activeReporters = new Map();      // taskId -> { chatId, reporter, objective }
   const chatTasks = new Map();            // chatId -> Set(taskId) الشغال دلوقتي
+  // طلبات جديدة وصلت والشغل شغال: بتستنى دورها وتبدأ لما المهمة الحالية
+  // تخلص — مش بتشتغل جنبها ومش بتتبلع.
+  const queuedRequests = new Map();       // chatId -> [طلب مستني]
   const lastTaskStarted = new Map();      // chatId -> آخر مهمة بدأت
   // إيقاف/إلغاء الشغل: نفس الميكانيكا اللي كانت في فرع الكلمات، بس اللي
   // بيوصلها بقى intent من الموديل (أو الأرضية لو وقع) — مش مطابقة كلمة.
@@ -639,9 +642,19 @@ function createHandler({
       // أي حاجة مش كلام عادي ومش سؤال حالة ومش «كمّل» ومش موافقة: دي تعليمة
       // على الشغل الشغال. القرار ممكن يرجع من غير intent خالص (الأرضية)،
       // والحالة دي بتتوجّه هنا كمان — مش مهمة تانية.
-      if (running && String(running.status) === 'running' && decision.intent !== 'chat') {
-        const steered = await steerTask(running, text, chatId, role);
-        if (steered) return steered;
+      if (running && String(running.status) === 'running') {
+        // تصحيح أو إضافة للطلب الشغال، أو كلمة إيقاف: بتتضاف لنفس المهمة.
+        if (decision.intent === 'correct' || decision.intent === 'stop' || decision.intent === 'cancel') {
+          const steered = await steerTask(running, text, chatId, role);
+          if (steered) return steered;
+        } else if (decision.intent !== 'chat') {
+          // طلب جديد بجد: بيستنى دوره. رد فوري بيقول كده، والشغل بيبدأ بعد
+          // المهمة الحالية — مش بالتوازي ومش سكوت.
+          if (!queuedRequests.has(String(chatId))) queuedRequests.set(String(chatId), []);
+          queuedRequests.get(String(chatId)).push({ chatId, text, userId, conversationId: conversation.id, casual, decision, role, chat });
+          await channels.sendMessage(chatId, copy.chat.queuedBehind(running.id));
+          return { handled: 'queued', taskId: running.id };
+        }
       }
     }
 
@@ -828,6 +841,13 @@ function createHandler({
         if (!live.size) chatTasks.delete(chatId);
       }
       control.clear(task.id);
+      // طلب كان مستني الدور: بيبدأ دلوقتي، واحد ورا التاني في نفس الشات.
+      const queue = queuedRequests.get(String(chatId));
+      if (queue && queue.length) {
+        const next = queue.shift();
+        if (!queue.length) queuedRequests.delete(String(chatId));
+        Promise.resolve().then(() => runTask(next)).catch((err) => logger.error('queued task failed', err.message));
+      }
     }
   }
 

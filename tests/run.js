@@ -272,7 +272,10 @@ function steerHarness(opts = {}) {
     facts: store.facts, cost: null, registry: null, recovery: store.recovery, approvals, agent,
     channels, commands: { handle: async () => null },
     progress: { begin: () => ({ status: async () => {}, finish: async (t) => { if (t) texts.push({ chatId: '111', text: t }); } }) },
-    human, provider: opts.provider || null
+    human,
+    provider: opts.provider === undefined
+      ? { modelName: 'fake', chat: async () => ({ message: { content: '{"intent":"request","answer":"text","pending":"","why":"work"}' } }) }
+      : opts.provider
   });
   const inbound = (text, extra = {}) => handler.handleInbound({
     chatKey: '111', fromId: '111', text, isOwner: true, chatType: 'private', channel: 'telegram', ...extra
@@ -3416,6 +3419,34 @@ module.exports = {
     // والنص اللي فيه كلمة إيقاف فعلًا بيوقف
     const stop = await h.inbound('وقف الشغل');
     assert.strictEqual(stop.handled, 'stopped', 'كلمة الإيقاف ماأوقفتش: ' + JSON.stringify(stop));
+    h.release();
+    await first;
+    h.store.db.close();
+  });
+
+  await test('٢٩٤. الموديل وقع والشغل شغال: الرسالة بتتضاف للشغل — تصحيح وسؤال وطلب، ومفيش حاجة بتضيع', async () => {
+    // الموديل مش متاح: الأرضية مابتفرّقش بين سؤال عن الشغل وطلب جديد، فكل
+    // رسالة بتتضاف للشغل الشغال، والرد بيقول الشغل واقف فين — مش إقرار طابور
+    // ومش سكوت. التلاتة بيتقاسوا هنا: تصحيح، سؤال، طلب.
+    const h = steerHarness({ provider: { modelName: 'fake', chat: async () => { throw new Error('model down'); } } });
+    const control = require('../src/services/control');
+    const first = h.inbound('اعمل بحث طويل');
+    await fakes.waitUntil(() => h.runs.length === 1, 8000);
+    const task = h.store.db.get('SELECT * FROM tasks ORDER BY id DESC LIMIT 1');
+
+    for (const [label, msg] of [['تصحيح', 'ركّز على الأسعار القديمة'], ['سؤال', 'كمل ولا لأ؟'], ['طلب', 'هاتلي ملخص']]) {
+      const before = h.texts.length;
+      const out = await h.inbound(msg);
+      assert.strictEqual(out.handled, 'steered', `${label}: ماخدش مسار التعليمة: ` + JSON.stringify(out));
+      const notes = control.takeNotes(task.id);
+      assert.ok(notes.length >= 1 && String(notes[notes.length - 1]).includes(msg.slice(0, 8)), `${label}: التعليمة ماحصلتش للمهمة: ` + JSON.stringify(notes));
+      const said = h.texts.slice(before).map((t) => String(t.text || '')).join(' | ');
+      assert.ok(!/هبدأه لما المهمة الحالية/.test(said), `${label}: إقرار طابور بدل إضافة للشغل: ` + said);
+      assert.ok(/شغال على|خطوة|دقيقة/.test(said), `${label}: الرد مش من حالة الشغل: ` + said);
+      const row = h.store.db.get('SELECT status FROM tasks WHERE id = ?', [task.id]);
+      assert.strictEqual(row.status, 'running', `${label}: المهمة اتوقفت`);
+    }
+
     h.release();
     await first;
     h.store.db.close();

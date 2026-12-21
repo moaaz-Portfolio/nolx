@@ -656,6 +656,18 @@ function createHandler({
           const steered = await steerTask(running, text, chatId, role);
           if (steered) return steered;
         } else if (intent !== 'chat') {
+          // الموديل مش متاح؟ الأرضية هي اللي قررت، والأرضية مابتفرّقش بين
+          // سؤال عن الشغل وطلب جديد. في الحالة دي الرسالة بتتضاف للشغل
+          // الشغال — مفيش حاجة بتضيع، ومفيش حاجة بتشتغل بالتوازي، وبيشوف
+          // الشغل واقف فين. لما الموديل يقرر، الطابور زي ما هو.
+          const modelDecided = decision.source === 'model' || decision.source === 'model_guarded';
+          if (!modelDecided) {
+            const steered = await steerTask(running, text, chatId, role);
+            if (steered) {
+              await channels.sendMessage(chatId, statusLine(running));
+              return { handled: 'steered', taskId: running.id, degraded: true };
+            }
+          }
           // طلب جديد بجد: بيستنى دوره. الرد الفوري الأول — الحاجة الوحيدة
           // اللي اتوعد بيها — وبعدين الصف. أي غلط في الصف مبيبلعش الرد.
           const qState = busyState(chatId, running);

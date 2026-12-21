@@ -664,7 +664,7 @@ async function main() {
   // خروج عند السكون: البوت بيتشغّل يدوي وقت التطوير، فمش معقول يفضل ماسك
   // runner وهو مش مستخدم. المدة ثابتة هنا ومكان واحد لتغييرها — مش input
   // على زرار التشغيل. مابنقفلش وفيه مهمة شغالة أو شغل مستني.
-  const IDLE_EXIT_MINUTES = 30;
+  const IDLE_EXIT_MINUTES = 5;
   let lastInboundAt = Date.now();
   const idleTimer = setInterval(() => {
     if (!running) return;

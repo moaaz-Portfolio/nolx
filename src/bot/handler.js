@@ -586,7 +586,7 @@ function createHandler({
     // خبر وحش مستثنى: القرار بيتحول لكلام بالقصد، والرد عليه محتاج المسار
     // الكامل مش سطر كلام عادي. القاعدة أمان، مش تفضيل.
     if (decision.intent === 'chat' && decision.kind !== 'bad_news') {
-      await replyChat({ chatId, text, conversationId: conversation.id, chat });
+      await replyChat({ chatId, text, conversationId: conversation.id, chat, role });
       return { handled: 'chat', source: decision.source };
     }
 
@@ -620,7 +620,7 @@ function createHandler({
 
   // رد على كلام: نداء واحد بالتاريخ، من غير أدوات ومن غير صف مهمة. الرد
   // بيتسجل في المحادثة والتكلفة زي أي رد — اللي مش بيتعمل هو المهمة.
-  async function replyChat({ chatId, text, conversationId, chat = null }) {
+  async function replyChat({ chatId, text, conversationId, chat = null, role = audience.ROLES.OWNER }) {
     let history = [];
     try {
       const recent = conversations.messages(chatId, 21);
@@ -633,7 +633,7 @@ function createHandler({
     try {
       if (provider && typeof provider.chat === 'function') {
         const res = await provider.chat({
-          messages: [{ role: 'system', content: buildChatPrompt({ chat }) }, ...history, { role: 'user', content: text }],
+          messages: [{ role: 'system', content: buildChatPrompt({ chat, role }) }, ...history, { role: 'user', content: text }],
           tools: [], maxTokens: 300, temperature: 0.4
         });
         if (cost && res && res.usage) cost.record({ usage: res.usage, model: config.model && config.model.name });

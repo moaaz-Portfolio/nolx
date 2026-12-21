@@ -8250,6 +8250,51 @@ module.exports = {
     assert.ok(!/بتاع صاحب الحساب/.test(owner), 'برومبت صاحب الحساب بقى بيتكلم عنه بصيغة الغائب');
   });
 
+  // ------------------------- 244) عضو جروب بيكتب كلام عادي: مين اللي قدامه
+  await test('٢٤٤. عضو جروب بيكتب كلام عادي: البرومبت بيقول مساعد صاحب الحساب، مش اللي بيسأل', async () => {
+    // السؤال اللي التيست ده بيجاوبه: عضو في جروب بيكتب كلام عادي — البرومبت
+    // اللي بيوصله بيقول إنه مساعد مين؟ الإجابة من المسار الحقيقي: الرسالة
+    // بتدخل من تليجرام، وبتمر على المعالج، والبرومبت اللي الموديل شافه هو اللي
+    // بيتحقق.
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'أهلاً، أنا NOLX.' }]);
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase,
+      MODEL_BASE_URL: model.baseUrl,
+      DB_PATH: path.join(tmpdir('tg-guest-chat-'), 'g.db')
+    }), tg);
+    await bot.ready;
+    try {
+      const group = '-1007770002';
+      tg.pushMessage('انت مين؟', { chatId: group, fromId: '555002', chatType: 'supergroup', chatTitle: 'جروب الشغل', firstName: 'محمد' });
+      await tg.waitForSend((m) => String(m.chatId) === group && String(m.text || '').length > 0, 25000);
+      await sleep(400);
+      const systems = model.state.requests
+        .map((r) => String((((r.messages || []).find((m) => m && m.role === 'system') || {}).content) || ''))
+        .filter(Boolean);
+      assert.ok(systems.length, 'الموديل ما اتنداش على رسالة العضو');
+      assert.ok(systems.some((s) => s.includes('المساعد الشخصي بتاع صاحب الحساب')),
+        'برومبت العضو مش بيقول إنه مساعد صاحب الحساب: ' + systems.map((s) => s.split('\n')[0]).join(' | ').slice(0, 300));
+      assert.ok(!systems.some((s) => s.includes('بتاع اللي قدامك في الشات')),
+        'برومبت العضو بيقول إن اللي قدامه هو صاحب الحساب');
+      // ومسار رد الكلام العادي (replyChat) مش هو اللي رد على العضو: لو كان
+      // وصل له، كان البرومبت هيبقى نص buildChatPrompt («الرسالة دي كلام عادي»)
+      // من غير فرع العضو.
+      assert.ok(!systems.some((s) => s.includes('الرسالة دي كلام عادي مش مهمة')),
+        'رسالة العضو مشيت على مسار رد الكلام العادي');
+    } finally { await bot.stop(); await tg.close(); await model.close(); }
+  });
+
+  // ------------------- 245) برومبت رد الكلام العادي بيقرا الدور
+  await test('٢٤٥. رد الكلام العادي بيتبني على الدور: عضو الجروب مش صاحب الحساب', async () => {
+    const { buildChatPrompt } = require('../src/ai/prompts');
+    const owner = buildChatPrompt({ chat: { type: 'private', channel: 'telegram' } });
+    assert.ok(/بتاع اللي قدامك في الشات/.test(owner), 'برومبت صاحب الحساب اتغير');
+    const guest = buildChatPrompt({ chat: { type: 'group', channel: 'telegram', title: 'جروب الشغل' }, role: 'guest' });
+    assert.ok(!/بتاع اللي قدامك/.test(guest), 'برومبت العضو في مسار الكلام بيقول إن اللي قدامه هو صاحب الحساب');
+    assert.ok(/بتاع صاحب الحساب/.test(guest), 'برومبت العضو في مسار الكلام مش بيقول إنه مساعد صاحب الحساب');
+  });
+
 
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;

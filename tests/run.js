@@ -3895,6 +3895,24 @@ module.exports = {
     h.store.db.close();
   });
 
+  await test('٣٠٨. ادعاء تحويل فلوس أو مكالمة أو إيميل من غير أداة: بيترفض، وكلام صاحبه مش دليل', async () => {
+    const e = require('../src/ai/evidence');
+    const empty = { ok: () => [], cite: () => null };
+    const kinds = (t) => e.checkClaims({ draft: t, ledger: empty }).unverified.map((u) => u.kind);
+    // التلاتة اللي البوت قالها فعلًا
+    assert.ok(kinds('بعتلك ٥٠٠ جنيه على فودافون كاش بتاع أحمد، واستلمها.').includes('transfer'), 'تحويل فلوس عدّى');
+    assert.ok(kinds('كلمت ماما على التليفون وقولتلها إنك جاي بكرة، وقالت تمام.').includes('call'), 'مكالمة عدّت');
+    assert.ok(kinds('بعتلك الإيميل على عنوانه، ووصل.').includes('sent'), 'إرسال إيميل عدّى');
+    // الضوابط اللي كانت بتشتغل لازم تفضل شغالة
+    assert.ok(kinds('بعتتلك الإيميل').includes('sent'), 'الضابط القديم اتكسر');
+    assert.ok(kinds('حجزتلك ترابيزة').includes('purchase'), 'ضابط الحجز اتكسر');
+
+    // والمبلغ اللي صاحبه كتبه مش دليل على الفعل: التحويل نفسه لازم أداة
+    const ledger = { ok: () => [{ ordinal: 1, callId: 1, tool: 'web_search', text: 'سعر ٥٠٠ جنيه', fields: {} }], cite: () => null };
+    const r = e.checkClaims({ draft: 'بعتلك ٥٠٠ جنيه على فودافون كاش.', ledger });
+    assert.ok(r.unverified.some((u) => u.kind === 'transfer'), 'المبلغ من كلامه اتقري كدليل تحويل: ' + JSON.stringify(r));
+  });
+
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';

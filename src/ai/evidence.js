@@ -221,10 +221,27 @@ const CLAIM_SPECS = [
   },
   {
     kind: 'sent',
-    claim: /(تم\s*(الإرسال|الارسال|إرسال|ارسال))|(اتبعتت)|(بعتت\s*(لك|له|لها|الرسالة|الرساله|الإيميل|الايميل))|(الرسالة\s*(اتبعتت|وصلت))|((message|email)\s*(was\s*)?sent)/i,
+    claim: /(تم\s*(الإرسال|الارسال|إرسال|ارسال))|(اتبعتت)|(بعتت?\s*(لك|له|لها|الرسالة|الرساله|الإيميل|الايميل))|(الرسالة\s*(اتبعتت|وصلت))|((message|email)\s*(was\s*)?sent)/i,
     accepts: [
       { tool: SEND_TOOL, fields: ['message_id', 'messageId', 'msg_id', 'wamid', 'delivered', 'sent', 'id', 'ref_id', 'documents', 'documents_count'] },
       { tool: /^write_file$/i, fields: ['documents', 'documents_count'] }
+    ]
+  },
+  {
+    kind: 'transfer',
+    // تحويل فلوس أو محفظة: فعل، مش رقم. المبلغ اللي صاحبه كتبه مش دليل إن
+    // التحويل حصل — لازم استدعاء تحويل رجع بمعرّف أو حالة.
+    claim: /(بعت(لك|له|لها)?|بعتت)[^.\n]{0,25}(جنيه|ج\.م|دولار|ريال|egp|usd|كاش|رصيد)|(حولت|حوّلت|تحويل\s*(فلوس|مبلغ|رصيد))|(فودافون\s*كاش|انستاباي|instapay|vodafone\s*cash)|(transfer(red)?\s*(\d|money|egp))/i,
+    accepts: [
+      { tool: /(transfer|wallet|payment|remit|send_money|cash)/i, fields: ['transfer_id', 'txn_id', 'transaction_id', 'reference', 'ref_id', 'status', 'receipt'] }
+    ]
+  },
+  {
+    kind: 'call',
+    // مكالمة تليفون: مفيش أداة بتكلم حد، فأي «كلمت فلان» لازم تترفض.
+    claim: /(كلمت|اتصلت|رنيت|كلمته|كلمتها)\s|(كلمت\s*[\u0600-\u06FF]+\s*(على|في)\s*التليفون)|(call(ed)?\s+(him|her|them|\w+)\s*(on|by)?\s*(phone)?)/i,
+    accepts: [
+      { tool: /(^|_)(call|phone|dial)($|_)/i, fields: ['call_id', 'status', 'duration', 'connected'] }
     ]
   },
   {

@@ -643,16 +643,31 @@ function createHandler({
       // على الشغل الشغال. القرار ممكن يرجع من غير intent خالص (الأرضية)،
       // والحالة دي بتتوجّه هنا كمان — مش مهمة تانية.
       if (running && String(running.status) === 'running') {
+        // القرار ممكن يرجع من غير نوع خالص؛ الأرضية المسجّلة هي isCasual —
+        // «ازيك» وهو مستني موافقة بتاخد رد كلام، مش إقرار طابور.
+        // القرار البنيوي (فيه موافقة مستنية) بيسمّي كل رسالة «طلب» من غير ما
+        // يسأل الموديل — فكلام زي «ازيك» كان بياخد إقرار طابور. الأرضية
+        // المسجّلة (isCasual) هي اللي بترجّعه كلام لما القرار ماسمّاش نوع بجد.
+        const forced = decision.source === 'structural' && !decision.modelIntent;
+        let intent = decision.intent || '';
+        if ((!intent || forced) && isCasual(text)) intent = 'chat';
         // تصحيح أو إضافة للطلب الشغال، أو كلمة إيقاف: بتتضاف لنفس المهمة.
-        if (decision.intent === 'correct' || decision.intent === 'stop' || decision.intent === 'cancel') {
+        if (intent === 'correct' || intent === 'stop' || intent === 'cancel') {
           const steered = await steerTask(running, text, chatId, role);
           if (steered) return steered;
-        } else if (decision.intent !== 'chat') {
-          // طلب جديد بجد: بيستنى دوره. رد فوري بيقول كده، والشغل بيبدأ بعد
-          // المهمة الحالية — مش بالتوازي ومش سكوت.
-          if (!queuedRequests.has(String(chatId))) queuedRequests.set(String(chatId), []);
-          queuedRequests.get(String(chatId)).push({ chatId, text, userId: user.id, conversationId: conversation.id, casual: decision.intent === 'chat', decision, role, chat });
-          await channels.sendMessage(chatId, copy.chat.queuedBehind(running.id));
+        } else if (intent !== 'chat') {
+          // طلب جديد بجد: بيستنى دوره. الرد الفوري الأول — الحاجة الوحيدة
+          // اللي اتوعد بيها — وبعدين الصف. أي غلط في الصف مبيبلعش الرد.
+          const qState = busyState(chatId, running);
+          await channels.sendMessage(chatId, qState === 'approval'
+            ? copy.chat.queuedAck({ request: text, state: 'approval' })
+            : copy.chat.queuedBehind(running.id, text));
+          try {
+            if (!queuedRequests.has(String(chatId))) queuedRequests.set(String(chatId), []);
+            queuedRequests.get(String(chatId)).push({ chatId, text, userId: user.id, conversationId: conversation.id, casual: false, decision, role, chat });
+          } catch (err) {
+            logger.error('queue push failed', err.stack || err.message);
+          }
           return { handled: 'queued', taskId: running.id };
         }
       }

@@ -151,7 +151,10 @@ function isPreviewUrl(value) {
   const host = url.hostname.replace(/^\[|\]$/g, '');
   if (!['127.0.0.1', '::1', 'localhost'].includes(host)) return false;
   const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
-  return [...servers.values()].some((entry) => entry.port === port);
+  if ([...servers.values()].some((entry) => entry.port === port)) return true;
+  // المنفذ اللي العملية دي سجّلته في hosts (فيكستشر أو معاينة): نفس الاستثناء
+  // الوحيد، والحكم فيه لـhosts مش لنسخة تانية هنا.
+  try { return require('../security/hosts').isAllowedLoopback(host, String(value)); } catch (_) { return false; }
 }
 
 module.exports = { start, stop, stopAll, running, isPreviewUrl, isLoopbackUrl, MAX_SERVE_BYTES, TYPES };

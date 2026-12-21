@@ -136,14 +136,15 @@ async function openUrl(args, ctx) {
   // http/https بس، والنطاق لازم يكون مسموح لو صاحبك حدد قايمة.
   // معاينة مشروع فتحناها إحنا: الصفحة اللي الموديل بناها. البورت لازم يكون
   // بورت معاينة شغال، مش أي عنوان محلي.
-  if (!preview.isPreviewUrl(args.url)) {
-    // عنوان الجهاز نفسه (127.0.0.1 وغيره): مفتوح لمعاينات المشاريع بس.
-    // قبل كده كان المتصفح بيفتح أي خدمة محلية على الجهاز.
+  // القرار النهائي عند hosts: هو اللي عنده استثناء المنفذ اللي العملية دي
+  // فتحته (معاينة مشروع أو سيرفر فيكستشر). preview.isPreviewUrl بتسأله بدل
+  // ما تكون هي الحكم، عشان مايبقاش فيه شكلين للاستثناء.
+  const verdict = hosts.checkDestination(args.url, { allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || [] });
+  if (!verdict.ok) {
     if (preview.isLoopbackUrl(args.url)) {
-      return 'مش هفتح الرابط: العنوان ده على الجهاز نفسه. المحلي مفتوح لمعاينة مشروع شغالة بس (project_serve).';
+      return 'مش هفتح الرابط: العنوان ده على الجهاز نفسه. المحلي مفتوح لمنفذ فتحته العملية دي بنفسها (معاينة مشروع أو فيكستشر)، ومش لأي خدمة تانية.';
     }
-    const verdict = hosts.checkUrl(args.url, { allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || [] });
-    if (!verdict.ok) return `مش هفتح الرابط: ${verdict.reason}`;
+    return `مش هفتح الرابط: ${verdict.reason}`;
   }
   try {
     const session = await sessionFor(args, ctx);

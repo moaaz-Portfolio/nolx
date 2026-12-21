@@ -98,4 +98,4 @@ function checkDestination(url, opts = {}) {
   return base;
 }
 
-module.exports = { checkUrl, parseAllowed, hostMatches, isPrivateHost, checkDestination, allowLoopbackPort, resetLoopbackPorts };
+module.exports = { checkUrl, parseAllowed, hostMatches, isPrivateHost, checkDestination, allowLoopbackPort, resetLoopbackPorts, isAllowedLoopback };

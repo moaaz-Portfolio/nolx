@@ -9688,6 +9688,74 @@ module.exports = {
     }
   });
 
+  // ------------------------------- 283) تنزيل حقيقي: الملف من الشبكة، مش من كلام
+  await test('٢٨٣. read_url save: ملف PDF حقيقي بيتنزل ببايتاته (١٣٢٦٤) وبيتبعت كمستند — مش خمس بايت من كلام الموديل', async () => {
+    const tool = require('../src/tools/fetch');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const fixture = fs.readFileSync(path.join(ROOT, 'tests/fixtures/dummy.pdf'));
+    const outDir = tmpdir('dl-');
+    const outDir2 = tmpdir('dl2-');
+    const outDir3 = tmpdir('dl3-');
+    const ctx = (extra = {}, dir = outDir) => ({
+      chatId: '111', channel: 'telegram', task: { id: 1 }, logger: quiet,
+      config: { security: { allowedHosts: [] }, storage: { output: dir }, limits: { ...extra } }
+    });
+    const realFetch = global.fetch;
+
+    // ١) الملف اللي فشل عنده: dummy.pdf من W3C، ١٣٢٦٤ بايت و%PDF
+    global.fetch = async () => new Response(fixture, { status: 200, headers: { 'content-type': 'application/pdf' } });
+    try {
+      const out = await tool.handler({ url: 'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf', save: true }, ctx());
+      assert.ok(out && typeof out === 'object', 'التنزيل رجّع نص مش ملف: ' + JSON.stringify(out));
+      assert.ok(Array.isArray(out.documents) && out.documents.length === 1, 'مفيش مستند بيتبعت: ' + JSON.stringify(out));
+      const file = out.documents[0];
+      const bytes = fs.readFileSync(file);
+      assert.strictEqual(bytes.length, 13264, 'حجم الملف اللي اتحفظ ' + bytes.length + ' بدل ١٣٢٦٤');
+      assert.strictEqual(bytes.subarray(0, 5).toString(), '%PDF-', 'الملف مش PDF');
+      assert.ok(bytes.equals(fixture), 'الملف اللي اتحفظ مش نفس بايتات الشبكة');
+      assert.ok(/13264/.test(String(out.text)) && /application\/pdf/.test(String(out.text)), 'النتيجة مابتقولش الحجم والنوع: ' + out.text);
+    } finally { global.fetch = realFetch; }
+
+    // ٢) السقف: ملف أكبر من الحد بيترفض صريح، ومفيش ملف نصّي بيتحفظ
+    global.fetch = async () => new Response(Buffer.alloc(4096, 1), { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+    try {
+      const out = await tool.handler({ url: 'https://example.com/big.bin', save: true }, ctx({ maxDownloadBytes: 1024 }, outDir2));
+      assert.strictEqual(typeof out, 'string', 'السقف عدّى: ' + JSON.stringify(out));
+      assert.ok(/أكبر من السقف/.test(out), 'الرفض مابيقولش السبب: ' + out);
+      assert.strictEqual(fs.readdirSync(outDir2).length, 0, 'اتحفظ ملف رغم إنه فوق السقف');
+    } finally { global.fetch = realFetch; }
+
+    // ٣) رد فاضي: مفيش ملف خمس بايت بيتحفظ ويتبعت
+    global.fetch = async () => new Response(Buffer.alloc(0), { status: 200, headers: { 'content-type': 'application/pdf' } });
+    try {
+      const out = await tool.handler({ url: 'https://example.com/empty.pdf', save: true }, ctx({}, outDir3));
+      assert.strictEqual(typeof out, 'string', 'رد فاضي اتحفظ كملف: ' + JSON.stringify(out));
+      assert.ok(/فاضي/.test(out), 'الرفض مابيقولش إن الرد فاضي: ' + out);
+      assert.strictEqual(fs.readdirSync(outDir3).length, 0, 'اتحفظ ملف فاضي');
+    } finally { global.fetch = realFetch; }
+  });
+
+  // ------------------- 284) نفس الحالة على الشبكة الحقيقية (بتتخطى لو مفيش نت)
+  await test('٢٨٤. نفس الملف من W3C على الشبكة الحقيقية: ١٣٢٦٤ بايت و%PDF — أو SKIP لو مفيش نت', async () => {
+    const tool = require('../src/tools/fetch');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const outDir = tmpdir('dl-live-');
+    const ctx = { chatId: '111', channel: 'telegram', task: { id: 1 }, logger: quiet, config: { security: { allowedHosts: [] }, storage: { output: outDir }, limits: {} } };
+    let out;
+    try {
+      out = await tool.handler({ url: 'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf', save: true }, ctx);
+    } catch (err) {
+      return { skip: 'الشبكة مش متاحة: ' + err.message };
+    }
+    if (typeof out === 'string') {
+      // فشل شبكة أو حجب من الموقع مش فشل للكود — بنتخطى وبنقول السبب.
+      return { skip: 'التنزيل الحقيقي مارجعش ملف: ' + out.slice(0, 120) };
+    }
+    const bytes = fs.readFileSync(out.documents[0]);
+    assert.strictEqual(bytes.length, 13264, 'الحجم الحقيقي ' + bytes.length);
+    assert.strictEqual(bytes.subarray(0, 5).toString(), '%PDF-', 'الملف الحقيقي مش PDF');
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

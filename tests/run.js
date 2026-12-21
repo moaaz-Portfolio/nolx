@@ -7108,9 +7108,12 @@ module.exports = {
       scores: moderated[0].scores, reasons: moderated[0].reasons, self: true
     });
     assert.ok(/صورة منك في الجروب/.test(selfReport), 'بلاغ صاحب البوت مش مكتوب بصيغة «منك»: ' + selfReport);
-    // البوابة: مسار الصورة مابيشيلش صاحب الحساب من الجروب. التأكيدين دول
-    // مقصودين هنا لأن ١٧٥ بتغطي البوابة في مسار الأوامر بس؛ من غيرهم، لو
-    // assertMayAct بقت no-op البوت هيطرد صاحب الحساب والتيست هيفضل أخضر.
+    // مسار الصورة مابيشيلش صاحب الحساب من الجروب. اللي بيمنع الطرد هنا هو
+    // السطر اللي بيسأل «المرسل صاحب الحساب؟» قبل الطرد في src/bot/whatsapp.js:563
+    // (!senderIsOwner) — مش assertMayAct: البوابة دي مسار الصورة مابيوصللهاش
+    // أصلاً لصاحب الحساب. اتأكد بالكسر في pass 46: شيل البوابة من
+    // whatsapp-groups.js → ١٩٦ و١٧٥ و٢٦٨ كلهم بيفضلوا خضر؛ شيل !senderIsOwner
+    // → ١٩٦ بيفشل. بوابة مسار الأوامر متغطية في ١٧٥.
     const removedOwner = fake.state.groupOps.filter((o) => o.action === 'remove' && (o.ids || []).includes(`${OWNER}@s.whatsapp.net`));
     assert.strictEqual(removedOwner.length, 0, 'البوت حاول يشيل صاحب الحساب من الجروب على صورة: ' + JSON.stringify(fake.state.groupOps));
     assert.strictEqual(fake.state.groupOps.filter((o) => o.action === 'remove').length, 0, 'فيه عملية طرد اتعملت من مسار صورة صاحب الحساب: ' + JSON.stringify(fake.state.groupOps));

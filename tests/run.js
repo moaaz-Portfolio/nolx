@@ -8019,6 +8019,63 @@ module.exports = {
   });
 
 
+  await test('٢٢٩. الـrecorder بيعيد المحاولة على 503 بدل ما يقع، والقرار بيتسجل بالموديل اللي رد فعلًا', async () => {
+    const http = require('http');
+    // سيرفر بيرجّع 503 مرتين وبعدين 200: من غير إعادة محاولة، الحالة بتقع
+    // من أول 503 (ده اللي حصل في رن 50773989008 و50774751654).
+    let hits = 0;
+    const server = http.createServer((req, res) => {
+      req.on('data', () => {});
+      req.on('end', () => {
+        hits += 1;
+        if (hits <= 2) {
+          res.writeHead(503, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 503, message: 'high demand', status: 'UNAVAILABLE' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          model: 'gemini-test-answered',
+          choices: [{ message: { content: '{"intent":"request","answer":"text","emoji":"","why":"سعر"}' } }]
+        }));
+      });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const dir = tmpdir('bench-retry-');
+    try {
+      const out = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [path.join(ROOT, 'tests', 'bench', 'case.js'), '--id', 'price-not-invented'], {
+          env: {
+            ...process.env,
+            BENCH_RECORD: '1',
+            BENCH_RECORD_WAIT_MS: '0,0',
+            MODEL_API_KEY: 'test-key',
+            MODEL_NAME: 'gemini-3.8-flash',
+            MODEL_BASE_URL: base,
+            BENCH_DECISIONS: path.join(dir, 'decisions.json')
+          },
+          stdio: ['ignore', 'pipe', 'pipe']
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (d) => { stdout += d.toString(); });
+        child.stderr.on('data', (d) => { stderr += d.toString(); });
+        child.on('close', () => {
+          const line = stdout.trim().split('\n').pop();
+          try { resolve(JSON.parse(line)); } catch (_) { resolve({ parse_error: true, stdout, stderr }); }
+        });
+      });
+      assert.ok(!out.parse_error, 'الحالة ما طلعتش سطر JSON: ' + JSON.stringify(out).slice(0, 400));
+      assert.strictEqual(hits, 3, `الـrecorder عمل ${hits} طلب بدل ٣ — يعني 503 مش بيتعاد عليه`);
+      assert.ok(out.recorded && out.recorded.length, 'الحالة وقعت على الـ503 من غير ما تسجل قرار: ' + JSON.stringify(out).slice(0, 300));
+      assert.strictEqual(out.recorded[0].model, 'gemini-test-answered', 'القرار اتسجل بالموديل المطلوب مش اللي رد فعلًا: ' + out.recorded[0].model);
+    } finally {
+      try { server.close(); } catch (_) {}
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

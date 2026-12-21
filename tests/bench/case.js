@@ -29,7 +29,11 @@ const RECORD_ENDPOINT = {
 // 429/5xx بيتعاد عليها (تلات محاولات، مسافة متزايدة). أول dispatch في
 // ٢١ ديسمبر وقع على 503 من أول حالة، وإعادة التشغيل اليدوية كلّفت رن كامل.
 const RETRY_STATUS = new Set([429, 500, 502, 503, 504]);
-const RETRY_WAIT_MS = [2000, 6000];
+// المسافات بين المحاولات، وبتتقرا من البيئة عشان التيست ما ينامش ٨ ثواني.
+const RETRY_WAIT_MS = String(process.env.BENCH_RECORD_WAIT_MS || '2000,6000')
+  .split(',')
+  .map((n) => Number(n.trim()))
+  .filter((n) => Number.isFinite(n) && n >= 0);
 
 async function callRealModel(messages) {
   if (!RECORD_ENDPOINT.baseUrl || !RECORD_ENDPOINT.apiKey || !RECORD_ENDPOINT.model) {

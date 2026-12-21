@@ -65,6 +65,10 @@ function imageGuard() {
   return imageGuardRef;
 }
 
+// للاختبار بس: حقن حارس بديل عشان التيست يدخل من نفس نقطة الدخول الحقيقية
+// (receiveFile) من غير ما يشغّل موديلات بايثون.
+function __setImageGuardForTest(fn) { imageGuardRef = fn; }
+
 // ملف أو صورة من صاحب البوت: بننزّلها في الـsandbox، وبندي الموديل مسارها
 // مع أداة المناسبة. من غير كده أي ملف بيضيع والبوت بيقول "ابعت نص".
 // الحد 20 ميجا (سقف تنزيل تليجرام للبوت).
@@ -95,12 +99,16 @@ async function receiveFile(tg, msg, caption) {
         chatJid: String(msg.chat && msg.chat.id),
         senderJid: String(msg.from && msg.from.id)
       });
-      if (verdict.action === 'delete') {
+      // decide() بترجّع 'kick' و'warn'، مش 'delete' و'notify'. المقارنة
+      // بالسترينجين القديمين كانت دايمًا false، فكل صورة تيليجرام كانت بتعدي
+      // للموديل زي ما هي — ولا حذف ولا بلاغ — والسويت كانت خضرا لأن كل
+      // التيستات كانت بتنادي decide() على طول ومحدش دخل من هنا.
+      if (verdict.action === 'kick') {
         deleteQuietly(dest);
         return copy.model.imageBlocked({ level: verdict.level });
       }
       if (verdict.action === 'skip-minor') return copy.model.imageSkippedMinor();
-      if (verdict.action === 'notify') {
+      if (verdict.action === 'warn') {
         const head = caption ? `${caption}\n` : '';
         return `${head}${copy.model.imageSuggestive()}\n${copy.model.fileSavedPhoto({ rel, bytes: got.bytes })}`;
       }
@@ -633,7 +641,14 @@ process.on('uncaughtException', (err) => {
   try { process.kill(process.pid, 'SIGTERM'); } catch (_) { process.exit(1); }
 });
 
-main().catch((err) => {
-  logger.error('فشل التشغيل:', err.stack || err.message);
-  process.exit(1);
-});
+// main() بيشتغل لما الملف ده يتنفذ كبرنامج (node bot.js). لما يتعمله require
+// من تيست، بنصدّر receiveFile عشان التيست يدخل من نفس المسار اللي الرسالة
+// الحقيقية بتدخل منه.
+if (require.main === module) {
+  main().catch((err) => {
+    logger.error('فشل التشغيل:', err.stack || err.message);
+    process.exit(1);
+  });
+}
+
+module.exports = { receiveFile, __setImageGuardForTest };

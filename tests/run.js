@@ -7758,6 +7758,56 @@ module.exports = {
     assert.strictEqual(plain.calls[0].tools, 0, 'الكلام العادي بياخد أدوات');
   });
 
+  await test('٢٢٢. صورة تيليجرام: الحارس بيحجب فعلًا — الملف بيتمسح والرد اللي بيوصل للموديل هو الحجب', async () => {
+    // القاعدة: تغيير التوصيل بيتختبر من نقطة الدخول. قبل كده كل التيستات
+    // كانت بتنادي decide() على طول، وbot.js كان بيقارن 'delete'/'notify' وهي
+    // بترجّع 'kick'/'warn' — فكل صورة تيليجرام عدّت للموديل والسويت خضرا.
+    const fs = require('fs');
+    const pathMod = require('path');
+    const { load } = require('../src/config');
+    const bot = require('../bot');
+    const cfg = load();
+    const sandbox = cfg.storage.sandbox;
+    fs.mkdirSync(sandbox, { recursive: true });
+    const written = [];
+    const tg = {
+      async downloadFile(fileId, dest) {
+        fs.writeFileSync(dest, 'JPEGDATA');
+        written.push(dest);
+        return { bytes: 8 };
+      }
+    };
+    const msg = { message_id: 990001, chat: { id: 111 }, from: { id: 111 }, photo: [{ file_id: 'PH-1', file_size: 8 }] };
+    try {
+      // ١) إباحي: 'kick' — الملف بيتمسح والرد اللي بيروح للمعالج هو الحجب.
+      bot.__setImageGuardForTest({ check: async () => ({ level: 'porn', action: 'kick', reasons: [], scores: {} }) });
+      const blocked = await bot.receiveFile(tg, msg, '');
+      assert.strictEqual(written.length, 1, 'الصورة ما اتنزلتش أصلًا');
+      assert.ok(!fs.existsSync(written[0]), 'الصورة الإباحية فضلت على القرص: ' + written[0]);
+      assert.ok(!String(blocked).includes(written[0]) && !String(blocked).includes(pathMod.basename(written[0])),
+        'الرد اللي رايح للموديل فيه مسار الصورة المحجوبة: ' + blocked);
+      assert.ok(String(blocked).includes('اتمسحت') || String(blocked).includes('مسحت'), 'الرد مش بيقول إن الصورة اتمسحت: ' + blocked);
+
+      // ٢) خادش: 'warn' — الملف بيفضل، والرد بيقول إن فيه إشارة.
+      written.length = 0;
+      bot.__setImageGuardForTest({ check: async () => ({ level: 'suggestive', action: 'warn', reasons: [], scores: {} }) });
+      const warned = await bot.receiveFile(tg, { ...msg, message_id: 990002 }, '');
+      assert.ok(fs.existsSync(written[0]), 'الصورة الخادشة اتمسحت و المفروض تفضل');
+      assert.ok(String(warned).includes('خادش') || String(warned).includes('إشارة') || String(warned).includes('مثير'),
+        'الرد مش بيقول إن الصورة خادشة: ' + warned);
+
+      // ٣) حارس فاضي: 'none' — الملف بيفضل عادي.
+      written.length = 0;
+      bot.__setImageGuardForTest({ check: async () => ({ level: null, action: 'none', reasons: [], scores: {} }) });
+      const plain = await bot.receiveFile(tg, { ...msg, message_id: 990003 }, '');
+      assert.ok(fs.existsSync(written[0]), 'صورة عادية اتمسحت');
+      assert.ok(String(plain).includes('صورة') || String(plain).includes('الصورة'), 'رد الصورة العادية غريب: ' + plain);
+    } finally {
+      bot.__setImageGuardForTest(null);
+      for (const f of written) { try { fs.unlinkSync(f); } catch (_) {} }
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

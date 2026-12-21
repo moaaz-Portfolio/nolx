@@ -114,6 +114,18 @@ fallback), it prevents harm (leave it alone), or it does neither (it is not this
 business). The gate names the bucket in the verdict, because the next reviewer will
 otherwise have to guess which one the author intended.
 
+10. **A wiring change is tested through the entry point, not at the seam.**
+    When a change connects two modules — a guard called by the bot, a tool called by the
+    handler, a decision read by a channel — the test enters through the real entry point and
+    asserts the outcome the person would see. A unit test of the function being wired proves
+    the function, not the wire.
+    Named example: the image filter's Telegram path compared the guard's answer against
+    `'delete'` and `'notify'` while `decide()` returns `'kick'` and `'warn'`. Every Telegram
+    photo reached the model untouched, both string literals were dead, and the suite was green
+    because every test called `decide()` directly and none went through `bot.js`.
+    The cheap version of this test is not a browser and not a network call: it is one message
+    through the real handler with a stub channel, asserting what was sent, deleted or refused.
+
 ## Before the push to main
 
 A push is not done when it lands. It is done when the guard reports on that exact commit.

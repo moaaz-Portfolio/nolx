@@ -4690,7 +4690,7 @@ module.exports = {
       for (const t of texts) assert.ok(!THIRD.test(t), 'سطر بصيغة الغائب وصل له: ' + t.slice(0, 120));
     } finally {
       debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 90))).slice(0, 1200));
-      try { debugBag.push('stderr=' + String(bot.getOutput ? bot.getOutput() : '').slice(-900)); } catch (_) {}
+      try { const o = bot.getOutput ? bot.getOutput() : ''; debugBag.push('stderr=' + (typeof o === 'string' ? o : JSON.stringify(o)).slice(-900)); } catch (_) {}
       await bot.stop();
       await tg.close();
       await model.close();
@@ -5591,7 +5591,7 @@ module.exports = {
       await tg.waitForSend((m) => String(m.text || '').includes('أنا هنا'), 20000);
     } finally {
       debugBag.push('sent=' + JSON.stringify(tg.state.sent.map((m) => String(m.text).slice(0, 90))).slice(0, 1000));
-      try { debugBag.push('stderr=' + String(bot.getOutput ? bot.getOutput() : '').slice(-900)); } catch (_) {}
+      try { const o = bot.getOutput ? bot.getOutput() : ''; debugBag.push('stderr=' + (typeof o === 'string' ? o : JSON.stringify(o)).slice(-900)); } catch (_) {}
       await bot.stop();
       await tg.close();
       await model.close();

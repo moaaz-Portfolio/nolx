@@ -19,6 +19,7 @@ const { runProcess } = require('../security/sandbox');
 const { truncate } = require('../utils/text');
 const store = require('../sites/store');
 const preview = require('../sites/preview');
+const state = require('../sites/state');
 const manager = require('../browser/manager');
 const imageLib = require('../browser/image');
 const { scopeOf } = require('../state/chat-state');
@@ -72,6 +73,7 @@ module.exports = [
     },
     async handler(args, ctx) {
       const { slug, dir, existed } = store.createProject(ctx.config, args.name);
+      if (!existed) state.note(ctx.db, { project: slug, chatId: ctx.chatId, step: 'created', detail: dir });
       return `${existed ? 'المشروع موجود بالفعل' : 'عملت مشروع جديد'}: ${slug}\nالمجلد: ${dir}\nاكتب ملفاته بـproject_write باسم المشروع "${slug}".`;
     }
   },
@@ -103,6 +105,7 @@ module.exports = [
     async handler(args, ctx) {
       try {
         const out = store.writeFiles(ctx.config, args.project, args.files);
+        state.note(ctx.db, { project: args.project, chatId: ctx.chatId, step: 'write', detail: `${out.files.length} ملف، ${bytesLabel(out.total)}` });
         const lines = out.files.map((f) => `- ${f.path} (${bytesLabel(f.bytes)})`);
         return `كتبت ${out.files.length} ملف في المشروع ${path.basename(out.dir)} — ${bytesLabel(out.total)}:\n${lines.join('\n')}\n\nاقرا الشجرة بـproject_read_tree، وشوف الصفحة بـproject_serve.`;
       } catch (err) {
@@ -126,9 +129,13 @@ module.exports = [
     async handler(args, ctx) {
       try {
         const out = store.tree(ctx.config, args.project);
-        if (!out.entries.length) return `المشروع ${args.project} فاضي — اكتب ملفاته بـproject_write.`;
+        // حالة المشروع فوق الشجرة: آخر خطوة نجحت وآخر بناء وآخر لقطة — ده
+        // اللي «كمّل الموقع» بيقراه بعد أي قطع.
+        const row = state.get(ctx.db, args.project);
+        const header = row ? `حالة المشروع: ${state.describe(row)}\n` : '';
+        if (!out.entries.length) return `${header}المشروع ${args.project} فاضي — اكتب ملفاته بـproject_write.`;
         const lines = out.entries.map((e) => `${e.path}${e.bytes == null ? '' : ` — ${bytesLabel(e.bytes)}`}`);
-        return `شجرة المشروع ${args.project} (${out.entries.filter((e) => e.bytes != null).length} ملف):\n${lines.join('\n')}${out.truncated ? '\n…(في ملفات أكتر من كده)' : ''}`;
+        return `${header}شجرة المشروع ${args.project} (${out.entries.filter((e) => e.bytes != null).length} ملف):\n${lines.join('\n')}${out.truncated ? '\n…(في ملفات أكتر من كده)' : ''}`;
       } catch (err) {
         const text = refusal(err);
         if (text) return `مرفوض: ${text}`;
@@ -179,6 +186,13 @@ module.exports = [
       if (res.stderr) parts.push(`stderr:\n${truncate(res.stderr, 4000)}`);
       if (!res.stdout && !res.stderr) parts.push('(مفيش مخرجات)');
       const ok = !res.timedOut && Number(res.code) === 0;
+      state.note(ctx.db, {
+        project: args.project, chatId: ctx.chatId,
+        step: ok ? 'run' : 'run_failed',
+        status: ok ? 'built' : 'build_failed',
+        exitCode: res.timedOut ? -1 : Number(res.code),
+        detail: `${args.script}${res.timedOut ? ' (اتقطع)' : ''}`
+      });
       return { ok, text: parts.join('\n\n') };
     }
   },
@@ -227,6 +241,7 @@ module.exports = [
     async handler(args, ctx) {
       try {
         const out = store.zipProject(ctx.config, args.project);
+        state.note(ctx.db, { project: args.project, chatId: ctx.chatId, step: 'zip', status: 'packaged', detail: `${out.files} ملف، ${bytesLabel(out.bytes)}` });
         return {
           text: `زمّطت المشروع ${args.project}: ${out.files} ملف، ${bytesLabel(out.bytes)} — ${path.basename(out.path)}. بعته لصاحبك.`,
           documents: [out.path]
@@ -274,6 +289,7 @@ module.exports = [
       const file = path.join(ctx.config.storage.output, `project-${path.basename(dir)}-${Date.now()}.png`);
       fs.writeFileSync(file, buffer);
       const img = await shotForModel(session, buffer, ctx);
+      state.note(ctx.db, { project: args.project, chatId: ctx.chatId, step: 'screenshot', screenshot: file });
       const out = {
         text: `صورة ${args.project}${args.width ? ` بعرض ${args.width}` : ''}: ${target}\nالصورة جاية لك تحت — بص عليها: المقاسات، المسافات، والمحتوى باين ولا لأ.`
       };
@@ -281,6 +297,43 @@ module.exports = [
       if (img) out.images = [img];
       else out.text += '\n(الصورة اتحفظت بس مش هتوصل لك كصورة — قول لصاحبه يفتحها.)';
       return out;
+    }
+  },
+  {
+    name: 'project_read',
+    description: 'يقرا ملف من المشروع من مكان محدد (offset) بطول محدد (limit)، فتقدر تقرا ملف طويل على دفعات بدل ما تقف عند أول ٤٠٠٠ حرف من نتيجة الأداة.',
+    risk: 0,
+    parameters: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', minLength: 1, maxLength: 40, description: 'اسم المشروع' },
+        path: { type: 'string', minLength: 1, maxLength: 200, description: 'مسار الملف جوه المشروع' },
+        offset: { type: 'integer', minimum: 0, maximum: 2000000, description: 'من أنهي حرف يبدأ (افتراضي ٠)' },
+        limit: { type: 'integer', minimum: 200, maximum: 8000, description: 'كام حرف يرجّع (افتراضي ٤٠٠٠)' }
+      },
+      required: ['project', 'path']
+    },
+    async handler(args, ctx) {
+      let dir;
+      let file;
+      try {
+        dir = store.requireProject(ctx.config, args.project);
+        file = store.safeRelPath(dir, args.path);
+      } catch (err) {
+        const text = refusal(err);
+        if (text) return `مرفوض: ${text}`;
+        throw err;
+      }
+      if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return `مفيش ملف بالمسار ده: ${args.path}`;
+      const size = fs.statSync(file).size;
+      if (size > 1024 * 1024) return `الملف ${args.path} حجمه ${size} بايت — أكبر من اللي أقراه كله. استخدم project_run لو محتاج تحلله، أو افتحه بـread_file.`;
+      const text = fs.readFileSync(file, 'utf8');
+      const offset = Math.max(0, Math.min(Number(args.offset) || 0, text.length));
+      const cap = Math.max(200, Math.min(Number(ctx.config.limits && ctx.config.limits.toolResultChars) || 4000, Number(args.limit) || 4000));
+      const slice = text.slice(offset, offset + cap);
+      const end = offset + slice.length;
+      const more = end < text.length ? `\n\n[… الباقي ${text.length - end} حرف — كمّل بـoffset=${end}]` : '';
+      return `ملف ${args.path} — ${text.length} حرف، من ${offset} لـ${end}:\n${slice}${more}`;
     }
   }
 ];

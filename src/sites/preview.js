@@ -125,4 +125,30 @@ function running() {
   return [...servers.entries()].map(([root, entry]) => ({ root, url: entry.url }));
 }
 
-module.exports = { start, stop, stopAll, running, MAX_SERVE_BYTES, TYPES };
+// هل العنوان محلي (الجهاز نفسه)؟ المتصفح كان بيفتحه، وده اللي خلّى الموديل
+// يقدر يفتح أي خدمة محلية. المحلي بقى مفتوح لمعاينات المشاريع بس.
+function isLoopbackUrl(value) {
+  let url;
+  try { url = new URL(String(value)); } catch (_) { return false; }
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  return ['127.0.0.1', '::1', 'localhost', '0:0:0:0:0:0:0:1'].includes(host);
+}
+
+// هل الرابط ده معاينة فتحناها إحنا في العملية دي؟ المسموح هو البورت اللي
+// سيرفر معاينة شغال عليه، مش «أي حاجة على 127.0.0.1»: البوت مش عايز يقرا
+// أي خدمة محلية تانية على الجهاز.
+function isPreviewUrl(value) {
+  let url;
+  try {
+    url = new URL(String(value));
+  } catch (_) {
+    return false;
+  }
+  if (!/^https?:$/.test(url.protocol)) return false;
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  if (!['127.0.0.1', '::1', 'localhost'].includes(host)) return false;
+  const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+  return [...servers.values()].some((entry) => entry.port === port);
+}
+
+module.exports = { start, stop, stopAll, running, isPreviewUrl, isLoopbackUrl, MAX_SERVE_BYTES, TYPES };

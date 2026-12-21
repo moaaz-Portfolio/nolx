@@ -566,6 +566,11 @@ function createAgent(deps) {
       });
     }
     let lastText = '';
+    // سلسلة فشل متتالية: تلات محاولات مختلفة على نفس العقبة كفاية. بعدها
+    // بنقف ونقول جرّب إيه وفشل ليه — بدل ما نلف على نفس الحلقة ونحرق وقته.
+    let failedStreak = 0;
+    const failedTries = [];
+    const maxFailedStreak = Math.max(2, Number(config.limits && config.limits.maxFailedStreak) || 3);
     // لو المزود رفض الصور مرة، مبنبعتش تاني في نفس المهمة
     let imagesAllowed = true;
     // من فين الصور بتاعة الجولة الأخيرة (اللي لسه مسموح تتبعت)
@@ -931,7 +936,24 @@ function createAgent(deps) {
         // نداء غلط الشكل: الجولة اللي بعدها بتتبعت بـtool_choice=required،
         // عشان التصحيح يبقى نداء صح مش اعتذار.
         if (outcome.shapeError) forceCallShape = true;
-        if (outcome.ok) counters.toolOk++;
+        if (outcome.ok) {
+          counters.toolOk++;
+          failedStreak = 0;
+          failedTries.length = 0;
+        } else {
+          failedStreak += 1;
+          failedTries.push(`${name || '?'}: ${summarize(outcome.text || '', 120)}`);
+          // نفس العقبة، طرق مختلفة، وبعد التالتة بنقول الحقيقة ونقف.
+          if (failedStreak >= maxFailedStreak) {
+            tasks.setStatus(task.id, 'failed', { last_error: `وقفت بعد ${failedStreak} محاولات فاشلة` });
+            const tried = failedTries.map((t, i) => `${i + 1}) ${t}`).join('\n');
+            return {
+              text: `جرّبت ${failedStreak} طرق مختلفة ومشيت فيهم لطريق مسدود:\n${tried}\n\nمش هفضل أعيد نفس المحاولة. قولّي تختار إيه: (١) نكمل بمسار تاني غير ده، أو (٢) تسيبها لحد ما تشوفها بنفسك.`,
+              status: 'failed',
+              taskId: task.id
+            };
+          }
+        }
         const rawText = outcome.text || '(فاضي)';
         const resultCap = Math.max(500, Number(config.limits.toolResultChars) || 4000);
         // النتيجة الطويلة: بنقول للموديل الحجم الكامل وإزاي يشوف الباقي،

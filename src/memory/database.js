@@ -186,6 +186,20 @@ CREATE TABLE IF NOT EXISTS task_artifacts (
 CREATE INDEX IF NOT EXISTS idx_artifacts_chat ON task_artifacts(chat_id, id);
 CREATE INDEX IF NOT EXISTS idx_artifacts_task ON task_artifacts(task_id);
 
+-- حالة المشروع: آخر خطوة نجحت، آخر بناء، آخر لقطة. بتتكتب بعد كل خطوة عشان
+-- «كمّل الموقع» بعد أي قطع يلاقي المشروع واقف فين من الصفوف، مش من ذاكرة
+-- محادثة ضاعت مع العملية.
+CREATE TABLE IF NOT EXISTS project_state (
+  project TEXT PRIMARY KEY,
+  chat_id TEXT,
+  step TEXT,
+  status TEXT,
+  detail TEXT,
+  last_build_exit INTEGER,
+  last_screenshot TEXT,
+  updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS memory_records (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   key TEXT NOT NULL,

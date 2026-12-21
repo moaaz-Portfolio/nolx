@@ -40,8 +40,15 @@ function slugOf(name) {
   return `site-${hash}`;
 }
 
+// مكان المشاريع: جنب قاعدة البيانات، مش في مجلد المخرجات. على السيرفر
+// قاعدة البيانات في data/ (اللي بتتحفظ في الحالة المشفرة)، فالمشاريع بتتحفظ
+// معاها وبتفضل بعد ما التشغيل يخلص. على جهاز صاحب الحساب قاعدة البيانات في
+// storage/ والمشاريع جنبها. لو مفيش مسار قاعدة بيانات (اختبار)، بنرجع لمجلد
+// المخرجات.
 function sitesRoot(config) {
-  return path.join(config.storage.output, 'sites');
+  const db = config && config.storage && config.storage.db;
+  const base = db ? path.dirname(db) : config.storage.output;
+  return path.join(base, 'sites');
 }
 
 // مسار المشروع من الـslug. أي حاجة مش slug صالح بترمي — مش بترجع مسار.

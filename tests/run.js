@@ -8401,7 +8401,7 @@ module.exports = {
   });
 
   // ------------------------------------------- 141) ميزانية البرومبت
-  await test('٢٠٢. ٤٥ أداة بتفضل في حدود معقولة من البرومبت', async () => {
+  await test('٢٠٢. ٤٧ أداة بتفضل في حدود معقولة من البرومبت', async () => {
     const { buildSystemPrompt } = require('../src/ai/prompts');
     const registryLib = require('../src/tools');
     const { tools } = registryLib.load(path.join(ROOT, 'src', 'tools'), null);
@@ -8423,8 +8423,10 @@ module.exports = {
     // المولّد من الـschema (زي browser_download)، ووصفها سطر واحد. الحدود
     // اتظبطت على المقاس المقاس، مش على رقم مريح: الزيادة هنا ١٤٦٤ حرف في
     // البرومبت و٢٩٤٣ في التعريفات، وكلها من الأدوات الستة نفسها.
-    assert.ok(prompt.length < 14300, 'البرومبت كبر: ' + prompt.length + ' حرف');
-    assert.ok(toolsJson.length < 30600, 'تعريفات الأدوات كبرت: ' + toolsJson.length + ' حرف');
+    // وبعد project_screenshot وproject_read (٤٧ أداة): 14718 و31872 — كل
+    // واحدة بسطرها من الـschema ووصف سطر واحد، والزيادة كلها من الأداتين.
+    assert.ok(prompt.length < 15000, 'البرومبت كبر: ' + prompt.length + ' حرف');
+    assert.ok(toolsJson.length < 32200, 'تعريفات الأدوات كبرت: ' + toolsJson.length + ' حرف');
     debugBag.push(`prompt=${prompt.length} chars, tools=${toolsJson.length} chars`);
   });
 
@@ -11250,6 +11252,189 @@ module.exports = {
     // والصفحة اللي بتشير لملف مفقود بتتقري من الشجرة على إنها ناقصة
     const tree = await byName.project_read_tree.handler({ project: 'multi' }, pctx);
     assert.ok(String(tree).includes('assets/css/site.css'), 'الشجرة مفيهاش الملف بمساره');
+  });
+
+  // ------------- ٣١٦) الموديل بيقرا صفحته بنفسه: معاينته مسموحة، وغيرها لأ
+  await test('٣١٦. read_url وbrowser_open بيفتحوا معاينة المشروع على 127.0.0.1 بس — أي بورت تاني أو عنوان داخلي مرفوض', async () => {
+    const preview = require('../src/sites/preview');
+    const projectTools = require('../src/tools/project');
+    const byName = Object.fromEntries(projectTools.map((t) => [t.name, t]));
+    const dir = tmpdir('loop-');
+    const config = {
+      security: { allowedHosts: [] },
+      storage: { output: dir },
+      limits: { toolResultChars: 4000, maxDownloadBytes: 1024 * 1024 },
+      search: {}, model: { baseUrl: 'http://127.0.0.1:1/v1', apiKey: '' },
+      browser: { timeoutMs: 5000 }
+    };
+    const ctx = { config, chatId: '111', channel: 'telegram', role: 'owner', task: { id: 1 }, logger: { debug() {} } };
+    await byName.project_create.handler({ name: 'loop' }, ctx);
+    const pageBody = '<h1>سوق النيل</h1>' + '<p>الصفحة بتاعتنا — نص طويل كفاية عشان read_url مايحسبهاش صفحة جافاسكريبت فاضية.</p>'.repeat(8);
+    await byName.project_write.handler({ project: 'loop', files: [{ path: 'index.html', content: pageBody }] }, ctx);
+    const started = await byName.project_serve.handler({ project: 'loop', action: 'start' }, ctx);
+    const url = (String(started).match(/http:\/\/127\.0\.0\.1:\d+\//) || [])[0];
+    assert.ok(url, 'المعاينة مفتحتش: ' + started);
+    try {
+      const fetchMod = require('../src/tools/fetch');
+      const readUrl = (Array.isArray(fetchMod) ? fetchMod : [fetchMod]).find((t) => t.name === 'read_url').handler;
+      // معاينتنا: بتتقرا
+      const own = await readUrl({ url }, ctx);
+      const ownText = String(own && own.text ? own.text : own);
+      assert.ok(ownText.includes('الصفحة بتاعتنا'), 'صفحة المعاينة ماتقرتش: ' + ownText.slice(0, 120));
+      // بورت تاني على نفس الجهاز: مرفوض
+      const other = await readUrl({ url: 'http://127.0.0.1:1/x' }, ctx);
+      assert.ok(String(other).includes('مش هفتح'), 'بورت مش بتاعنا عدّى: ' + String(other).slice(0, 80));
+      // عنوان داخلي: مرفوض
+      const priv = await readUrl({ url: 'http://10.0.0.5/admin' }, ctx);
+      assert.ok(String(priv).includes('مش هفتح'), 'عنوان داخلي عدّى: ' + String(priv).slice(0, 80));
+      // ونفس القاعدة في المتصفح: بيتنقل للمعاينة، وبيرفض التاني قبل أي تنقل
+      const manager = require('../src/browser/manager');
+      const browserTools = require('../src/tools/browser');
+      const openUrl = browserTools.find((t) => t.name === 'browser_open').handler;
+      const visited = [];
+      const orig = manager.getSession;
+      manager.getSession = async () => ({
+        context: null,
+        page: {
+          goto: async (u) => { visited.push(u); return 200; },
+          waitForTimeout: async () => {},
+          url: () => u => u,
+          title: async () => 'صفحتنا',
+          evaluate: async () => '<html></html>'
+        }
+      });
+      try {
+        const opened = await openUrl({ url }, { ...ctx, session: undefined });
+        assert.ok(visited.includes(url), 'المتصفح مفتحش المعاينة: ' + visited.join(',') + ' / ' + String(opened).slice(0, 80));
+        const before = visited.length;
+        const refused = await openUrl({ url: 'http://127.0.0.1:1/x' }, { ...ctx, session: undefined });
+        assert.ok(String(refused).includes('مش هفتح'), 'المتصفح قبل بورت مش بتاعنا: ' + String(refused).slice(0, 80));
+        assert.strictEqual(visited.length, before, 'المتصفح اتنقل لبورت مرفوض');
+      } finally {
+        manager.getSession = orig;
+      }
+    } finally {
+      preview.stopAll();
+    }
+  });
+
+  // ---------------------------- ٣١٧) قراءة ملف طويل على دفعات
+  await test('٣١٧. project_read بيقرا من مكان محدد بطول محدد، فملف ٢٨ كيلو بيتقري كله على دفعات', async () => {
+    const projectTools = require('../src/tools/project');
+    const byName = Object.fromEntries(projectTools.map((t) => [t.name, t]));
+    const dir = tmpdir('pread-');
+    const ctx = { config: { storage: { output: dir }, limits: { toolResultChars: 4000 } }, chatId: '111', role: 'owner', task: { id: 1 }, logger: { debug() {} } };
+    await byName.project_create.handler({ name: 'reader' }, ctx);
+    const body = 'ا'.repeat(28000);
+    await byName.project_write.handler({ project: 'reader', files: [{ path: 'index.html', content: body }] }, ctx);
+
+    const first = await byName.project_read.handler({ project: 'reader', path: 'index.html' }, ctx);
+    assert.ok(String(first).includes('من 0 لـ4000'), 'القراءة الأولى مش من الأول: ' + String(first).slice(0, 80));
+    assert.ok(String(first).includes('offset=4000'), 'مفيش علامة تكملة: ' + String(first).slice(-80));
+    const mid = await byName.project_read.handler({ project: 'reader', path: 'index.html', offset: 20000, limit: 2000 }, ctx);
+    assert.ok(String(mid).includes('من 20000 لـ22000'), 'القراءة من النص مش من المكان المطلوب: ' + String(mid).slice(0, 80));
+    assert.ok(String(mid).includes('offset=22000'), 'التكملة مش مظبوطة');
+    // آخر جزء: مفيش تكملة
+    const last = await byName.project_read.handler({ project: 'reader', path: 'index.html', offset: 26000, limit: 4000 }, ctx);
+    assert.ok(String(last).includes('لـ28000'), 'آخر جزء مش كامل: ' + String(last).slice(0, 80));
+    assert.ok(!String(last).includes('كمّل بـ'), 'آخر جزء بيقول فيه تكملة');
+    // مسار بره المشروع مرفوض
+    const bad = await byName.project_read.handler({ project: 'reader', path: '../../etc/passwd' }, ctx);
+    assert.ok(String(bad).includes('مرفوض'), 'مسار بره المشروع اتقرا');
+    require('../src/sites/preview').stopAll();
+  });
+
+  // -------------- ٣١٨) المشروع بيفضل بعد ما العملية تقف: الحالة في data مش في الرام
+  await test('٣١٨. المشروع بيتلاقى بعد إعادة التشغيل: عملية تانية بقاعدة البيانات بس بتقرا الملفات وآخر خطوة', async () => {
+    const projectTools = require('../src/tools/project');
+    const byName = Object.fromEntries(projectTools.map((t) => [t.name, t]));
+    const base = tmpdir('resume-');
+    const dataDir = path.join(base, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    const dbFile = path.join(dataDir, 'nolx.db');
+    const database = require('../src/memory/database');
+    const db = database.open(dbFile);
+    const config = { storage: { output: path.join(base, 'output'), db: dbFile }, limits: { toolResultChars: 4000 }, python: { bin: 'python3' } };
+    const ctx = { config, db, chatId: '111', role: 'owner', task: { id: 1 }, logger: { debug() {} } };
+    await byName.project_create.handler({ name: 'resumable' }, ctx);
+    await byName.project_write.handler({
+      project: 'resumable',
+      files: [
+        { path: 'index.html', content: '<h1>سوق النيل</h1>' },
+        { path: 'build.js', content: 'console.log("built")' }
+      ]
+    }, ctx);
+    const ran = await byName.project_run.handler({ project: 'resumable', runtime: 'node', script: 'build.js', timeout_ms: 5000 }, ctx);
+    assert.strictEqual(ran.ok, true, 'البناء ماشتغلش: ' + JSON.stringify(ran).slice(0, 150));
+    // المشروع في مجلد البيانات جنب القاعدة، مش في المخرجات
+    assert.ok(fs.existsSync(path.join(dataDir, 'sites', 'resumable', 'index.html')), 'المشروع مش في مجلد البيانات');
+    db.close();
+
+    // عملية تانية خالص: قاعدة البيانات بس (مفيش ذاكرة ولا محادثة)
+    const script = path.join(base, 'child.js');
+    fs.writeFileSync(script, `
+const path = require('path');
+const REPO = ${JSON.stringify(ROOT)};
+const tools = require(path.join(REPO, 'src/tools/project'));
+const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+const database = require(path.join(REPO, 'src/memory/database'));
+const db = database.open(${JSON.stringify(dbFile)});
+const ctx = { config: { storage: { output: ${JSON.stringify(path.join(base, 'output'))}, db: ${JSON.stringify(dbFile)} }, limits: {} }, db, chatId: '111', role: 'owner', task: { id: 2 }, logger: { debug() {} } };
+byName.project_read_tree.handler({ project: 'resumable' }, ctx)
+  .then((t) => { console.log('TREE::' + t); db.close(); process.exit(0); })
+  .catch((e) => { console.error(e); process.exit(1); });
+`);
+    const out = require('child_process').spawnSync(process.execPath, [script], { cwd: ROOT, encoding: 'utf8', timeout: 30000 });
+    assert.strictEqual(out.status, 0, 'العملية التانية وقعت: ' + (out.stderr || '').slice(0, 300));
+    const tree = String(out.stdout).split('TREE::')[1] || '';
+    assert.ok(tree.includes('index.html'), 'العملية التانية مش شايفة الملف: ' + tree.slice(0, 200));
+    assert.ok(tree.includes('حالة المشروع'), 'العملية التانية مش شايفة الحالة: ' + tree.slice(0, 200));
+    assert.ok(/الحالة: built/.test(tree), 'آخر بناء مش مسجل في الحالة: ' + tree.slice(0, 200));
+    assert.ok(/آخر خطوة: run/.test(tree), 'آخر خطوة مش مسجلة: ' + tree.slice(0, 200));
+  });
+
+  // ------------------- ٣١٩) مبيوقفش عند أول عقبة، وبيعرف يقف بعد تلات محاولات
+  await test('٣١٩. لما يقف في حاجة بيجرّب طريقة تانية، وبعد تلات محاولات مختلفة بيقول الحقيقة ويقف — مش بيلف', async () => {
+    const attempts = [];
+    const flaky = testTool('flaky', async (args) => {
+      attempts.push(args.mode);
+      return args.mode === 'ok' ? { text: 'نجحت من المسار التاني' } : { text: 'المسار ده فشل: مفيش أداة ناقصة', ok: false };
+    }, 0);
+
+    // (أ) المحاولة التانية بتحل المشكلة
+    const a = captureHarness({
+      tools: [flaky],
+      script: [callMsg('c1', 'flaky', { mode: 'fail' }), callMsg('c2', 'flaky', { mode: 'ok' }), sayMsg('خلصت من المسار التاني.')],
+      dir: tmpdir('persist-a-')
+    });
+    const ta = a.store.tasks.create({ chatId: '111', objective: 'ابنلي حاجة', grantLevel: 3 });
+    const ra = await a.agent.run({ task: ta, chatId: '111', userText: 'ابنلي حاجة' });
+    assert.deepStrictEqual(attempts, ['fail', 'ok'], 'الموديل ماجربش طريقة تانية: ' + JSON.stringify(attempts));
+    assert.strictEqual(ra.status, 'done', 'المهمة مكملتش بعد المحاولة التانية: ' + JSON.stringify(ra).slice(0, 150));
+
+    // (ب) كل الطرق بتفشل: تلات محاولات مختلفة وبعدها وقفة صريحة
+    const b = captureHarness({
+      tools: [flaky],
+      script: [
+        callMsg('c1', 'flaky', { mode: 'one' }),
+        callMsg('c2', 'flaky', { mode: 'two' }),
+        callMsg('c3', 'flaky', { mode: 'three' }),
+        callMsg('c4', 'flaky', { mode: 'four' }),
+        sayMsg('هفضل أحاول.')
+      ],
+      dir: tmpdir('persist-b-')
+    });
+    const tb = b.store.tasks.create({ chatId: '111', objective: 'ابنلي حاجة', grantLevel: 3 });
+    const rb = await b.agent.run({ task: tb, chatId: '111', userText: 'ابنلي حاجة' });
+    assert.strictEqual(rb.status, 'failed', 'المهمة ماقفتش بعد تلات محاولات: ' + JSON.stringify(rb).slice(0, 150));
+    assert.ok(/٣ طرق|3 طرق/.test(rb.text), 'الوقفة مش بتقول كام محاولة: ' + rb.text.slice(0, 200));
+    assert.ok(rb.text.includes('flaky'), 'الوقفة مش بتقول جرّب إيه: ' + rb.text.slice(0, 200));
+    assert.ok(rb.text.includes('تختار إيه'), 'الوقفة مش بتسيب له اختيار: ' + rb.text.slice(0, 200));
+    // المحاولة الرابعة ماحصلتش خالص
+    assert.ok(!attempts.includes('four'), 'كمّل بعد التالتة: ' + JSON.stringify(attempts));
+    assert.ok(b.seen.length <= 3, 'الموديل اتنادى ' + b.seen.length + ' مرات بعد الوقفة');
+    // ومفيش ادعاء نجاح
+    assert.ok(!/خلصت|تم البناء|نجح/.test(rb.text), 'الوقفة بتدّعي نجاح: ' + rb.text.slice(0, 200));
   });
 
   // ------------------------------------------------------------ التقرير

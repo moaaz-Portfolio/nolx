@@ -9714,6 +9714,121 @@ module.exports = {
     store.db.close();
   });
 
+  // ------------- 279/280) واتساب من الباب الحقيقي: سباق الوقف وسباق الموافقة
+  function waSteerFixture() {
+    const { createApprovals } = require('../src/bot/approvals');
+    const { createHandler } = require('../src/bot/handler');
+    const { createWhatsApp } = require('../src/bot/whatsapp');
+    const { createChatScope } = require('../src/security/chat-scope');
+    const human = require('../src/bot/human');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const store = openStore(path.join(tmpdir('wasteer-'), 'w.db'));
+    const config = {
+      whatsapp: { authDir: tmpdir('wa-steer-'), ownerNumbers: [WA_OWNER], ownerLids: [], qrMinIntervalMs: 0, pairTimeoutMs: 60000, botNumber: WA_BOT, groups: { enabled: false, blocklist: [], commanders: [], byGroup: {}, auto: false, confirm: true, confirmTtlSec: 120, replyOnUnknown: false } },
+      permissions: { defaultGrant: 1, approvalTimeoutSec: 600, askTimeoutSec: 60 },
+      limits: { maxMinutes: 5, maxSteps: 3 }, progress: { minEditMs: 0 }, notifyProgress: false,
+      replyMode: { timeoutMs: 500 }, telegram: { ownerId: '111' }
+    };
+    const sent = [];
+    const channels = {
+      supportsButtons: () => false,
+      sendMessage: async (chat, text) => { sent.push({ chat, text }); return { message_id: sent.length }; },
+      sendChatAction: async () => {}
+    };
+    const approvals = createApprovals({ db: store.db, config, tg: channels, human, logger: quiet });
+    let release = null;
+    const gate = new Promise((r) => { release = r; });
+    const agentRuns = [];
+    const handler = createHandler({
+      config, logger: quiet, db: store.db, tasks: store.tasks, conversations: store.conversations,
+      facts: store.facts, cost: null, registry: null, recovery: store.recovery, approvals,
+      agent: { run: async ({ task, userText }) => { agentRuns.push({ taskId: task.id, userText }); await gate; return { text: 'خلصت.' }; } },
+      channels, commands: { handle: async () => null },
+      progress: { begin: () => ({ status: async () => {}, finish: async () => {} }) }, human
+    });
+    const inboundResults = [];
+    const fake = fakes.createFakeWhatsAppSocket({ me: WA_BOT, groups: {} });
+    const wa = createWhatsApp({
+      config, logger: quiet,
+      onInbound: async (e) => { const r = await handler.handleInbound(e); inboundResults.push({ text: e.text, r }); return r; },
+      scope: createChatScope({ config, logger: quiet }),
+      socketFactory: () => fake.sock,
+      settings: null, warnings: null, groups: null
+    });
+    return { store, config, handler, approvals, wa, fake, sent, agentRuns, inboundResults, release: () => release(), gate };
+  }
+
+  await test('٢٧٩. سباق الوقف من messages.upsert: تعليمة وصلت في نفس لحظة الوقف بتتبلّغ، ماتضيعش في السكوت', async () => {
+    const f = waSteerFixture();
+    await f.wa.start();
+    const owner = `${WA_OWNER}@s.whatsapp.net`;
+    const push = (text, id) => f.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: owner, text, id })] });
+
+    push('حمّل الملفات', 'S1');
+    await fakes.waitUntil(() => f.agentRuns.length === 1, 8000);
+    const task = f.store.db.get("SELECT * FROM tasks ORDER BY id DESC LIMIT 1");
+    assert.strictEqual(String(task.status), 'running', 'المهمة مش شغالة: ' + task.status);
+
+    // التعليمة والوقف في نفس اللحظة: التعليمة بتتحط في الطابور، والوقف بيلغي
+    // المهمة قبل ما الحلقة تسحبها.
+    push('وابعتها على تليجرام', 'S2');
+    await fakes.waitUntil(() => f.sent.some((m) => String(m.text).includes(`#${task.id}`)), 8000);
+    push('وقف', 'S3');
+
+    await fakes.waitUntil(() => f.sent.some((m) => /ماتنفذتش/.test(String(m.text))), 8000);
+    const lines = f.sent.map((m) => String(m.text));
+    assert.ok(lines.some((m) => /وقفت:/.test(m)), 'مفيش رسالة وقف: ' + JSON.stringify(lines));
+    assert.ok(lines.some((m) => /ماتنفذتش/.test(m)), 'التعليمة ضاعت في السكوت: ' + JSON.stringify(lines));
+    // مفيش مهمة تانية اتفتحت من التعليمة
+    assert.strictEqual(Number(f.store.db.get('SELECT count(*) AS n FROM tasks').n), 1, 'التعليمة فتحت مهمة تانية');
+    f.release();
+    await sleep(200);
+    f.wa.stop();
+    f.store.db.close();
+  });
+
+  await test('٢٨٠. سباق الموافقة من messages.upsert: تعليمة وسط موافقة مفتوحة مابتتقريش كموافقة ومابتاكلش الموافقة، و«أيوه» بتحسمها', async () => {
+    const f = waSteerFixture();
+    await f.wa.start();
+    const owner = `${WA_OWNER}@s.whatsapp.net`;
+    const push = (text, id) => f.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: owner, text, id })] });
+
+    push('حمّل الملفات', 'A1');
+    await fakes.waitUntil(() => f.agentRuns.length === 1, 8000);
+    const task = f.store.db.get("SELECT * FROM tasks ORDER BY id DESC LIMIT 1");
+    // الشات اللي المعالج شافه فعلًا — الطلب والموافقة لازم يكونوا على نفس المفتاح.
+    const chatId = String(task.chat_id);
+    // طلب موافقة مفتوح للمهمة الشغالة
+    f.store.db.run(
+      `INSERT INTO approvals (task_id, chat_id, tool_name, args_json, risk, status, requested_at, expires_at)
+       VALUES (?,?,?,?,?, 'pending', ?, ?)`,
+      [task.id, chatId, 'shell_exec', '{"cmd":"git clone"}', 2, new Date().toISOString(), new Date(Date.now() + 600000).toISOString()]
+    );
+    const approvalId = Number(f.store.db.get("SELECT id FROM approvals WHERE status = 'pending' ORDER BY id DESC LIMIT 1").id);
+
+    // تعليمة عادية (مش كلمة موافقة) وسط الموافقة المفتوحة
+    push('وخليها على فرع جديد', 'A2');
+    await sleep(600);
+    const stillPending = f.store.db.get('SELECT status FROM approvals WHERE id = ?', [approvalId]).status;
+    assert.strictEqual(stillPending, 'pending', 'التعليمة حسمت الموافقة كأنها قرار: ' + stillPending);
+    // والتعليمة نفسها مااتبلعتش: يإما اتضافت كتعليمة، يإما اترد عليها، مش سكوت
+    const afterSteer = f.sent.map((m) => String(m.text));
+    assert.ok(afterSteer.some((m) => /ضفتها للشغل الجاري|مستني موافقتك|موافقتك/.test(m)), 'التعليمة اتبلعت في السكوت: ' + JSON.stringify(afterSteer));
+
+    // «أيوه» وسط موافقة مفتوحة: مش كلمة موافقة، فلازم تترفض صريح وتقول الشكل
+    // المطلوب — مش تتحسب موافقة ومش تتفسر كلام عادي والطلب يفضل معلق في السكوت.
+    push('أيوه', 'A3');
+    await sleep(600);
+    const decided = f.store.db.get('SELECT status, decided_by FROM approvals WHERE id = ?', [approvalId]);
+    assert.strictEqual(decided.status, 'pending', '«أيوه» حسمت الموافقة من غير الكلمة الصريحة: ' + JSON.stringify(decided));
+    const lines = f.sent.map((m) => String(m.text));
+    assert.ok(lines.some((m) => new RegExp(`موافق ${approvalId}`).test(m)), 'الرد مبيقولش الشكل المطلوب: ' + JSON.stringify(lines) + ' results=' + JSON.stringify(f.inboundResults));
+    f.release();
+    await sleep(200);
+    f.wa.stop();
+    f.store.db.close();
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

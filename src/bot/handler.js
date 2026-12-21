@@ -25,6 +25,8 @@ const { buildChatPrompt } = require('../ai/prompts');
 // على فلوس أو إرسال باسمه أو حذف. الموافقة كلمة واحدة صريحة + رقم الطلب.
 const YES_WORDS = /^(موافق|موافقة|موافقه)$/i;
 const NO_WORDS = /^(رفض)$/i;
+// كلمة عامة مش موافقة: «أيوه» وسط طلب مفتوح بتتقال صريح، مش بتتحسم ولا بتتبلع.
+const BARE_YES_NO = /^(أيوه|ايوه|أيوة|ايوة|لا|لأ|yes|no)$/i;
 // كلام ختامي: مش موضوع نرجع نفتحه. القرار بقى من نوع الرسالة اللي الموديل
 // رجّعه (intent=chat معناها مفيش طلب يستاهل سطر متابعة). الليستة دي أرضية بس،
 // بتشتغل لما مفيش قرار أصلاً (رسالة مش عدّت على المعالج، زي تشغيل مجدول).
@@ -448,6 +450,19 @@ function createHandler({
       // تتفسر على إنها رسالة عادية أو تتجاهل.
       await channels.sendMessage(chatId, copy.chat.noPendingApproval);
       return { handled: 'approval_none' };
+    }
+
+    // «أيوه» أو «لا» وفيه طلب موافقة مفتوح: مش كلمة موافقة، والطلب مابيتحسمش
+    // بكلمة عامة (الموافقة كلمة صريحة + الرقم). بنقولها له صريح بدل ما تتفسر
+    // كلام عادي والطلب يفضل معلق وهو فاكر إنه وافق.
+    if (BARE_YES_NO.test(String(text).trim())) {
+      const open = db.get(
+        `SELECT id FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [String(chatId)]
+      );
+      if (open) {
+        await channels.sendMessage(chatId, copy.chat.approvalNeedsWord(open.id));
+        return { handled: 'approval_needs_word', approvalId: open.id };
+      }
     }
 
     // قرار الرد: كلام، رياكت، ولا سكوت — قبل أي مهمة وقبل أي جملة.

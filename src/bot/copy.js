@@ -135,6 +135,8 @@ const chat = {
   approvalUnknownId: ({ given = 0, action = 'حاجة', id = 0 } = {}) =>
     `مفيش طلب مستني بالرقم ${given}. اللي مستني ردك دلوقتي: "${String(action).slice(0, 120)}" — رقمه ${id}.`,
   approvalAccepted: 'تمام، ماشي.',
+  // «أيوه» مش موافقة: الطلب محتاج الكلمة الصريحة والرقم.
+  approvalNeedsWord: (id) => `محتاج موافقة صريحة على الطلب #${id}: اكتب «موافق ${id}» لو عايز أنفذها، أو «رفض ${id}» لو مش عايز.`,
   noPendingApproval: 'مفيش طلب موافقة مستني ردك دلوقتي. لو كنت بتوافق على حاجة، قولّي أعملها وأنا هطلبها منك من جديد.',
   greetingWhileBusy: ({ objective = '', again = false } = {}) => (again
     ? `لسه شغال على «${String(objective).slice(0, 80)}». هبعتلك أول ما أخلص.`

@@ -52,4 +52,13 @@ function decide({ channel, chatType, isOwner, corr = '--------' }) {
   return { role, allowed: true, line: `${who} role=${role} decision=accepted` };
 }
 
-module.exports = { ROLES, GROUP_TYPES, isGroupChat, roleFor, allows, filter, decide };
+// كل نداء أداة لازم يكون معاه دور اللي طالبها. الأدوات اللي بتقرا الدور
+// (زي التنزيل اللي بيكتب ملف) بتفشل مفتوحة لو الدور غاب، فبنقفلها من نقطة
+// واحدة قبل ما الأداة تشتغل. دالة صافية عشان الاختبار يمسكها من غير وكيل.
+function requireRole(ctx) {
+  const role = ctx && ctx.role;
+  if (!role) throw new Error('نداء أداة من غير دور: مين اللي طالبها مش معروف');
+  return role;
+}
+
+module.exports = { ROLES, GROUP_TYPES, isGroupChat, roleFor, allows, filter, decide, requireRole };

@@ -9859,6 +9859,26 @@ module.exports = {
     assert.strictEqual(bytes.subarray(0, 5).toString(), '%PDF-', 'الملف الحقيقي مش PDF');
   });
 
+  // ------------------------ 285) نداء أداة من غير دور بيتقفل قبل الأداة
+  await test('٢٨٥. أي نداء أداة من غير دور بيرمي قبل ما الأداة تشتغل — والقفل مش ممكن يتشال في السكوت', async () => {
+    // الأدوات اللي بتقرا الدور (التنزيل اللي بيكتب ملف) بتفشل مفتوحة لو الدور
+    // غاب. القفل في audience.requireRole، وبيتنادى في نقطة التنفيذ الوحيدة.
+    const audience = require('../src/security/audience');
+    assert.throws(() => audience.requireRole({}), /من غير دور/, 'نداء من غير دور عدّى');
+    assert.throws(() => audience.requireRole(null), /من غير دور/, 'نداء من غير ctx عدّى');
+    assert.throws(() => audience.requireRole({ role: '' }), /من غير دور/, 'دور فاضي عدّى');
+    assert.strictEqual(audience.requireRole({ role: 'owner' }), 'owner');
+    assert.strictEqual(audience.requireRole({ role: 'guest' }), 'guest');
+
+    // والحارس على نقطة التنفيذ: لو الحد ده اتشال من agent.js، الأداة هتشتغل
+    // من غير دور في السكوت.
+    const agentSrc = fs.readFileSync(path.join(ROOT, 'src/ai/agent.js'), 'utf8');
+    assert.ok(/audience\.requireRole\(ctx\)/.test(agentSrc), 'نداء requireRole اتشال من نقطة تنفيذ الأدوات');
+    const idx = agentSrc.indexOf('audience.requireRole(ctx)');
+    const callIdx = agentSrc.indexOf('tool.handler(args, ctx)');
+    assert.ok(idx !== -1 && callIdx !== -1 && idx < callIdx, 'القفل بعد تنفيذ الأداة مش قبله');
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

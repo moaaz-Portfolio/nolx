@@ -4,6 +4,7 @@
 // بينادوا نفس الدالة، فالنتيجة: نفس إنشاء المهمة، نفس حلقة الأدوات، نفس
 // بوابة الموافقة، ونفس قاعدة "رسالة داخلة = رد واحد خارج".
 const control = require('../services/control');
+const logsafe = require('../security/logsafe');
 const copy = require('./copy');
 const { looksLikeInstructionDump, looksLikeStatusQuestion, NEUTRAL } = require('../ai/guards');
 const secrets = require('../security/secrets');
@@ -177,7 +178,10 @@ function createHandler({
     // داخلة — الشات ونوعه والمرسل، واتقبلت ولا اترفضت وليه. الرسالة اللي مش
     // بتوصل للبوت أصلاً (privacy mode في تليجرام) مش بتعدي من هنا، فغياب
     // السطر نفسه معناه إن البوت مش شايفها، مش إنه شايفها واتجاهلها.
-    const access = audience.decide({ channel, chatId, chatType, fromId, isOwner });
+    // corr: معرّف ربط ٨ حروف مشتق من الشات — بيربط سطور الرسالة الواحدة
+    // والشغل اللي طلع منها من غير ما يقول الشات ولا الرقم.
+    const corr = logsafe.corr(chatId);
+    const access = audience.decide({ channel, chatType, isOwner, corr });
     logger.info(access.line);
     if (!access.allowed) {
       db.run('INSERT INTO audit_log (task_id, actor, action, detail, ts) VALUES (?,?,?,?,?)',
@@ -701,7 +705,8 @@ function createHandler({
     if (!chatTasks.has(chatId)) chatTasks.set(chatId, new Set());
     chatTasks.get(chatId).add(task.id);
     lastTaskStarted.set(chatId, task.id);
-    logger.info(`مهمة #${task.id} بدأت: ${text.slice(0, 80)}`);
+    logger.info(`مهمة #${task.id} بدأت corr=${logsafe.corr(chatId)}`);
+    logsafe.textLine(logger, `مهمة #${task.id} نصها: ${text.slice(0, 80)}`);
 
     try {
       const taskStartedAt = now();

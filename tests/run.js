@@ -5945,7 +5945,14 @@ module.exports = {
     const { createGroupCommands } = require('../src/bot/group-commands');
     const { createGroupWarnings } = require('../src/memory/group-warnings');
     const { createWhatsApp } = require('../src/bot/whatsapp');
-    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    // اللوج بيتجمع هنا كمان عشان التيستات تقدر تقرا اللي اتكتب فعلًا.
+    const logLines = [];
+    const quiet = {
+      info: (...a) => logLines.push(a.join(' ')),
+      warn: (...a) => logLines.push(a.join(' ')),
+      error: (...a) => logLines.push(a.join(' ')),
+      debug: (...a) => logLines.push(a.join(' '))
+    };
     const config = {
       whatsapp: {
         authDir: tmpdir('wa-groups-'),
@@ -6060,7 +6067,7 @@ module.exports = {
       note: (a, d) => notes.push(`${a} ${d || ''}`)
     });
     ref = commands;
-    Object.assign(h, { fake, store, provider, modelCalls, inbound, notes, sent, ownerNotes, moderated, settings, scope, authority, api, wa, commands, config, warnings, dbFile });
+    Object.assign(h, { fake, store, provider, modelCalls, inbound, notes, sent, ownerNotes, moderated, settings, scope, authority, api, wa, commands, config, warnings, dbFile, logLines });
     return h;
   }
 
@@ -6287,6 +6294,12 @@ module.exports = {
     const byNumber = await call({ action: 'remove', target: '201000000002' });
     assert.ok(/طردت/.test(byNumber), 'الرقم الصحيح ما اتنفذش: ' + byNumber);
     assert.strictEqual(removals().length, 2, 'الطرد بالرقم ما اتنفذش');
+
+    // سطور الطرد في اللوج: tag وcorr بس — مفيش رقم عضو ولا jid جروب
+    const kickedLog = h.logLines.join('\n');
+    assert.ok(kickedLog.includes('corr='), 'سطور الطرد مفيهاش corr: ' + kickedLog.slice(0, 300));
+    assert.ok(!kickedLog.includes(WA_GROUP), 'لوج الطرد فيه jid الجروب: ' + kickedLog.slice(0, 300));
+    assert.ok(!kickedLog.includes('201000000002'), 'لوج الطرد فيه رقم العضو: ' + kickedLog.slice(0, 300));
     h.store.db.close();
     h.wa.stop();
   });
@@ -8315,7 +8328,7 @@ module.exports = {
     } finally { await bot.stop(); await tg.close(); await model.close(); }
   });
 
-  await test('٢٢٧. سطر دخول لكل رسالة (شات ونوعه ومرسل وقرار)، والخاص لسه لصاحبه بس، وأوامر العضو مرفوضة', async () => {
+  await test('٢٢٧. سطر دخول لكل رسالة (قناة ونوع ودور وقرار وربط، من غير ids ولا نص)، والخاص لسه لصاحبه بس، وأوامر العضو مرفوضة', async () => {
     const h = groupHarness();
     const group = '-1007770004';
 
@@ -8325,19 +8338,23 @@ module.exports = {
     });
     assert.strictEqual(guest.handled, 'guest_task', 'رسالة العضو ما اتعملتش مهمة: ' + JSON.stringify(guest));
     await fakes.waitUntil(() => h.texts.some((t) => t.chatId === group), 8000);
-    const accepted = h.lines.find((l) => l.includes(`chat=${group}`));
+    const accepted = h.lines.find((l) => l.includes('role=guest'));
     assert.ok(accepted, 'مفيش سطر دخول للجروب: ' + JSON.stringify(h.lines));
     assert.ok(accepted.includes('type=supergroup'), 'نوع الشات مش في السطر: ' + accepted);
-    assert.ok(accepted.includes('from=555003'), 'رقم المرسل مش في السطر: ' + accepted);
-    assert.ok(accepted.includes('اتقبلت'), 'السطر مش بيقول إنها اتقبلت: ' + accepted);
+    assert.ok(accepted.includes('decision=accepted'), 'السطر مش بيقول إنها اتقبلت: ' + accepted);
+    assert.ok(/corr=[0-9a-f]{8}/.test(accepted), 'مفيش corr في السطر: ' + accepted);
+    assert.ok(!accepted.includes(group), 'سطر الدخول فيه chat id: ' + accepted);
+    assert.ok(!accepted.includes('555003'), 'سطر الدخول فيه رقم المرسل: ' + accepted);
+    assert.ok(!accepted.includes('القهوة'), 'سطر الدخول فيه نص الرسالة: ' + accepted);
 
     // الخاص زي ما كان: غير صاحب الحساب مرفوض، ومفيش رد
     const stranger = await h.handler.handleInbound({
       chatKey: '999', fromId: '999', text: 'سلام', isOwner: false, chatType: 'private', channel: 'telegram'
     });
     assert.strictEqual(stranger.ignored, true, 'الخاص قبل حد مش صاحب الحساب');
-    const rejected = h.lines.find((l) => l.includes('chat=999'));
-    assert.ok(rejected && rejected.includes('type=private') && rejected.includes('اترفضت'), 'سطر الرفض ناقص: ' + JSON.stringify(h.lines));
+    const rejected = h.lines.find((l) => l.includes('decision=denied'));
+    assert.ok(rejected && rejected.includes('type=private') && rejected.includes('role=none'), 'سطر الرفض ناقص: ' + JSON.stringify(h.lines));
+    assert.ok(!rejected.includes('999'), 'سطر الرفض فيه chat id: ' + rejected);
     assert.ok(!h.texts.some((t) => t.chatId === '999'), 'اترد على حد غريب في الخاص');
 
     // أمر من عضو في الجروب: مبيتنفذش، وبيتقاله إن الأوامر لصاحب الحساب
@@ -9441,6 +9458,22 @@ module.exports = {
     assert.strictEqual(h.inbound.length, 0, 'رسالة خاصة من غير صاحب الحساب وصلت للمعالج');
     assert.strictEqual(h.modelCalls.length, before, 'فيه نداء موديل على شات خاص مش لصاحبه');
     h.wa.stop();
+  });
+
+  await test('٢٧٣. لوج واتساب مفيش فيه jid ولا رقم: corr بس، في الرفض وفي الشات الغريب', async () => {
+    // نفس الباب الحقيقي (messages.upsert). الشات الممنوع والرسالة من رقم مش
+    // صاحب الحساب هما السطرين اللي كانوا بيطبعوا الـjid والرقم خام.
+    const b = groupFixture({ blocklist: [WA_OTHER_GROUP] });
+    await b.wa.start();
+    b.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_OTHER_GROUP, text: 'كلام عادي', id: 'L2', participant: `${WA_OWNER}@s.whatsapp.net` })] });
+    b.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: '201000000009@s.whatsapp.net', text: 'سلام', id: 'L3' })] });
+    await sleep(500);
+    const joined = b.logLines.join('\n');
+    assert.ok(joined.includes('corr='), 'مفيش corr في لوج واتساب: ' + joined.slice(0, 400));
+    assert.ok(!joined.includes(WA_OTHER_GROUP), 'اللوج فيه jid الجروب الممنوع: ' + joined.slice(0, 400));
+    assert.ok(!joined.includes('201000000009'), 'اللوج فيه رقم مرسل مش صاحب الحساب: ' + joined.slice(0, 400));
+    assert.ok(!joined.includes('كلام عادي'), 'اللوج فيه نص الرسالة: ' + joined.slice(0, 400));
+    b.wa.stop();
   });
 
   // ------------------------------------------------------------ التقرير

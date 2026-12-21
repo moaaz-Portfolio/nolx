@@ -4,6 +4,7 @@
 // قبل ما اللي بعدها تبدأ. لو العملية اتقتلت في أي لحظة، اللي بعدها بيكمل
 // من step_index — مش من الأول، ومش بيعيد فعل حصل.
 const config = require('../config').load();
+const logsafe = require('../security/logsafe');
 const { createLogger } = require('../logger');
 const logger = createLogger({ level: config.logLevel, dir: config.storage.logs });
 
@@ -221,7 +222,8 @@ async function main() {
           db.close();
           process.exit(0);
         }
-        logLine(`صاحبه رد على السؤال: ${String(row.user_reply).slice(0, 80)}`);
+        logLine(`صاحبه رد على السؤال corr=${logsafe.corr(chatId)}`);
+        logsafe.textLine(logger, `رد صاحبه: ${String(row.user_reply).slice(0, 80)}`);
         return { ok: true, value: row.user_reply };
       }
       await new Promise((r) => setTimeout(r, 1500));
@@ -303,7 +305,8 @@ async function main() {
       job, step: steps[i], index: i, total: steps.length,
       userReply: i === (Number(job.step_index) || 0) ? job.user_reply : null
     });
-    logLine(`الخطوة ${i + 1}/${steps.length}: ${String(steps[i]).slice(0, 80)}`);
+    logLine(`الخطوة ${i + 1}/${steps.length} corr=${logsafe.corr(chatId)}`);
+    logsafe.textLine(logger, `نص الخطوة ${i + 1}: ${String(steps[i]).slice(0, 80)}`);
 
     const stepStarted = Date.now();
     const browserBefore = measured.stats.browserMs;
@@ -326,7 +329,7 @@ async function main() {
     }
 
     logger.info(stats.stepLine({
-      jobId: job.id, index: i, total: steps.length, step: steps[i],
+      jobId: job.id, index: i, total: steps.length, step: steps[i], corr: logsafe.corr(chatId),
       wallMs: Date.now() - stepStarted, browserMs: measured.stats.browserMs - browserBefore
     }));
 

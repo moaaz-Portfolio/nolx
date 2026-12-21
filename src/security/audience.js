@@ -44,12 +44,12 @@ function filter(role, tools) {
 // قرار واحد بيرجّع الدور وسطر اللوج. السطر بيتكتب لكل رسالة داخلة، وبيقول
 // الشات ونوعه والمرسل والنتيجة وليه — الرسالة اللي مبتوصلش خالص (زي privacy
 // mode في تليجرام) مش بتعدي من هنا، فغياب السطر نفسه معناه إن البوت مش شايفها.
-function decide({ channel, chatId, chatType, fromId, isOwner }) {
+function decide({ channel, chatType, isOwner, corr = '--------' }) {
   const type = String(chatType || 'private');
   const role = roleFor({ chatType: type, isOwner });
-  const who = `${channel} chat=${chatId} type=${type} from=${fromId}`;
-  if (!role) return { role: null, allowed: false, line: `${who} → اترفضت (شات خاص، والمرسل مش صاحب الحساب)` };
-  return { role, allowed: true, line: `${who} → اتقبلت (${role === ROLES.OWNER ? 'صاحب الحساب' : 'عضو في الجروب'})` };
+  const who = `channel=${channel} type=${type} corr=${corr}`;
+  if (!role) return { role: null, allowed: false, line: `${who} role=none decision=denied` };
+  return { role, allowed: true, line: `${who} role=${role} decision=accepted` };
 }
 
 module.exports = { ROLES, GROUP_TYPES, isGroupChat, roleFor, allows, filter, decide };

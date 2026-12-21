@@ -5,6 +5,7 @@
 // نفس الوكيل ونفس بوابة الموافقة؛ اللي بيتغير هو السوكت اللي بيقرا الرسايل
 // واللي بيبعتها.
 const path = require('path');
+const logsafe = require('./src/security/logsafe');
 const config = require('./src/config').load();
 const { createLogger } = require('./src/logger');
 const logger = createLogger({ level: config.logLevel, dir: config.storage.logs });
@@ -136,7 +137,8 @@ async function receiveFile(tg, msg, caption) {
   const rel = path.relative(config.storage.output, dest).split(path.sep).join('/');
   try {
     const got = await tg.downloadFile(doc.file_id, dest);
-    logger.info(`ملف داخل اتحفظ: ${rel} (${got.bytes} بايت)`);
+    // اسم الملف اللي بعته هو محتوى شخصي: بنسجل امتداده وحجمه والربط بس.
+    logger.info(`ملف داخل اتحفظ: ${path.extname(fileName) || 'بدون-امتداد'} (${got.bytes} بايت) corr=${logsafe.corr(String(msg.chat && msg.chat.id))}`);
     // الصور بتتفحص قبل ما الموديل يشوفها. الملفات مش صور، ومش بتتفحص.
     if (isPhoto) {
       const verdict = await imageGuard().check(dest, {

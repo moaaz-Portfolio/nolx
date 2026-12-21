@@ -18,6 +18,7 @@
 //     ولو مفيش مسح في وقت محدد القناة بتقف بدل ما تفضل تطلب مسح؛
 //   - ميعيدش المحاولة خالص لو الحساب مرفوض أو الجلسة اتلغت.
 const fs = require('fs');
+const logsafe = require('../security/logsafe');
 const path = require('path');
 const { splitMessage } = require('../utils/text');
 const { loadBaileys, openAuthState, qrToPng } = require('./whatsapp-auth');
@@ -280,8 +281,8 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
         // السوكت عارف التحويل، وإلا بيفضل LID ومش بيطابق حاجة = مرفوض.
         const jid = rawJid.endsWith('@lid') ? await toPn(rawJid) : rawJid;
         if (!chatScope.isAllowedJid(jid) && !chatScope.isAllowedJid(rawJid)) {
-          logger.warn(`واتساب: رسالة من شات برّه النطاق (${rawJid}) — اتجاهلت`);
-          note('wa.out_of_scope', `read ${rawJid.slice(0, 60)}`);
+          logger.warn(`واتساب: رسالة من شات ممنوع corr=${logsafe.corr(rawJid)} — اتجاهلت`);
+          note('wa.out_of_scope', `read corr=${logsafe.corr(rawJid)}`);
           continue;
         }
 
@@ -396,8 +397,8 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
         if (!owner) {
           // الحاجز فوق كان المفروض يمنع ده، ولو وصل هنا يبقى الحاجز مش شغال.
           // بنرفض برضه ونسجل، ومنبعتش ولا كلمة.
-          logger.warn(`واتساب: رسالة من ${chatKey} (مش رقم صاحب البوت) — اتجاهلت`);
-          note('wa.denied', chatKey);
+          logger.warn(`واتساب: رسالة من شات مش لصاحبه corr=${logsafe.corr(chatKey)} — اتجاهلت`);
+          note('wa.denied', `corr=${logsafe.corr(chatKey)}`);
           continue;
         }
 

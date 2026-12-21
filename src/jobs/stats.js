@@ -7,8 +7,11 @@ function secs(ms) {
   return (Math.max(0, Number(ms) || 0) / 1000).toFixed(1) + 'ث';
 }
 
-function stepLine({ jobId, index, total, step, wallMs, browserMs }) {
-  return `[شغل #${jobId}] خطوة ${Number(index) + 1}/${total}: ${String(step || '').slice(0, 80)} — وقت ${secs(wallMs)}، منها ${secs(browserMs)} في المتصفح`;
+// نص الخطوة مبيتسجلش هنا: ممكن يكون فيه كلام صاحبه. اللي بيفرق في القياس هو
+// الوقت، والخطوة رقم كام — مش نصها.
+function stepLine({ jobId, index, total, step, wallMs, browserMs, corr }) {
+  const link = corr ? ` corr=${corr}` : '';
+  return `[شغل #${jobId}] خطوة ${Number(index) + 1}/${total}${link} — وقت ${secs(wallMs)}، منها ${secs(browserMs)} في المتصفح`;
 }
 
 function peakRssMb() {

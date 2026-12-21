@@ -1,4 +1,5 @@
 'use strict';
+const logsafe = require('../security/logsafe');
 // عمليات إدارة الجروب على واتساب (Baileys).
 //
 // كل حاجة هنا بتتنفذ على سوكت حقيقي، فكل دالة بتتحقق من ثلاث حاجات قبل ما
@@ -200,14 +201,14 @@ function createGroupApi({ getSock, logger, ownerNumbers = [], normalize = defaul
     if (t.isBot) throw fail(CODES.TARGET_SELF, 'ده البوت نفسه');
     if (t.isOwner || owners.has(t.number)) throw fail(CODES.TARGET_OWNER, 'ده صاحب البوت');
     await sock().updateBlockStatus(t.jid, 'block');
-    logger.info(`واتساب: حظر ${t.number || t.jid}`);
+    logger.info(`واتساب: حظر ${logsafe.tag(t.number || t.jid)}`);
     return { action: 'block', target: { jid: t.jid, number: t.number, name: t.name } };
   }
 
   async function unblock(target, groupJid) {
     const t = await resolvePerson(target, groupJid);
     await sock().updateBlockStatus(t.jid, 'unblock');
-    logger.info(`واتساب: فك حظر ${t.number || t.jid}`);
+    logger.info(`واتساب: فك حظر ${logsafe.tag(t.number || t.jid)}`);
     return { action: 'unblock', target: { jid: t.jid, number: t.number, name: t.name } };
   }
 
@@ -226,10 +227,10 @@ function createGroupApi({ getSock, logger, ownerNumbers = [], normalize = defaul
     // كان بيتقرا ويتكتب في اللوج وبس، والجروب كان بياخد «اتنفذ: طرد» والصف
     // بيتخزن done وفيه 403 جواه — إعلان عن طرد شخص ما حصلش.
     if (status && status !== '200') {
-      logger.warn(`واتساب: طرد ${t.number || t.jid} من ${jid} اترفض — ${status}`);
+      logger.warn(`واتساب: طرد ${logsafe.tag(t.number || t.jid)} من corr=${logsafe.corr(jid)} اترفض — ${status}`);
       throw fail(CODES.REFUSED, `whatsapp refused remove: ${status}`, { status });
     }
-    logger.info(`واتساب: طرد ${t.number || t.jid} من ${jid} — ${status || 'sent'}`);
+    logger.info(`واتساب: طرد ${logsafe.tag(t.number || t.jid)} من corr=${logsafe.corr(jid)} — ${status || 'sent'}`);
     return { action: 'kick', target: { jid: t.jid, number: t.number, name: t.name }, status: status || 'sent' };
   }
 
@@ -240,7 +241,7 @@ function createGroupApi({ getSock, logger, ownerNumbers = [], normalize = defaul
     const res = await sock().groupParticipantsUpdate(jid, [t.jid], 'remove');
     const status = Array.isArray(res) && res[0] ? String(res[0].status || '') : '';
     if (status && status !== '200') {
-      logger.warn(`واتساب: حظر ${t.number || t.jid} — الطرد اترفض (${status})، فمفيش حظر`);
+      logger.warn(`واتساب: حظر ${logsafe.tag(t.number || t.jid)} — الطرد اترفض (${status})، فمفيش حظر`);
       throw fail(CODES.REFUSED, `whatsapp refused remove: ${status}`, { status });
     }
     let blocked = false;
@@ -281,7 +282,7 @@ function createGroupApi({ getSock, logger, ownerNumbers = [], normalize = defaul
     const meta = await metadata(jid);
     await assertBotAdmin(meta);
     const fresh = await sock().groupRevokeInvite(jid);
-    logger.info(`واتساب: لينك الدعوة في ${jid} اتصفّر`);
+    logger.info(`واتساب: لينك الدعوة في corr=${logsafe.corr(jid)} اتصفّر`);
     return { action: 'revoke_invite', revoked: true, hasNewLink: !!fresh };
   }
 
@@ -291,7 +292,7 @@ function createGroupApi({ getSock, logger, ownerNumbers = [], normalize = defaul
     const meta = await metadata(jid);
     await assertBotAdmin(meta);
     const code = await sock().groupInviteCode(jid);
-    logger.info(`واتساب: لينك الدعوة اتقرا لجروب ${jid}`);
+    logger.info(`واتساب: لينك الدعوة اتقرا لجروب corr=${logsafe.corr(jid)}`);
     return { action: 'invite_link', code: code || null, hasLink: !!code };
   }
 

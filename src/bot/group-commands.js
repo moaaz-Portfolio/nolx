@@ -1,4 +1,5 @@
 'use strict';
+const logsafe = require('../security/logsafe');
 // أوامر الجروب: من رسالة مكتوبة بالمصري لأمر إداري على واتساب.
 //
 // الترتيب مقصود، وكل خطوة بتمنع اللي بعدها:
@@ -272,7 +273,7 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
           if (!rec || !rec.number) throw new Error('مفيش طرد من فلتر الصور متسجل في الجروب ده');
           res = await groups.addParticipant(groupJid, rec.number);
           settings.set(groupJid, 'last_image_kick', '', { by: senderNumber });
-          log('wa.group.restore', `${groupJid} ${rec.number}`);
+          log('wa.group.restore', `corr=${logsafe.corr(groupJid)} ${logsafe.tag(rec.number)}`);
         }
         else if (a.action === 'invite_link') res = await groups.inviteLink(groupJid);
         else if (a.action === 'block') res = await groups.block(a.target, groupJid);
@@ -288,7 +289,7 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
           const on = a.action === 'profanity_on';
           settings.set(groupJid, 'profanity', on, { by: senderNumber });
           res = { action: a.action, on };
-          log('wa.group.profanity_switch', `${on ? 'on' : 'off'} ${groupJid}`);
+          log('wa.group.profanity_switch', `${on ? 'on' : 'off'} corr=${logsafe.corr(groupJid)}`);
         }
         else if (a.action === 'read_member') {
           // القراءة نفسها. مفيش وصول هنا غير بعد موافقة صاحب البوت على الشخص
@@ -469,7 +470,7 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
     // ١) الحاجز: مين يحق له يأمر. مفيش موديل، مفيش رد، مفيش تنفيذ.
     if (!authority.isCommander({ groupJid, senderNumber })) {
       audit(senderNumber || 'unknown', 'wa.group.denied', { group: groupJid, sender: senderJid });
-      log('wa.group.denied', `${senderNumber || senderJid} في ${groupJid}`);
+      log('wa.group.denied', `${logsafe.tag(senderNumber || senderJid)} في corr=${logsafe.corr(groupJid)}`);
       // مفيش تنفيذ ومفيش رد في الجروب، بس مش ساكت: صاحب البوت بيتبلغ في الخاص
       // إن حد طلب حاجة مش من حقه. البلاغ بيروح له هو، مش للجروب.
       if (notifyOwner) {

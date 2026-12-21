@@ -43,9 +43,11 @@ jobs:
           IFS=',' read -ra LIST <<< "$MODELS"
           for m in "${LIST[@]}"; do
             body=$(printf '{"model":"%s","messages":[{"role":"user","content":"قول كلمة واحدة: تمام"}],"max_tokens":16}' "$m")
-            code=$(curl -sS -o /tmp/out.json -w '%{http_code}' "$BASE/chat/completions" \
+            # الزمن مقصود: السؤال «متاح ولا لأ» مش كفاية، الوقت اللي الموديل
+            # بيرد فيه هو اللي يفرّق بين موديل شغال وموديل بيقع علينا.
+            read -r code secs < <(curl -sS -o /tmp/out.json -w '%{http_code} %{time_total}' "$BASE/chat/completions" \
               -H "Authorization: Bearer $MODEL_API_KEY" -H 'Content-Type: application/json' -d "$body")
-            echo "=== $m -> HTTP $code"
+            echo "=== $m -> HTTP $code in ${secs}s"
             head -c 400 /tmp/out.json; echo
           done
 

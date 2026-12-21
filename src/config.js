@@ -353,7 +353,7 @@ function load() {
       minorSenders: String(env.IMAGE_GUARD_MINOR_SENDERS || '').split(',').map((s) => s.trim()).filter(Boolean),
       thresholds: {
         exposed: num(env.IMAGE_GUARD_EXPOSED, 0.55),
-        porn: num(env.IMAGE_GUARD_PORN, 0.6),
+        porn: num(env.IMAGE_GUARD_PORN, 0.45),
         sexualSum: num(env.IMAGE_GUARD_SEXUAL_SUM, 0.9),
         sexy: num(env.IMAGE_GUARD_SEXY, 0.5),
         hentai: num(env.IMAGE_GUARD_HENTAI, 0.5)

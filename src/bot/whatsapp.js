@@ -475,7 +475,12 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
         await report('warn', false);
         return `${copy.model.imageSuggestive()}\n${copy.model.fileSavedPhoto({ rel, bytes: buf.length, caption: !!caption })}`;
       }
-      if (verdict.action === 'skip-minor') return copy.model.imageSkippedMinor();
+      if (verdict.action === 'skip-minor') {
+        // سياق فيه أطفال: مفيش فحص ومفيش فعل، بس صاحب الحساب لازم يعرف إن
+        // الفلتر عدّاها — زي مسار الجروب بالظبط.
+        await report('skip-minor', false);
+        return copy.model.imageSkippedMinor();
+      }
       if (verdict.error) return `${copy.model.imageCheckFailed({ reason: verdict.error })}\n${copy.model.fileSavedPhoto({ rel, bytes: buf.length, caption: !!caption })}`;
       return copy.model.fileSavedPhoto({ rel, bytes: buf.length, caption: !!caption });
     } catch (err) {

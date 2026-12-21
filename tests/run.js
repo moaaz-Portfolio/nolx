@@ -6775,11 +6775,10 @@ module.exports = {
     assert.strictEqual(decide(at({ porn: 0.933 })).level, 'porn');
     // ٣) لانجيري حقيقي قاست porn ٠.٩٥٧ — بتتمسك من porn لوحده.
     assert.strictEqual(decide(at({ porn: 0.957, hentai: 0.015, sexy: 0.443 })).level, 'porn');
-    //    وحالة صناعية porn ٠.٥٤٧ + sexy ٠.٤٤٣: المجموع بقى من غير sexy
-    //    (٠.٥٤٧) فمش إباحي، وsexy ٠.٤٤٣ تحت ٠.٥ فمفيش إجراء. ده أثر مقصود
-    //    من إن sexy اتشال من المجموع: porn تحت ٠.٦ لوحده مش كفاية.
-    assert.strictEqual(decide(at({ porn: 0.547, sexy: 0.443 })).level, null,
-      'porn ٠.٥٤٧ + sexy ٠.٤٤٣ المفروض ما يتطردش بعد ما sexy اتشال من المجموع');
+    //    وحالة porn ٠.٥٤٧ + sexy ٠.٤٤٣: مش محتاجة المجموع أصلاً — porn ٠.٥٤٧
+    //    فوق الخط الجديد ٠.٤٥، فبقت إباحي من porn لوحده.
+    assert.strictEqual(decide(at({ porn: 0.547, sexy: 0.443 })).level, 'porn',
+      'porn ٠.٥٤٧ لازم يتمسك من خط porn لوحده');
     // ٤) خادشة للحياء بس: حذف وإنذار، مش طرد.
     const soft = decide(at({ hentai: 0.517 }));
     assert.strictEqual(soft.level, 'suggestive');
@@ -6801,11 +6800,11 @@ module.exports = {
     assert.strictEqual(parts(0.549).level, null, 'حد الأجزاء: ٠.٥٤٩ عدّى');
     assert.strictEqual(parts(0.551).level, 'nude', 'حد الأجزاء: ٠.٥٥١ ما اتمسكش');
     //    الحد ٠.٦ لـporn.
-    assert.strictEqual(decide(at({ porn: 0.599 })).level, null, 'حد porn: ٠.٥٩٩ عدّى');
-    assert.strictEqual(decide(at({ porn: 0.601 })).level, 'porn', 'حد porn: ٠.٦٠١ ما اتمسكش');
+    assert.strictEqual(decide(at({ porn: 0.449 })).level, null, 'حد porn: ٠.٤٤٩ عدّى');
+    assert.strictEqual(decide(at({ porn: 0.451 })).level, 'porn', 'حد porn: ٠.٤٥١ ما اتمسكش');
     //    الحد ٠.٩ لمجموع العُري (porn + hentai + الأجزاء، من غير sexy).
-    assert.strictEqual(decide(at({ porn: 0.5, hentai: 0.399, sexy: 0.6 })).level, 'suggestive', 'حد المجموع: ٠.٨٩٩ اتعامل كإباحي');
-    assert.strictEqual(decide(at({ porn: 0.5, hentai: 0.4, sexy: 0.6 })).level, 'porn', 'حد المجموع: ٠.٩٠٠ ما اتمسكش');
+    assert.strictEqual(decide(at({ porn: 0.3, hentai: 0.599, sexy: 0.6 })).level, 'suggestive', 'حد المجموع: ٠.٨٩٩ اتعامل كإباحي');
+    assert.strictEqual(decide(at({ porn: 0.3, hentai: 0.6, sexy: 0.6 })).level, 'porn', 'حد المجموع: ٠.٩٠٠ ما اتمسكش');
     //    الحد ٠.٥ لـsexy (إنذار مش طرد).
     assert.strictEqual(decide(at({ sexy: 0.499 })).level, null, 'حد sexy: ٠.٤٩٩ عدّى');
     assert.strictEqual(decide(at({ sexy: 0.501 })).level, 'suggestive', 'حد sexy: ٠.٥٠١ ما اتمسكش');
@@ -9183,6 +9182,38 @@ module.exports = {
       assert.strictEqual(moderated.length, 1, 'مفيش بلاغ عن صورة مثير في الخاص');
       assert.strictEqual(moderated[0].action, 'warn');
       assert.ok(fs.readdirSync(sandbox).some((f) => f.startsWith('wa-')), 'صورة مثير في الخاص اتمسحت من القرص');
+
+      // ٣) سياق فيه أطفال في الخاص: مفيش فحص ومفيش فعل، بس صاحب الحساب لازم
+      //    يعرف إن الفلتر عدّاها — زي مسار الجروب بالظبط.
+      wa.stop();
+      // سوكت جديد: سوكت التيست القديم بيفضل موصّل بالسماعين القدام، فلو
+      // استخدمنا نفس السوكت الصورة هتتفحص مرتين وواحدة منهم بفلتر مش بتاع
+      // سياق الأطفال.
+      const fakeMinor = fakes2.createFakeWhatsAppSocket({ me: BOT, groups: {} });
+      const minorWa = createWhatsApp({
+        config,
+        logger: quiet,
+        imageGuard: createImageGuard({ scorer, config: { imageGuard: { minorChats: [`${OWNER}@s.whatsapp.net`] } } }),
+        downloadMedia: async () => Buffer.from('صورة'),
+        onInbound: (e) => inbound.push(e),
+        onModerated: async (i) => moderated.push(i),
+        onLog: () => {},
+        socketFactory: () => fakeMinor.sock
+      });
+      inbound.length = 0;
+      moderated.length = 0;
+      const scoredBefore = scored;
+      await minorWa.start();
+      fakeMinor.emit('messages.upsert', {
+        type: 'notify',
+        messages: [fakes2.waInbound({ from: `${OWNER}@s.whatsapp.net`, image: true, text: '' })]
+      });
+      await sleep(400);
+      await minorWa.stop();
+      assert.strictEqual(scored, scoredBefore, 'صورة في سياق أطفال في الخاص اتحللت');
+      assert.strictEqual(moderated.length, 1, 'صاحب الحساب ما اتبلغش إن صورة سياق الأطفال عدّت في الخاص');
+      assert.strictEqual(moderated[0].action, 'skip-minor');
+      assert.ok(/مش بفحصها/.test(String(inbound[0].text)), 'الموديل مش عارف إن الصورة في سياق أطفال: ' + inbound[0].text);
     } finally {
       wa.stop();
       for (const f of fs.readdirSync(sandbox)) { try { fs.unlinkSync(path.join(sandbox, f)); } catch (_) {} }
@@ -9208,19 +9239,31 @@ module.exports = {
     assert.strictEqual(hot.level, 'porn');
 
     // ٣) حد المجموع ٠.٩ على porn + hentai: ٠.٩٠ بالظبط بيطرد، و٠.٨٩٩ لأ.
-    const edge = at(0.5, 0.4, 0.6);
+    const edge = at(0.3, 0.6, 0.6);
     assert.strictEqual(edge.action, 'kick', 'مجموع ٠.٩٠ ما طردش: ' + JSON.stringify(edge));
-    const under = at(0.5, 0.399, 0.6);
+    const under = at(0.3, 0.599, 0.6);
     assert.strictEqual(under.action, 'warn', 'مجموع ٠.٨٩٩ طرد وهو تحت الحد: ' + JSON.stringify(under));
 
-    // ٣ب) الحالة الحدودية اللي اتغيرت بالاسم: porn ٠.٤٥ + sexy ٠.٥٠.
-    //     قبل التعديل المجموع كان ٠.٩٥ فقرارها كان طرد (إباحي). بعده المجموع
-    //     ٠.٤٥ فمش إباحي، وsexy ٠.٥٠ بالظبط بيدي «مثير» = مسح + إنذار.
-    const beforeSum = at(0.45, 0, 0.5);
-    assert.strictEqual(beforeSum.action, 'warn', 'حالة porn ٠.٤٥ + sexy ٠.٥٠ المفروض تكون مثير مش طرد: ' + JSON.stringify(beforeSum));
+    // ٣ب) الحالة الحدودية اللي اتغيرت بالاسم: porn ٠.٤٤ + sexy ٠.٥٠.
+    //     قبل التعديل المجموع كان ٠.٩٤ فقرارها كان طرد (إباحي). بعده المجموع
+    //     ٠.٤٤ فمش إباحي، وsexy ٠.٥٠ بيدي «مثير» = مسح + إنذار.
+    const beforeSum = at(0.44, 0, 0.5);
+    assert.strictEqual(beforeSum.action, 'warn', 'حالة porn ٠.٤٤ + sexy ٠.٥٠ المفروض تكون مثير مش طرد: ' + JSON.stringify(beforeSum));
     assert.strictEqual(beforeSum.level, 'suggestive');
-    assert.ok(Math.abs(beforeSum.scores.sum - 0.45) < 1e-9, 'مجموع الحالة الحدودية لازم يكون ٠.٤٥: ' + JSON.stringify(beforeSum.scores));
-    assert.ok(beforeSum.scores.porn + beforeSum.scores.sexy >= 0.95, 'الحالة الحدودية مش هي الحالة اللي كانت بتطرد قبل التعديل');
+    assert.ok(Math.abs(beforeSum.scores.sum - 0.44) < 1e-9, 'مجموع الحالة الحدودية لازم يكون ٠.٤٤: ' + JSON.stringify(beforeSum.scores));
+    assert.ok(beforeSum.scores.porn + beforeSum.scores.sexy >= 0.94, 'الحالة الحدودية مش هي الحالة اللي كانت بتطرد قبل التعديل');
+
+    // ٣ج) الحالة اللي الـsupervisor لقاها فالتة بعد ما sexy خرج من المجموع:
+    //     porn ٠.٥٩ + sexy ٠.٤٩. بقت إباحي من خط porn الجديد (٠.٤٥) — مسح،
+    //     وطرد في جروب واتساب — مهما كانت sexy.
+    const slipping = at(0.59, 0, 0.49);
+    assert.strictEqual(slipping.action, 'kick', 'porn ٠.٥٩ + sexy ٠.٤٩ لازم تكون إباحي: ' + JSON.stringify(slipping));
+    assert.strictEqual(slipping.level, 'porn');
+    //     والصور العادية لسه مثير مش إباحي: السيرف porn ٠.٢٨٥.
+    assert.strictEqual(at(0.285, 0.115, 0.942).level, 'suggestive', 'السيرف بقت إباحي مع خط porn الجديد');
+    //     وحد porn نفسه: ٠.٤٤٩ لأ، ٠.٤٥١ إباحي.
+    assert.strictEqual(at(0.449, 0, 0.6).level, 'suggestive', 'حد porn: ٠.٤٤٩ ما ينفعش يبقى إباحي');
+    assert.strictEqual(at(0.451, 0, 0.1).level, 'porn', 'حد porn: ٠.٤٥١ لازم يبقى إباحي');
 
     // ٤) الجزء المكشوف بيدخل في المجموع: ٠.٣ porn + ٠.٠٢ hentai + ٠.٦ جزء = ٠.٩٢.
     const partsSum = at(0.3, 0.02, 0.1, [{ class: 'FEMALE_BREAST_EXPOSED', score: 0.6 }]);
@@ -9230,6 +9273,86 @@ module.exports = {
     const nude = at(0.05, 0.0, 0.05, [{ class: 'FEMALE_BREAST_EXPOSED', score: 0.6 }]);
     assert.strictEqual(nude.action, 'kick', 'العُري الصريح ما اتمسكش: ' + JSON.stringify(nude));
     assert.strictEqual(nude.level, 'nude');
+  });
+
+  await test('٢٧١. صورة عضو في جروب تليجرام بتتفحص من نقطة الدخول، والملف بتاعه ما بيتنزّلش', async () => {
+    // العامل وهمي بيرجّع porn ٠.٩٣: الغرض إننا نقيس إن الصورة وصلت الفلتر
+    // من نفس نقطة الدخول اللي رسايل تليجرام بتدخل منها، مش من نداء مباشر.
+    const stub = [
+      'import json, sys',
+      'print(json.dumps({"ok": True, "ready": True}), flush=True)',
+      'for line in sys.stdin:',
+      '    line = line.strip()',
+      '    if not line:',
+      '        continue',
+      '    req = json.loads(line)',
+      '    if req.get("stop"):',
+      '        break',
+      '    print(json.dumps({"id": req.get("id"), "ok": True, "ms": 1,',
+      '                      "max": {"porn": 0.93, "hentai": 0.0, "sexy": 0.0, "neutral": 0.1, "drawings": 0.0},',
+      '                      "exposed": [], "views": []}), flush=True)',
+      ''
+    ].join('\n');
+    const tg = await fakes.startFakeTelegram();
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'تمام.' }]);
+    const dir = tmpdir('tg-group-img-');
+    const out = path.join(dir, 'output');
+    const script = path.join(dir, 'stub-guard.py');
+    fs.writeFileSync(script, stub);
+    const bot = spawnBot(baseEnv({
+      TELEGRAM_API_BASE: tg.apiBase,
+      MODEL_BASE_URL: model.baseUrl,
+      DB_PATH: path.join(dir, 'agent.db'),
+      OUTPUT_DIR: out,
+      SANDBOX_DIR: path.join(out, 'sandbox'),
+      IMAGE_GUARD_SCRIPT: script,
+      PYTHON_BIN: process.env.PYTHON_BIN || 'python3'
+    }), tg);
+    await bot.ready;
+    const group = '-1007770003';
+    const push = (extra) => {
+      const id = tg.state.nextUpdateId++;
+      tg.state.updates.push({
+        update_id: id,
+        message: {
+          message_id: id,
+          date: Math.floor(Date.now() / 1000),
+          chat: { id: Number(group), type: 'supergroup', title: 'جروب الشغل' },
+          from: { id: 555001, first_name: 'محمد' },
+          ...extra
+        }
+      });
+      return id;
+    };
+    const seenByModel = () => model.state.requests.map((r) => JSON.stringify(r.messages)).join('\n');
+    try {
+      // ١) صورة من عضو مش صاحب الحساب: الفلتر بيشتغل، الرسالة بتتمسح،
+      //    والموديل ما بيشوفش الصورة.
+      const photoId = 'PHG-1';
+      tg.state.files[photoId] = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8AAAwAB/AF+A2gsAAAAASUVORK5CYII', 'base64');
+      const photoMsg = push({ photo: [{ file_id: photoId, width: 1, height: 1, file_size: 68 }] });
+      await fakes.waitUntil(() => tg.state.deleted.some((d) => String(d.chatId) === group && Number(d.messageId) === photoMsg), 25000);
+      assert.ok(tg.state.deleted.some((d) => String(d.chatId) === group && Number(d.messageId) === photoMsg),
+        'الصورة اللي بعتها عضو في الجروب ما اتمسحتش — يعني الفلتر ما شغلهاش من نقطة الدخول');
+      const notice = tg.state.sent.filter((m) => String(m.chatId) === group && /مخالفة قواعد الصور/.test(String(m.text || '')));
+      assert.ok(notice.length, 'مفيش سطر في الجروب عن الصورة: ' + JSON.stringify(tg.state.sent.slice(-4)));
+      assert.ok(!/[0-9]/.test(String(notice[0].text)), 'سطر الجروب فيه أرقام: ' + notice[0].text);
+      const want = `${photoMsg}-photo-${photoMsg}.jpg`;
+      assert.ok(!seenByModel().includes(want), 'الصورة المرفوضة وصلت للموديل: ' + seenByModel().slice(0, 400));
+
+      // ٢) ملف (مش صورة) من عضو مش صاحب الحساب: ما بيتنزّلش خالص.
+      const beforeDeleted = tg.state.deleted.length;
+      const docId = 'DOCG-1';
+      tg.state.files[docId] = Buffer.from('ملاحظات', 'utf8');
+      const docMsg = push({ caption: 'الملف ده', document: { file_id: docId, file_name: 'notes.txt', file_size: 8, mime_type: 'text/plain' } });
+      await fakes.waitUntil(() => seenByModel().includes('الملف ده'), 25000);
+      assert.ok(seenByModel().includes('الملف ده'), 'رسالة الملف ما وصلتش للموديل');
+      assert.ok(!seenByModel().includes('notes.txt'), 'ملف عضو مش المالك اتنزّل ووصل للموديل: ' + seenByModel().slice(0, 400));
+      assert.strictEqual(tg.state.deleted.length, beforeDeleted, 'فيه حذف على رسالة ملف من عضو');
+      assert.ok(!fs.existsSync(path.join(out, 'sandbox', `${docMsg}-notes.txt`)), 'ملف عضو مش المالك اتحفظ على القرص');
+    } finally {
+      await bot.stop(); await tg.close(); await model.close();
+    }
   });
 
   // ------------------------------------------------------------ التقرير

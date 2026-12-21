@@ -17,8 +17,11 @@ const DEFAULTS = {
   // درجة الجزء المكشوف اللي بعدها بنقول عُري. NudeNet بيرجّع حاجات بدرجات
   // واطية كتير (٠.٣ و٠.٤ على وشوش وصدور متغطية)، فالقرار مش على أي نتيجة.
   exposed: 0.55,
-  // porn لوحده كفاية من ٠.٦. صورة عريانة كاملة قاست ٠.٨٨-٠.٩٣.
-  porn: 0.6,
+  // porn لوحده كفاية من ٠.٤٥. الرقم ده واقف في فراغ واسع مقاس: أعلى porn على
+  // صورة عادية في القياس ٠.٢٨٥ (سيرف)، والإباحي الحقيقي ٠.٩٥+. كان ٠.٦،
+  // وخفضناه بعد ما sexy خرج من مجموع العُري: صورة porn ٠.٥٩ + sexy ٠.٤٩ كانت
+  // بتفلت من غير أي إجراء، وده أسوأ من الإنذار.
+  porn: 0.45,
   // ولا مجموع الإشارات الجنسية (porn + hentai + sexy) من ٠.٩.
   sexualSum: 0.9,
   // إشارة "مثير" لوحدها: مش مسح، بلاغ لصاحبه بس.
@@ -51,13 +54,15 @@ function decide(result, thresholds = DEFAULTS) {
   // عالي من غير أي عُري، وكانت بتتطرد لأن sexy لوحده كفى يوصل المجموع 0.9.
   // sexy ليه قراره الخاص (مثير) اللي بيوقف عند المسح + الإنذار، مش الطرد.
   const exposedTop = worst ? num(worst.score) : 0;
-  const sum = porn + hentai + exposedTop;
+  // بنقرّب لـ٤ أرقام قبل المقارنة: 0.3 + 0.6 في الفاصلة العائمة بتطلع
+  // 0.8999999999999999، فالحد ٠.٩ بالظبط كان بيعدّي من غير ما يتمسك.
+  const sum = Number((porn + hentai + exposedTop).toFixed(4));
   const pornHit = porn >= t.porn;
   const sumHit = !pornHit && sum >= t.sexualSum;
   if (pornHit) reasons.push({ layer: 'whole', why: 'porn', score: porn });
   else if (sumHit) reasons.push({ layer: 'whole', why: 'sexual-sum', score: Number(sum.toFixed(4)) });
 
-  const scores = { porn, hentai, sexy, exposed: exposedTop, sum: Number(sum.toFixed(4)) };
+  const scores = { porn, hentai, sexy, exposed: exposedTop, sum };
 
   // إباحي أو عُري صريح: حذف فوري وطرد من الجروب. القرار مش محتاج تأكيد —
   // صاحبه اختار كده، والتراجع موجود (أمر الرجوع في أوامر الجروب).

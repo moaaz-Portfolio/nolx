@@ -63,6 +63,9 @@ function createHandler({
   // الشات. الردود بتروح لصاحب الرسالة، والشغل بيكمل لوحده في حاله.
   const activeReporters = new Map();      // taskId -> { chatId, reporter, objective }
   const chatTasks = new Map();            // chatId -> Set(taskId) الشغال دلوقتي
+  // طلبات جديدة وصلت والشغل شغال: بتستنى دورها وتبدأ لما المهمة الحالية
+  // تخلص — مش بتشتغل جنبها ومش بتتبلع.
+  const queuedRequests = new Map();       // chatId -> [طلب مستني]
   const lastTaskStarted = new Map();      // chatId -> آخر مهمة بدأت
   // إيقاف/إلغاء الشغل: نفس الميكانيكا اللي كانت في فرع الكلمات، بس اللي
   // بيوصلها بقى intent من الموديل (أو الأرضية لو وقع) — مش مطابقة كلمة.
@@ -72,6 +75,9 @@ function createHandler({
       ? ['running', 'queued', 'paused', 'interrupted', 'blocked', 'waiting']
       : ['running'];
     let stoppedJob = 0;
+    // تعليمات وصلت في نفس لحظة الوقف: الحلقة بترجع عند الوقف قبل ما تسحبها،
+    // فلو سيبناها في الطابور كانت هتضيع في السكوت. بنسحبها وبنقولها له صريح.
+    const dropped = [];
     // الشغل في الخلفية في عملية تانية: بنقفل صف الشغل كمان، مش بس المهمة
     try {
       const rows = db.all("SELECT id, task_id FROM jobs WHERE chat_id = ? AND status IN ('queued','running','waiting_on_user','blocked')", [String(chatId)]);
@@ -87,6 +93,7 @@ function createHandler({
     const rows = db.all(`SELECT id FROM tasks WHERE chat_id = ? AND status IN (${marks}) ORDER BY id`, [String(chatId), ...wanted]);
     if (rows.length) {
       for (const row of rows) {
+        try { const pend = control.takeNotes(row.id); if (pend && pend.length) dropped.push(...pend); } catch (_) {}
         try { control.cancel(row.id); } catch (_) {}
         tasks.setStatus(row.id, 'cancelled', { last_error: mode === 'cancel' ? 'اتلغى بأمر من صاحبه' : 'اتوقفت بأمر من صاحبها' });
         approvals.audit(row.id, mode === 'cancel' ? 'task.cancelled' : 'task.stopped', 'بالكلام: ' + text.slice(0, 40), 'owner');
@@ -94,6 +101,8 @@ function createHandler({
       const names = rows.map((r) => `المهمة #${r.id}`);
       if (stoppedJob) names.push(`${stoppedJob} شغل في الخلفية`);
       await channels.sendMessage(chatId, mode === 'cancel' ? `لغيت: ${names.join('، ')}.` : `وقفت: ${names.join('، ')}.`);
+      // الرسالة اللي وصلت مع الوقف ماتنفذتش — بتتقال، مش بتختفي.
+      if (dropped.length) await channels.sendMessage(chatId, copy.chat.steerAfterStop(dropped.length));
       return { handled: mode === 'cancel' ? 'cancelled' : 'stopped', taskId: rows[0].id, tasks: rows.length, jobs: stoppedJob };
     }
     if (stoppedJob) {
@@ -101,6 +110,29 @@ function createHandler({
       return { handled: 'stopped', jobs: stoppedJob };
     }
     return null;
+  }
+  // تعليمة وسط الشغل: بتتضاف لنفس المهمة، والشغل بيكمّل بيها. مش وقف، ومش
+  // مهمة تانية من غير سياق. ده المسار اللي بيخلي «حملي الملفات وابعتها» تعديل
+  // على الطلب بدل ما توقف المهمة اللي شغالة.
+  async function steerTask(task, text, chatId, role = audience.ROLES.OWNER) {
+    if (!task || !task.id) return null;
+    // التعليمة بتتضاف لمهمة صاحب الحساب وبس: عضو في جروب مايقدرش يوجّه شغل
+    // شغال لصاحب الحساب، ومافيش رسالة بتغيّر تصريح المهمة أو جمهورها.
+    if (role !== audience.ROLES.OWNER) return null;
+    let queued = false;
+    try { queued = control.note(task.id, text); } catch (_) { queued = false; }
+    if (!queued) return null;
+    // الخطوة بتتسجل عشان المهمة لو اتوقفت واتكملت بعدين تفضل شايفة التعليمة.
+    try {
+      tasks.appendStep(task.id, {
+        kind: 'user',
+        summary: String(text).slice(0, 100),
+        payload: { role: 'user', content: String(text).slice(0, 2000), steer: true }
+      });
+    } catch (_) {}
+    try { approvals.audit(task.id, 'task.steered', String(text).slice(0, 200), 'owner'); } catch (_) {}
+    await channels.sendMessage(chatId, copy.chat.steered(task.id));
+    return { handled: 'steered', taskId: task.id };
   }
   // إيه اللي بيحصل دلوقتي فعلاً: شغال، واقف مستني موافقة، واقف مش شغال، أو مفيش حاجة.
   function busyState(chatId, task) {
@@ -517,7 +549,17 @@ function createHandler({
 
     // إيقاف وإلغاء: القرار من الموديل (intent=stop/cancel)، والتصرف بنيوي:
     // مفيش شغل يتوقف = مفيش وقف، ومفيش مهمة بتتعمل من كلمة «وقف».
+    // قاعدة أمان مش تفضيل: الإيقاف بالكلام. لو الموديل قال إيقاف/إلغاء والكلام
+    // نفسه مش إيقاف (stopFloor/cancelFloor) وفيه شغل شغال، الرسالة بتتحول
+    // تعليمة على نفس المهمة — مش وقف. قبل كده أي رسالة الموديل شافها إيقاف
+    // كانت بتلغي الشغل الشغال، حتى لو كانت تعديل على الطلب.
     if (decision.intent === 'stop' || decision.intent === 'cancel') {
+      const byWords = decision.intent === 'cancel' ? cancelFloor(text) : stopFloor(text);
+      const runningNow = tasks.current(chatId);
+      if (!byWords && runningNow && String(runningNow.status) === 'running') {
+        const steered = await steerTask(runningNow, text, chatId, role);
+        if (steered) return steered;
+      }
       const out = await stopWork(chatId, text, decision.intent);
       if (out) return out;
       await channels.sendMessage(chatId, decision.intent === 'cancel' ? copy.chat.nothingToCancel : copy.chat.nothingToStop);
@@ -593,6 +635,53 @@ function createHandler({
       if (looksLikeStatusQuestion(text)) {
         await channels.sendMessage(chatId, statusLine(running));
         return { handled: 'status', taskId: running ? running.id : null };
+      }
+      // طلب أو تصحيح والشغل شغال = تعليمة على نفس الطلب، مش مهمة تانية من
+      // غير سياق. الكلام العادي (intent=chat) بيفضل كلام زي ما هو، والسؤال
+      // عن الحالة فوق، و«كمّل» ليها مسارها.
+      // أي حاجة مش كلام عادي ومش سؤال حالة ومش «كمّل» ومش موافقة: دي تعليمة
+      // على الشغل الشغال. القرار ممكن يرجع من غير intent خالص (الأرضية)،
+      // والحالة دي بتتوجّه هنا كمان — مش مهمة تانية.
+      if (running && String(running.status) === 'running') {
+        // القرار ممكن يرجع من غير نوع خالص؛ الأرضية المسجّلة هي isCasual —
+        // «ازيك» وهو مستني موافقة بتاخد رد كلام، مش إقرار طابور.
+        // القرار البنيوي (فيه موافقة مستنية) بيسمّي كل رسالة «طلب» من غير ما
+        // يسأل الموديل — فكلام زي «ازيك» كان بياخد إقرار طابور. الأرضية
+        // المسجّلة (isCasual) هي اللي بترجّعه كلام لما القرار ماسمّاش نوع بجد.
+        const forced = decision.source === 'structural' && !decision.modelIntent;
+        let intent = decision.intent || '';
+        if ((!intent || forced) && isCasual(text)) intent = 'chat';
+        // تصحيح أو إضافة للطلب الشغال، أو كلمة إيقاف: بتتضاف لنفس المهمة.
+        if (intent === 'correct' || intent === 'stop' || intent === 'cancel') {
+          const steered = await steerTask(running, text, chatId, role);
+          if (steered) return steered;
+        } else if (intent !== 'chat') {
+          // الموديل مش متاح؟ الأرضية هي اللي قررت، والأرضية مابتفرّقش بين
+          // سؤال عن الشغل وطلب جديد. في الحالة دي الرسالة بتتضاف للشغل
+          // الشغال — مفيش حاجة بتضيع، ومفيش حاجة بتشتغل بالتوازي، وبيشوف
+          // الشغل واقف فين. لما الموديل يقرر، الطابور زي ما هو.
+          const modelDecided = decision.source === 'model' || decision.source === 'model_guarded';
+          if (!modelDecided) {
+            const steered = await steerTask(running, text, chatId, role);
+            if (steered) {
+              await channels.sendMessage(chatId, statusLine(running));
+              return { handled: 'steered', taskId: running.id, degraded: true };
+            }
+          }
+          // طلب جديد بجد: بيستنى دوره. الرد الفوري الأول — الحاجة الوحيدة
+          // اللي اتوعد بيها — وبعدين الصف. أي غلط في الصف مبيبلعش الرد.
+          const qState = busyState(chatId, running);
+          await channels.sendMessage(chatId, qState === 'approval'
+            ? copy.chat.queuedAck({ request: text, state: 'approval' })
+            : copy.chat.queuedBehind(running.id, text));
+          try {
+            if (!queuedRequests.has(String(chatId))) queuedRequests.set(String(chatId), []);
+            queuedRequests.get(String(chatId)).push({ chatId, text, userId: user.id, conversationId: conversation.id, casual: false, decision, role, chat });
+          } catch (err) {
+            logger.error('queue push failed', err.stack || err.message);
+          }
+          return { handled: 'queued', taskId: running.id };
+        }
       }
     }
 
@@ -761,7 +850,10 @@ function createHandler({
       } else {
         // لو بدأت مهمة تانية بعد المهمة دي، الرد بيقول هو رد على إيه — عشان
         // مايتقريش كأنه إجابة على آخر حاجة كتبها.
-        const newer = Number(lastTaskStarted.get(chatId)) > Number(task.id);
+        // طلب مستني دوره في نفس الشات بيخلي الرد يحتاج علامة زي مهمة جديدة:
+        // آخر حاجة كتبها كانت الطلب المستني، مش اللي الرد ده بيجاوب عليه.
+        const waiting = (queuedRequests.get(String(chatId)) || []).length > 0;
+        const newer = waiting || Number(lastTaskStarted.get(chatId)) > Number(task.id);
         const out = newer ? `(رد على: «${String(text).slice(0, 60)}»)\n${reply}` : reply;
         conversations.addMessage({ conversationId, chatId, role: 'assistant', content: out });
         await reporter.finish(out);
@@ -779,10 +871,20 @@ function createHandler({
         if (!live.size) chatTasks.delete(chatId);
       }
       control.clear(task.id);
+      // طلب كان مستني الدور: بيبدأ دلوقتي، واحد ورا التاني في نفس الشات.
+      const queue = queuedRequests.get(String(chatId));
+      if (queue && queue.length) {
+        const next = queue.shift();
+        if (!queue.length) queuedRequests.delete(String(chatId));
+        Promise.resolve().then(() => runTask(next)).catch((err) => logger.error('queued task failed', err.message));
+      }
     }
   }
 
-  return { handleInbound, runTask, activeReporters };
+  // steerTask مكشوف للاختبار بس: مسار الرسايل اليوم مابيوصلش له بدور غير
+  // المالك (handleInbound بيقفل العضو في سطر ٢٤١ قبل الفرع ده)، فالفحص هنا
+  // دفاع في العمق على حدود التصريح — وبيتختبر على طول عشان مايعفّنش.
+  return { handleInbound, runTask, activeReporters, steerTask };
 }
 
 module.exports = { createHandler, pickPendingAsk };

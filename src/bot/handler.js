@@ -866,7 +866,10 @@ function createHandler({
     }
   }
 
-  return { handleInbound, runTask, activeReporters };
+  // steerTask مكشوف للاختبار بس: مسار الرسايل اليوم مابيوصلش له بدور غير
+  // المالك (handleInbound بيقفل العضو في سطر ٢٤١ قبل الفرع ده)، فالفحص هنا
+  // دفاع في العمق على حدود التصريح — وبيتختبر على طول عشان مايعفّنش.
+  return { handleInbound, runTask, activeReporters, steerTask };
 }
 
 module.exports = { createHandler, pickPendingAsk };

@@ -3896,6 +3896,32 @@ module.exports = {
     assert.strictEqual(store.sitesRoot({ storage: { output: '/tmp/x/output', db: '/tmp/x/data/a.db' } }), '/tmp/x/data/sites');
   });
 
+  await test('٣١٧. browser_open بيرفض العناوين الداخلية زي read_url، والتحويل على لينك داخلي بيفشل مقفول', async () => {
+    const nav = require('../src/browser/navigation');
+    const hosts = require('../src/security/hosts');
+    // نفس العناوين اللي read_url بيرفضها
+    for (const u of ['http://169.254.169.254/latest/meta-data/', 'http://127.0.0.1:8080/', 'http://10.0.0.5/', 'http://192.168.1.1/']) {
+      const v = hosts.checkDestination(u);
+      assert.strictEqual(v.ok, false, 'البوابة قبلت عنوان داخلي: ' + u);
+    }
+    // صفحة بتحوّل على عنوان داخلي: التنقل بيرمي، ومفيش قراءة للصفحة
+    const visited = [];
+    const page = {
+      goto: async (u) => { visited.push(u); return { status: () => 200 }; },
+      url: () => 'http://169.254.169.254/latest/meta-data/',
+      waitForLoadState: async () => {},
+      waitForTimeout: async () => {}
+    };
+    let threw = null;
+    try { await nav.goto(page, 'https://example.com/', 1000); } catch (err) { threw = err; }
+    assert.ok(threw && threw.code === 'PRIVATE_DESTINATION', 'التحويل الداخلي عدّى: ' + (threw && threw.message));
+    assert.ok(visited.includes('about:blank'), 'الصفحة ماتقفلتش بعد الرفض: ' + JSON.stringify(visited));
+    // ورابط عام عادي بيمشي
+    const okPage = { goto: async () => ({ status: () => 200 }), url: () => 'https://example.com/', waitForLoadState: async () => {}, waitForTimeout: async () => {} };
+    const st = await nav.goto(okPage, 'https://example.com/', 1000);
+    assert.strictEqual(st, 200, 'الرابط العام اترفض');
+  });
+
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';

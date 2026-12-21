@@ -10,10 +10,29 @@ const BLOCK_PATTERNS = [
   /لحظة…|لحظة\.\.\.|تحقق من إنك بشر|تحقق من انك بشر|أكمل التحقق|الرجاء الانتظار/i
 ];
 
+// بوابة الوجهة بتتأكد تاني بعد التنقل: التحويل (redirect) أو لينك جوّه الصفحة
+// ممكن يوصل لعنوان داخلي حتى لو الرابط اللي ادّيناه كان عام. الفحص هنا
+// بيغطي كل تنقل بيمشي من نفس الدالة.
+function assertPublic(url) {
+  const hosts = require('../security/hosts');
+  const v = hosts.checkDestination(String(url || ''));
+  if (!v.ok) {
+    const err = new Error(`وجهة داخلية: ${v.reason}`);
+    err.code = 'PRIVATE_DESTINATION';
+    throw err;
+  }
+}
+
 async function goto(page, url, timeoutMs) {
+  assertPublic(url);
   const res = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
   const status = res ? res.status() : null;
   await settle(page);
+  // الصفحة اللي وصلنا لها فعلًا، مش اللي طلبناها.
+  try { assertPublic(page.url()); } catch (err) {
+    try { await page.goto('about:blank'); } catch (_) {}
+    throw err;
+  }
   return status;
 }
 

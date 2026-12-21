@@ -69,7 +69,7 @@ async function browserDownload(args, ctx) {
     // الحدث بييجي قبل ما نسمعه ويضيع.
     const trigger = async () => {
       if (args.url) {
-        const verdict = hosts.checkUrl(args.url, { allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || [] });
+        const verdict = hosts.checkDestination(args.url, { allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || [] });
         if (!verdict.ok) throw new Error(`مش هفتح الرابط: ${verdict.reason}`);
         await page.goto(args.url, { waitUntil: 'domcontentloaded', timeout });
         return;
@@ -130,12 +130,21 @@ async function browserDownload(args, ctx) {
 async function openUrl(args, ctx) {
   // الرابط جاي من الموديل، والموديل بيقرا من صفحات. فبنتحقق منه قبل أي تنقل:
   // http/https بس، والنطاق لازم يكون مسموح لو صاحبك حدد قايمة.
-  const verdict = hosts.checkUrl(args.url, { allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || [] });
+  // نفس بوابة read_url بالظبط: البروتوكول + القايمة المسموحة + منع العناوين
+  // الداخلية (127/8، 10/8، 192.168/16، 169.254/16 اللي فيها metadata).
+  // قبل كده كان checkUrl بس، فصفحة فيها لينك لـ169.254.169.254 كانت بتتفتح.
+  const verdict = hosts.checkDestination(args.url, { allowedHosts: (ctx.config.security && ctx.config.security.allowedHosts) || [] });
   if (!verdict.ok) return `مش هفتح الرابط: ${verdict.reason}`;
   try {
     const session = await sessionFor(args, ctx);
     const page = session.page;
-    const status = await nav.goto(page, args.url, ctx.config.browser.timeoutMs);
+    let status = null;
+    try {
+      status = await nav.goto(page, args.url, ctx.config.browser.timeoutMs);
+    } catch (err) {
+      if (err && err.code === 'PRIVATE_DESTINATION') return `مش هفتح الرابط: ${err.message}`;
+      throw err;
+    }
     if (args.wait_ms) await page.waitForTimeout(Math.min(15000, args.wait_ms));
 
     // لو الصفحة فورم باسورد وبيانات صاحبك محفوظة، بندخل لوحدنا بدل ما نستنى

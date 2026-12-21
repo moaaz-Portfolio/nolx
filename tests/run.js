@@ -9688,6 +9688,28 @@ module.exports = {
     }
   });
 
+  // ------------------- 282) النافذة اللي بتتشحن فعلًا ١٠ دقايق، مش رقم في الاختبار
+  await test('٢٨٢. نافذة الموافقة اللي بتتشحن ٦٠٠ ثانية: إعداد التطبيق والاحتياطي مع بعض', async () => {
+    // ٢٦٦ بيمتحن الدالة برقم بيديه هو، فلو الإعداد اللي بيتشحن رجع ٣ دقايق
+    // بيفضل أخضر. الاختبار ده بيقيس اللي بيتشحن: config.load من غير
+    // APPROVAL_TIMEOUT_SEC، والاحتياطي جوه approvals لما الشات مش حاطط رقم.
+    const configMod = require('../src/config');
+    const { approvalSeconds } = require('../src/bot/approvals');
+    const saved = process.env.APPROVAL_TIMEOUT_SEC;
+    delete process.env.APPROVAL_TIMEOUT_SEC;
+    try {
+      const cfg = configMod.load();
+      assert.strictEqual(Number(cfg.permissions.approvalTimeoutSec), 600,
+        'إعداد التطبيق اللي بيتشحن مش ٦٠٠: ' + cfg.permissions.approvalTimeoutSec);
+      assert.strictEqual(approvalSeconds(cfg), 600, 'الإعداد اللي بيتشحن مابيوصلش للموافقة: ' + approvalSeconds(cfg));
+      assert.strictEqual(approvalSeconds({ permissions: {} }), 600, 'الاحتياطي في approvals مش ٦٠٠');
+      assert.strictEqual(approvalSeconds({}, null), 600, 'الاحتياطي مع إعداد ناقص مش ٦٠٠');
+    } finally {
+      if (saved === undefined) delete process.env.APPROVAL_TIMEOUT_SEC;
+      else process.env.APPROVAL_TIMEOUT_SEC = saved;
+    }
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

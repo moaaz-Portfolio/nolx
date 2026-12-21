@@ -9514,6 +9514,23 @@ module.exports = {
     assert.strictEqual(off[1], 'disabled', 'من غير مفتاح طلع tag محسوب: ' + off[1]);
   });
 
+  // ------------------------------------ 275) سطر التحذير بيتقال مرة واحدة بس
+  await test('٢٧٥. من غير LOG_CORR_KEY: corr=disabled، وسطر التحذير بيتطبع مرة واحدة بالظبط مهما اتنادى', async () => {
+    // الـwarned flag هو اللي بيمنع سطر تحذير مع كل رسالة (لوج مليان ضجيج
+    // بيخفي المشكلة). لو اتشال، مفيش حاجة كانت هتمسكه: ٢٢٧ و٢٧٣ و٢٧٤ كلهم
+    // بيفضلوا خضر لأنهم بيقيسوا القيمة مش عدد السطور.
+    const { spawnSync } = require('child_process');
+    const script = 'const l=require("./src/security/logsafe");process.stdout.write(l.corr("a")+","+l.corr("b"));';
+    const r = spawnSync(process.execPath, ['-e', script], {
+      cwd: ROOT, encoding: 'utf8',
+      env: { PATH: process.env.PATH, HOME: process.env.HOME }
+    });
+    assert.strictEqual(r.status, 0, 'السكربت وقع: ' + (r.stderr || ''));
+    assert.strictEqual(String(r.stdout || '').trim(), 'disabled,disabled', 'من غير مفتاح مش disabled: ' + r.stdout);
+    const warns = String(r.stderr || '').split('\n').filter((l) => l.includes('LOG_CORR_KEY'));
+    assert.strictEqual(warns.length, 1, `سطر التحذير اتطبع ${warns.length} مرة بدل مرة واحدة: ` + JSON.stringify(warns));
+  });
+
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;
   const fail = results.filter((r) => r.status === 'FAIL').length;

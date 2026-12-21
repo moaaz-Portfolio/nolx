@@ -59,12 +59,15 @@ jobs:
           fi
           echo "المفتاح بيقفل كل الطرق"
 
-      - name: every env key in bot.yml is referenced in the code
+      - name: env keys in bot.yml match the code, both directions
         # اللي بيمسكه: اسم مفتاح مكتوب غلط في bot.yml (WA_GROUP_ALLOWLSIT بدل
         # WA_GROUP_BLOCKLIST). الكود بياخد الافتراضي في السكوت، والإعداد اللي
         # صاحبه فاكره شغال مش شغال، والسويت بيفضل أخضر.
         # اللي مش بيمسكه: اسم صح بقيمة غلط — زي WA_GROUPS_ENABLED: 'true' والكود
         # بيقارن بـ'1'. ده فحص على الاسم بس.
+        # والاتجاه التاني كان مفتوح: شيل مفتاح من bot.yml والسويت تفضل خضر.
+        # LOG_CORR_KEY لو اتشال، corr بيرجع disabled في الإنتاج في السكوت. القايمة
+        # تحت REQUIRED بتقفل الاتجاه ده.
         run: |
           set -uo pipefail
           # الاستثناء الوحيد: GH_TOKEN بيتقرا من git/gh جوه الـworkflow نفسه،
@@ -87,6 +90,16 @@ jobs:
             exit 1
           fi
           echo "$n keys in bot.yml, all referenced"
+          # مفتاح مطلوب: وجوده شرط، مش اختياري. غيابه مش خطأ شكلي — الإعداد
+          # اللي بيعتمد عليه بيتقفل من غير ما حد ياخد باله.
+          REQUIRED=(LOG_CORR_KEY WA_GROUPS_ENABLED)
+          for K in "${REQUIRED[@]}"; do
+            if ! grep -qE "^[[:space:]]+${K}:" .github/workflows/bot.yml; then
+              echo "::error::$K مش موجود في bot.yml — المفتاح ده مطلوب، وغيابه بيقفل إعداد شغال"
+              exit 1
+            fi
+          done
+          echo "required keys present: ${REQUIRED[*]}"
 
   tests:
     # السويت لازم يشتغل على main وعلى أي PR. قبل كده كان أي دمج مكسور يبان أخضر.

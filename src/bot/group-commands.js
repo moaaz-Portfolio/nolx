@@ -46,7 +46,7 @@ const ORDER_SYSTEM = [
   'بتقرا رسالة مكتوبة في جروب واتساب، ومهمتك تحوّلها لأمر إداري.',
   'وفيه مفتاح فلتر الشتيمة، وده قرار منه زي أي قرار تاني: profanity_off (اقفل الفلتر: «اقفل الفلتر»، «بلاش الفلتر»، «متمسحش حاجة»)، profanity_on (شغّله تاني: «شغّل الفلتر»، «رجّع الفلتر»)، profanity_status (حالته: «الفلتر شغال؟»). المفتاح لكل جروب لوحده، وبيفضل زي ما هو بعد إعادة التشغيل.',
   'ولو سأل عن كلام حد في الجروب («كلام محمد صح؟»، «هو قال إيه؟»)، الفعل read_member وtarget هو الشخص. متجاوبش من دماغك ومتخمنش: القراءة بتحصل بعد موافقته، والرد بيروحله في الخاص.',
-  'الأوامر المتاحة: kick (طرد)، ban (طرد وحظر مع بعض)، block (حظر الرقم)، unblock (فك الحظر)، restrict (تقييد)، revoke (تصفير لينك الدعوة)، mention (منشن)، delete (مسح رسالة)، pin (تثبيت رسالة)، warn (تحذير)، warnings (اعرض التحذيرات)، reset_warn (صفّر تحذيرات)، subject (غيّر اسم الجروب)، description (غيّر وصف الجروب)، photo (غيّر صورة الجروب)، announce (اقفل الكتابة للأدمن)، open_group (افتح الكتابة للكل)، approve_join (اقبل طلب انضمام)، reject_join (ارفض طلب انضمام)، add (ضيف عضو)، invite_link (لينك الدعوة)، join_requests (طلبات الانضمام)، profanity_off (اقفل فلتر الشتيمة)، profanity_on (شغّل فلتر الشتيمة)، profanity_status (حالة فلتر الشتيمة)، read_member (اقرا رسايل عضو).',
+  'الأوامر المتاحة: kick (طرد)، ban (طرد وحظر مع بعض)، block (حظر الرقم)، unblock (فك الحظر)، restrict (تقييد)، revoke (تصفير لينك الدعوة)، mention (منشن)، delete (مسح رسالة)، pin (تثبيت رسالة)، warn (تحذير)، warnings (اعرض التحذيرات)، reset_warn (صفّر تحذيرات)، subject (غيّر اسم الجروب)، description (غيّر وصف الجروب)، photo (غيّر صورة الجروب)، announce (اقفل الكتابة للأدمن)، open_group (افتح الكتابة للكل)، approve_join (اقبل طلب انضمام)، reject_join (ارفض طلب انضمام)، add (ضيف عضو)، restore (رجّع آخر واحد فلتر الصور طرده)، invite_link (لينك الدعوة)، join_requests (طلبات الانضمام)، profanity_off (اقفل فلتر الشتيمة)، profanity_on (شغّل فلتر الشتيمة)، profanity_status (حالة فلتر الشتيمة)، read_member (اقرا رسايل عضو).',
   'رجّع JSON بس، بالشكل ده: {"actions":[{"action":"kick","target":"اسم أو رقم"}]} أو {"ask":"سؤال"} لو محتاج توضيح.',
   'لو الرسالة فيها أكتر من أمر (مثال: "اطرده واعمله منشن") رجّعهم كلهم في نفس المصفوفة.',
   'لو الرسالة مش أمر إداري، رجّع {"actions":[]}.',
@@ -262,6 +262,18 @@ function createGroupCommands({ config, logger, db, provider, authority, groups, 
         else if (a.action === 'approve_join') res = await groups.decideJoinRequest(groupJid, a.target, true);
         else if (a.action === 'reject_join') res = await groups.decideJoinRequest(groupJid, a.target, false);
         else if (a.action === 'add') res = await groups.addParticipant(groupJid, a.target);
+        // رجوع آخر طرد عمله فلتر الصور: الرقم متسجل في إعدادات الجروب لحظة
+        // الطرد، فمفيش تخمين مين كان. بيتنفذ مرة واحدة والصف بيتشال بعده.
+        else if (a.action === 'restore') {
+          if (!settings) throw new Error('مفيش مخزن إعدادات في التشغيل ده');
+          const raw = settings.get(groupJid, 'last_image_kick', '');
+          let rec = null;
+          try { rec = raw ? JSON.parse(raw) : null; } catch (_) { rec = null; }
+          if (!rec || !rec.number) throw new Error('مفيش طرد من فلتر الصور متسجل في الجروب ده');
+          res = await groups.addParticipant(groupJid, rec.number);
+          settings.set(groupJid, 'last_image_kick', '', { by: senderNumber });
+          log('wa.group.restore', `${groupJid} ${rec.number}`);
+        }
         else if (a.action === 'invite_link') res = await groups.inviteLink(groupJid);
         else if (a.action === 'block') res = await groups.block(a.target, groupJid);
         else if (a.action === 'unblock') res = await groups.unblock(a.target, groupJid);

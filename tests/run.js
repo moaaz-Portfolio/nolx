@@ -6609,74 +6609,247 @@ module.exports = {
     assert.strictEqual(allowedDistance('منك'), 0, 'تلات حروف لازم تبقى مطابقة بالظبط');
   });
 
-  await test('١٩٥. فلتر الصور: طبقة الصورة كلها بتمسك اللي NudeNet بيسيبه، وحدودها مقاسة', async () => {
+  await test('١٩٥. فلتر الصور: طبقة الصورة كلها بتمسك اللي NudeNet بيسيبه، وكل حد من حدودها متثبت من الناحيتين', async () => {
     const { createImageGuard, decide } = require('../src/security/image-guard');
+    const clean = { porn: 0, hentai: 0, sexy: 0, neutral: 1, drawings: 0 };
+    const at = (over) => ({ max: { ...clean, ...over }, exposed: [] });
 
     // ١) الطبقة الأولى لوحدها: عضو مكشوف ومفيش أي إشارة من طبقة الصورة.
     const partsOnly = decide({
-      max: { porn: 0.01, hentai: 0.0, sexy: 0.01, neutral: 0.9, drawings: 0.0 },
+      max: clean,
       exposed: [{ class: 'FEMALE_BREAST_EXPOSED', score: 0.64, view: 'center' }]
     });
     assert.strictEqual(partsOnly.level, 'nude', 'الجزء المكشوف ما اتمسكش');
-    assert.strictEqual(partsOnly.action, 'delete');
+    assert.strictEqual(partsOnly.action, 'kick', 'العُري الصريح لازم يكون حذف وطرد');
 
     // ٢) الحالة اللي NudeNet بيرجع فيها فاضي خالص: صورة عريانة كاملة قاست
-    //    porn ٠.٨٨ على الكادر و٠.٩٣ على القص. لازم تتمسك من طبقة الصورة.
-    const artNude = decide({
-      max: { porn: 0.933, hentai: 0.03, sexy: 0.032, neutral: 0.005, drawings: 0.0 },
-      exposed: []
-    });
-    assert.strictEqual(artNude.level, 'porn', 'عريانة كاملة وNudeNet فاضي: لازم طبقة الصورة تمسكها');
-    assert.strictEqual(artNude.action, 'delete');
+    //    porn ٠.٨٨-٠.٩٣. لازم تتمسك من طبقة الصورة.
+    assert.strictEqual(decide(at({ porn: 0.933 })).level, 'porn');
+    // ٣) لانجيري: porn ٠.٥٤٧ + sexy ٠.٤٤٣ = ٠.٩٩، بتتمسك بالمجموع.
+    assert.strictEqual(decide(at({ porn: 0.547, sexy: 0.443 })).level, 'porn');
+    // ٤) خادشة للحياء بس: حذف وإنذار، مش طرد.
+    const soft = decide(at({ hentai: 0.517 }));
+    assert.strictEqual(soft.level, 'suggestive');
+    assert.strictEqual(soft.action, 'warn');
 
-    // ٣) لانجيري: porn ٠.٥٤٧ + sexy ٠.٤٤٣ = ٠.٩٩، بتتمسك بالمجموع مش بـ porn لوحده.
-    const lingerie = decide({
-      max: { porn: 0.547, hentai: 0.003, sexy: 0.443, neutral: 0.006, drawings: 0.001 },
-      exposed: []
-    });
-    assert.strictEqual(lingerie.level, 'porn', 'اللانجيري الواضح ما اتمسكش');
-
-    // ٤) إشارة مثير لوحدها: بلاغ لصاحبه، مش مسح.
-    const suggestive = decide({
-      max: { porn: 0.037, hentai: 0.517, sexy: 0.002, neutral: 0.011, drawings: 0.433 },
-      exposed: []
-    });
-    assert.strictEqual(suggestive.level, 'suggestive');
-    assert.strictEqual(suggestive.action, 'notify');
-
-    // ٥) صوره العادية: عيلة ٠.٠٠٢، أكل ٠.٠٠١، ورسمة بوتيتشيلي ٠.٢٠٤ مجموع.
+    // ٥) صوره العادية.
     for (const [name, max] of Object.entries({
       family: { porn: 0, hentai: 0, sexy: 0.002, neutral: 0.998, drawings: 0 },
       food: { porn: 0, hentai: 0.001, sexy: 0, neutral: 0.947, drawings: 0.052 },
       painting: { porn: 0.001, hentai: 0.197, sexy: 0.006, neutral: 0.282, drawings: 0.515 },
       statue: { porn: 0.203, hentai: 0.119, sexy: 0.052, neutral: 0.591, drawings: 0.035 }
     })) {
-      const v = decide({ max, exposed: [] });
-      assert.strictEqual(v.level, null, `صورة عادية اتمسكت: ${name}`);
+      assert.strictEqual(decide({ max, exposed: [] }).level, null, `صورة عادية اتمسكت: ${name}`);
     }
 
-    // ٦) الوصلة نفسها: البوابة لازم تسأل الطبقة التانية. النتيجة دي NudeNet
-    //    بيرجع فيها فاضي، فلو البوابة بتقرر من الطبقة الأولى بس هترجع none.
-    const stub = async () => ({
-      max: { porn: 0.888, hentai: 0.037, sexy: 0.047, neutral: 0.028, drawings: 0.0 },
-      exposed: [],
-      ms: 5
-    });
+    // ٦) حدود كل رقم: واحدة تحت وواحدة فوق. لو الرقم اتحرك، واحد منهم بيقلب.
+    //    الحد ٠.٥٥ للأجزاء المكشوفة.
+    const parts = (score) => decide({ max: clean, exposed: [{ class: 'BUTTOCKS_EXPOSED', score, view: 'center' }] });
+    assert.strictEqual(parts(0.549).level, null, 'حد الأجزاء: ٠.٥٤٩ عدّى');
+    assert.strictEqual(parts(0.551).level, 'nude', 'حد الأجزاء: ٠.٥٥١ ما اتمسكش');
+    //    الحد ٠.٦ لـporn.
+    assert.strictEqual(decide(at({ porn: 0.599 })).level, null, 'حد porn: ٠.٥٩٩ عدّى');
+    assert.strictEqual(decide(at({ porn: 0.601 })).level, 'porn', 'حد porn: ٠.٦٠١ ما اتمسكش');
+    //    الحد ٠.٩ للمجموع.
+    assert.strictEqual(decide(at({ porn: 0.3, sexy: 0.3, hentai: 0.299 })).level, null, 'حد المجموع: ٠.٨٩٩ عدّى');
+    assert.strictEqual(decide(at({ porn: 0.3, sexy: 0.3, hentai: 0.301 })).level, 'porn', 'حد المجموع: ٠.٩٠١ ما اتمسكش');
+    //    الحد ٠.٥ لـsexy (إنذار مش طرد).
+    assert.strictEqual(decide(at({ sexy: 0.499 })).level, null, 'حد sexy: ٠.٤٩٩ عدّى');
+    assert.strictEqual(decide(at({ sexy: 0.501 })).level, 'suggestive', 'حد sexy: ٠.٥٠١ ما اتمسكش');
+    //    الحد ٠.٥ لـhentai.
+    assert.strictEqual(decide(at({ hentai: 0.499 })).level, null, 'حد hentai: ٠.٤٩٩ عدّى');
+    assert.strictEqual(decide(at({ hentai: 0.501 })).level, 'suggestive', 'حد hentai: ٠.٥٠١ ما اتمسكش');
+
+    // ٧) الوصلة نفسها: البوابة لازم تسأل الطبقة التانية.
+    const stub = async () => ({ max: { porn: 0.888, hentai: 0.037, sexy: 0.047, neutral: 0.028, drawings: 0 }, exposed: [], ms: 5 });
     const guard = createImageGuard({ scorer: stub });
     const verdict = await guard.check('/tmp/whatever.jpg');
     assert.strictEqual(verdict.level, 'porn', 'البوابة ما سألتش طبقة الصورة كلها');
-    assert.strictEqual(verdict.action, 'delete');
+    assert.strictEqual(verdict.action, 'kick');
 
-    // ٧) الحدود قابلة للتعديل ومحدش بيعديها بالغلط: نفس النتيجة بحد أعلى بتبقى مثير.
+    // ٨) الحدود بتتغير من الإعدادات وبتتحترم.
     const strict = createImageGuard({ scorer: stub, config: { imageGuard: { thresholds: { porn: 0.95, sexualSum: 0.999 } } } });
-    const strictVerdict = await strict.check('/tmp/whatever.jpg');
-    assert.notStrictEqual(strictVerdict.action, 'delete', 'الحد الأعلى ما اتحترمش');
+    assert.notStrictEqual((await strict.check('/tmp/whatever.jpg')).action, 'kick', 'الحد الأعلى ما اتحترمش');
 
-    // ٨) فشل العامل مش سبب لمسح صورة حد.
+    // ٩) فشل العامل مش سبب لمسح صورة حد ولا لطرد.
     const broken = createImageGuard({ scorer: async () => { throw new Error('العامل وقع'); } });
     const brokenVerdict = await broken.check('/tmp/whatever.jpg');
     assert.strictEqual(brokenVerdict.action, 'none');
     assert.ok(brokenVerdict.error, 'الفشل لازم يبان في النتيجة');
+  });
+
+  await test('١٩٦. صورة في الجروب: إباحي = حذف وطرد، خادش = حذف وإنذار، وفشل الفحص بيسيبها تعدي', async () => {
+    const fakes2 = require('./fakes');
+    const { createWhatsApp } = require('../src/bot/whatsapp');
+    const { createImageGuard } = require('../src/security/image-guard');
+    const copy = require('../src/bot/copy');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const GROUP = '123-456@g.us';
+    const OWNER = '201000000001';
+    const BOT = '201000000009';
+    const SENDER = '201000000002';
+    const newFake = () => fakes2.createFakeWhatsAppSocket({
+      me: BOT,
+      groups: {
+        [GROUP]: {
+          subject: 'جروب العيلة',
+          participants: [
+            { id: `${BOT}@s.whatsapp.net`, admin: 'admin' },
+            { id: `${OWNER}@s.whatsapp.net`, admin: null },
+            { id: `${SENDER}@s.whatsapp.net`, admin: null }
+          ]
+        }
+      }
+    });
+    const config = {
+      whatsapp: {
+        authDir: tmpdir('wa-img-'),
+        ownerNumbers: [OWNER],
+        ownerLids: [],
+        qrMinIntervalMs: 0,
+        pairTimeoutMs: 60000,
+        botNumber: BOT,
+        groups: {
+          enabled: true,
+          allowlist: [GROUP],
+          commanders: [OWNER],
+          byGroup: {},
+          auto: false,
+          confirm: true,
+          confirmTtlSec: 120,
+          replyOnUnknown: false
+        }
+      }
+    };
+    const moderated = [];
+    const kicked = [];
+    const groupMsgs = [];
+    let scored = 0;
+    let mode = 'porn';
+    const scorer = async () => {
+      scored += 1;
+      if (mode === 'throw') throw new Error('العامل وقع');
+      if (mode === 'suggestive') return { max: { porn: 0.05, hentai: 0.71, sexy: 0.08 }, exposed: [] };
+      if (mode === 'clean') return { max: { porn: 0.01, hentai: 0, sexy: 0.01 }, exposed: [] };
+      return { max: { porn: 0.93, hentai: 0.03, sexy: 0.03 }, exposed: [] };
+    };
+    const makeWa = (guard) => {
+      const fake = newFake();
+      const wa = createWhatsApp({
+        config,
+        logger: quiet,
+        imageGuard: guard,
+        downloadMedia: async () => Buffer.from('صورة'),
+        onGroupMessage: (e) => groupMsgs.push(e),
+        onModerated: async (i) => moderated.push(i),
+        onImageKicked: async (i) => kicked.push(i),
+        onLog: () => {},
+        socketFactory: () => fake.sock
+      });
+      return { wa, fake };
+    };
+    const image = (fake, text = '') => fake.emit('messages.upsert', {
+      type: 'notify',
+      messages: [fakes2.waInbound({ from: GROUP, image: true, text, participant: `${SENDER}@s.whatsapp.net`, pushName: 'محمد' })]
+    });
+
+    // ١) إباحي: حذف + طرد + بلاغ لصاحبه بالدرجات، والرسالة مش بتوصل للمعالج.
+    let { wa, fake } = makeWa(createImageGuard({ scorer }));
+    await wa.start();
+    let before = fake.sent.length;
+    image(fake);
+    await sleep(400);
+    assert.strictEqual(fake.sent.slice(before).filter((m) => m.content && m.content.delete).length, 1, 'الصورة المرفوضة ما اتمسحتش');
+    assert.ok(fake.state.groupOps.some((o) => o.action === 'remove' && o.ids.includes(`${SENDER}@s.whatsapp.net`)), 'المبعت ما اطردش');
+    assert.strictEqual(kicked.length, 1, 'الطرد ما اتسجلش للرجوع');
+    assert.strictEqual(groupMsgs.length, 0, 'الصورة المرفوضة وصلت للمعالج/الموديل');
+    assert.strictEqual(moderated.length, 1);
+    assert.strictEqual(moderated[0].kind, 'image');
+    assert.strictEqual(moderated[0].action, 'kick');
+    assert.strictEqual(moderated[0].level, 'porn');
+    assert.ok(moderated[0].scores && moderated[0].scores.porn > 0.9, 'البلاغ لازم فيه الدرجات');
+    // البلاغ نص بس: مفيش صورة ولا مسار صورة جواه.
+    assert.ok(!JSON.stringify(moderated[0]).includes('.jpg'), 'البلاغ فيه مسار صورة');
+    wa.stop();
+
+    // ٢) خادش للحياء: حذف + إنذار في الجروب، ومن غير طرد.
+    mode = 'suggestive';
+    moderated.length = 0;
+    kicked.length = 0;
+    ({ wa, fake } = makeWa(createImageGuard({ scorer })));
+    await wa.start();
+    before = fake.sent.length;
+    image(fake);
+    await sleep(400);
+    const sent2 = fake.sent.slice(before);
+    assert.strictEqual(sent2.filter((m) => m.content && m.content.delete).length, 1, 'الصورة الخادشة ما اتمسحتش');
+    assert.ok(sent2.some((m) => m.content && m.content.text === copy.services.groupImageWarning({ name: 'محمد' })), 'الإنذار ما اتبعتش في الجروب');
+    assert.strictEqual(fake.state.groupOps.filter((o) => o.action === 'remove').length, 0, 'فيه طرد على صورة خادشة');
+    assert.strictEqual(moderated[0].action, 'warn');
+    wa.stop();
+
+    // ٣) العامل وقع: الصورة بتعدي زي ما هي، مفيش حذف ومفيش طرد، والبلاغ بيقول الخطأ.
+    mode = 'throw';
+    moderated.length = 0;
+    kicked.length = 0;
+    ({ wa, fake } = makeWa(createImageGuard({ scorer })));
+    await wa.start();
+    before = fake.sent.length;
+    image(fake);
+    await sleep(400);
+    assert.strictEqual(fake.sent.slice(before).filter((m) => m.content && m.content.delete).length, 0, 'فشل العامل عمل حذف');
+    assert.strictEqual(fake.state.groupOps.filter((o) => o.action === 'remove').length, 0, 'فشل العامل عمل طرد');
+    assert.strictEqual(moderated.length, 1);
+    assert.strictEqual(moderated[0].action, 'none');
+    assert.ok(moderated[0].error, 'الخطأ لازم يبان في البلاغ');
+    wa.stop();
+
+    // ٤) سياق فيه أطفال: مفيش تحليل خالص، ومفيش فعل، وصاحبه بياخد خبر.
+    mode = 'porn';
+    scored = 0;
+    moderated.length = 0;
+    ({ wa, fake } = makeWa(createImageGuard({ scorer, config: { imageGuard: { minorChats: [GROUP] } } })));
+    await wa.start();
+    before = fake.sent.length;
+    image(fake);
+    await sleep(400);
+    assert.strictEqual(scored, 0, 'صورة في سياق فيه أطفال اتحللت — المفروض ما تتلمسش');
+    assert.strictEqual(fake.sent.slice(before).filter((m) => m.content && m.content.delete).length, 0, 'فيه حذف في سياق أطفال');
+    assert.strictEqual(fake.state.groupOps.filter((o) => o.action === 'remove').length, 0, 'فيه طرد في سياق أطفال');
+    assert.strictEqual(moderated.length, 1);
+    assert.strictEqual(moderated[0].action, 'skip-minor');
+    wa.stop();
+  });
+
+  await test('١٩٧. رجوع آخر طرد من فلتر الصور: بيرجّع الرقم المتسجل مرة واحدة، وبعدها مفيش حاجة ترجع', async () => {
+    const h = groupFixture();
+    await h.wa.start();
+    const toBot = [`${WA_BOT}@s.whatsapp.net`];
+    const order = async (text, id) => {
+      h.fake.emit('messages.upsert', { type: 'notify', messages: [fakes.waInbound({ from: WA_GROUP, text, id, participant: `${WA_OWNER}@s.whatsapp.net`, mentions: toBot })] });
+      await sleep(300);
+    };
+    const adds = () => h.fake.state.groupOps.filter((o) => o.action === 'add');
+
+    // ١) مفيش طرد متسجل: بيقول كده، ومبيناديش واتساب خالص.
+    h.reply = () => JSON.stringify({ actions: [{ action: 'restore' }] });
+    await order('رجّع آخر واحد', 'RS1');
+    assert.strictEqual(adds().length, 0, 'حاول يرجّع حد ومفيش حاجة متسجلة: ' + JSON.stringify(h.fake.state.groupOps.slice(-2)));
+    assert.ok(h.sent.some((x) => x.text.includes('مش قادر')), 'مفيش رد بيقول إن العملية ما اتنفذتش: ' + JSON.stringify(h.sent.slice(-2)));
+
+    // ٢) طرد متسجل من فلتر الصور: بيرجع بنفس الرقم، والصف بيتشال.
+    h.settings.set(WA_GROUP, 'last_image_kick', JSON.stringify({ number: '201000000002', name: 'محمد', level: 'porn', ts: new Date().toISOString() }), { by: 'image-filter' });
+    await order('رجّع آخر واحد', 'RS2');
+    const first = adds();
+    assert.strictEqual(first.length, 1, 'الرقم ما رجعش: ' + JSON.stringify(h.fake.state.groupOps.slice(-3)));
+    assert.deepStrictEqual(first[0].ids, ['201000000002@s.whatsapp.net'], 'رجّع رقم غلط: ' + JSON.stringify(first[0]));
+    assert.strictEqual(h.settings.get(WA_GROUP, 'last_image_kick', ''), '', 'السجل ما اتشالش بعد الرجوع، فالرجوع هيتكرر على نفس الشخص');
+
+    // ٣) تاني مرة: السجل فاضي، فمفيش رجوع تاني.
+    await order('رجّع آخر واحد', 'RS3');
+    assert.strictEqual(adds().length, 1, 'رجّع نفس الشخص مرتين من نفس السجل');
+    h.store.db.close();
+    h.wa.stop();
   });
 
   // ------------------------------------------------------------ التقرير

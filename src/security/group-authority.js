@@ -37,6 +37,9 @@ const ACTIONS = {
   approve_join: { risk: 3, person: true, verb: 'قبول طلب انضمام' },
   reject_join: { risk: 3, person: true, verb: 'رفض طلب انضمام' },
   add: { risk: 3, person: true, verb: 'إضافة عضو' },
+  // رجوع آخر واحد اطرد من فلتر الصور: تصليح غلطة الفلتر، مش فعل على حد.
+  // زي فك الحظر — بيتنفذ بأمره من غير سؤال تاني، وبيتسجل.
+  restore: { risk: 2, person: false, verb: 'رجوع آخر طرد من فلتر الصور' },
   // قراءة اللينك والطلبات مش فعل، بس اللينك باب دخول فبيتبعت للخاص بس.
   invite_link: { risk: 1, person: false, verb: 'عرض لينك الدعوة' },
   join_requests: { risk: 1, person: false, verb: 'عرض طلبات الانضمام' },

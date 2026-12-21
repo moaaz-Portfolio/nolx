@@ -14,3 +14,6 @@ state.enc
 state.tar.gz
 *.corrupt-*
 node_modules
+models/*.tflite
+__pycache__/
+*.pyc

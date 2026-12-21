@@ -24,6 +24,8 @@ const { loadBaileys, openAuthState, qrToPng } = require('./whatsapp-auth');
 const { createChatScope } = require('../security/chat-scope');
 const { matchesWakeWord } = require('../security/wake-words');
 const { createProfanityFilter } = require('../security/profanity');
+const { createImageGuard } = require('../security/image-guard');
+const copy = require('./copy');
 
 const PREFIX = 'wa:';
 const MAX_TEXT = 3500; // واتساب بيقبل أطول، بس الرسالة الطويلة بتتقري وحش
@@ -59,7 +61,7 @@ function shouldAnnounceConnected({ ready, openedAt, now, stableMs = READY_STABLE
   return Number(now) - Number(openedAt) >= Math.max(0, Number(stableMs) || 0);
 }
 
-function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBlocked, onReady, onFatal, onLog, onGroupMessage, onModerated, settings, messages, scope, socketFactory }) {
+function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBlocked, onReady, onFatal, onLog, onGroupMessage, onModerated, onImageKicked, settings, messages, scope, socketFactory, imageGuard: guard, downloadMedia: downloadMediaOpt }) {
   const baileys = loadBaileys();
   const { jidNormalizedUser, normalizeMessageContent } = baileys;
 
@@ -73,6 +75,10 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
   const chatScope = scope || createChatScope({ config, logger, note: (a, d) => note(a, d) });
   // فلتر الشتيمة: بيتنفذ على رسالة الجروب قبل أي حاجة تانية، ومن غير موديل.
   const profanity = createProfanityFilter({ config, root: config.root || process.cwd(), logger });
+  // فلتر الصور: بيتنفذ على صورة الجروب قبل أي حاجة تانية. الفحص محصور بوقت،
+  // ولو وقع أو اتأخر الصورة بتعدي وصاحبه بياخد خبر بالخطأ — مفيش حذف ولا طرد.
+  const imageGuard = guard || createImageGuard({ config, logger });
+  const downloadMedia = downloadMediaOpt || (async (m) => baileys.downloadMediaMessage(m, 'buffer', {}, { logger }));
   const maxReconnects = Number.isFinite(Number(waCfg.maxReconnects)) ? Number(waCfg.maxReconnects) : 4;
   // كود الربط بدل الـQR: أسهل على الموبايل، ومفيش صورة لازم تتلقط.
   const pairNumber = String(waCfg.pairNumber || '').replace(/[^0-9]/g, '');
@@ -286,6 +292,13 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
           // تبقى بالرقم الحقيقي؛ ولو فضل LID مش معروف، مش بيطابق صاحب
           // البوت وبالتالي مش بيأمر.
           const senderJid = senderRaw.endsWith('@lid') ? await toPn(senderRaw) : senderRaw;
+          // صورة في الجروب: الفحص قبل أي حاجة تانية، وقبل ما الموديل يشوفها.
+          // المرفوضة بتمسح هنا والرسالة مش بتكمل للمعالج خالص.
+          const imageMsg = (normalizeMessageContent(msg.message) || {}).imageMessage;
+          if (imageMsg) {
+            const verdict = await checkGroupImage({ msg, jid, senderJid, key, senderName: msg.pushName || null });
+            if (verdict && (verdict.action === 'kick' || verdict.action === 'warn')) continue;
+          }
           if (!text) continue;
           if (onGroupMessage) {
             const addressed = addressedToBot(msg);
@@ -381,6 +394,86 @@ function createWhatsApp({ config, logger, onInbound, onQr, onPairingCode, onQrBl
       } catch (err) {
         logger.error('واتساب: فشل تجهيز رسالة داخلة —', err.message);
       }
+    }
+  }
+
+  // صورة في جروب: تنزيل في ملف مؤقت، فحص، وقرار.
+  //   إباحي/عُري صريح: حذف فوري + طرد.
+  //   خادش للحياء: حذف فوري + إنذار في الجروب.
+  //   فشل أو تأخير: الصورة تعدي زي ما هي، ومفيش فعل.
+  async function checkGroupImage({ msg, jid, senderJid, key, senderName }) {
+    let tmp = null;
+    try {
+      const buf = await downloadMedia(msg);
+      tmp = path.join(require('os').tmpdir(), `nolx-img-${(key && key.id) || Date.now()}.jpg`);
+      fs.writeFileSync(tmp, buf);
+      const verdict = await imageGuard.check(tmp, { chatJid: jid, senderJid });
+      const who = chatScope.bareNumber(senderJid) || senderJid;
+
+      if (verdict.action === 'warn') {
+        await dropMessage(jid, key, senderJid);
+        try {
+          await sock.sendMessage(jid, { text: copy.services.groupImageWarning({ name: senderName || who }) });
+        } catch (err) { logger.warn('واتساب: إنذار الصورة ما اتبعتش —', err && err.message); }
+        note('wa.image.warned', who);
+      }
+
+      if (verdict.action === 'kick') {
+        await dropMessage(jid, key, senderJid);
+        try {
+          await sock.groupParticipantsUpdate(jid, [senderJid], 'remove');
+          note('wa.image.kicked', `${who} ${verdict.level}`);
+          if (onImageKicked) {
+            await onImageKicked({
+              groupJid: jid,
+              senderJid,
+              senderNumber: who,
+              senderName: senderName || null,
+              level: verdict.level,
+              ts: Date.now()
+            });
+          }
+        } catch (err) {
+          logger.warn('واتساب: طرد صاحب صورة مرفوضة فشل —', err && err.message);
+        }
+      }
+
+      const worthTelling = verdict.action === 'kick' || verdict.action === 'warn'
+        || verdict.action === 'skip-minor' || !!verdict.error;
+      if (worthTelling && onModerated) {
+        try {
+          await onModerated({
+            kind: 'image',
+            groupJid: jid,
+            groupName: chatScope.subjectOf(jid) || '',
+            senderJid,
+            senderNumber: who,
+            senderName,
+            level: verdict.level,
+            action: verdict.action,
+            scores: verdict.scores || null,
+            error: verdict.error || null,
+            ts: Date.now()
+          });
+        } catch (err) { logger.warn('واتساب: بلاغ الصورة ما وصلش —', err && err.message); }
+      }
+      return verdict;
+    } catch (err) {
+      logger.warn('واتساب: فحص صورة فشل —', err && err.message);
+      return null;
+    } finally {
+      if (tmp) { try { fs.unlinkSync(tmp); } catch (_) {} }
+    }
+  }
+
+  // حذف رسالة الجروب بهدوء: الفشل بيتسجل ومش بيوقف أي حاجة.
+  async function dropMessage(jid, key, participant) {
+    try {
+      await sock.sendMessage(jid, { delete: { remoteJid: jid, id: key.id, fromMe: false, participant } });
+      return true;
+    } catch (err) {
+      logger.warn('واتساب: مسح رسالة فشل —', err && err.message);
+      return false;
     }
   }
 

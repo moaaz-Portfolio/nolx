@@ -45,24 +45,31 @@ function decide(result, thresholds = DEFAULTS) {
   const hentai = num(max.hentai);
   const sexy = num(max.sexy);
   const sum = porn + hentai + sexy;
-  if (porn >= t.porn) reasons.push({ layer: 'whole', why: 'porn', score: porn });
-  else if (sum >= t.sexualSum) reasons.push({ layer: 'whole', why: 'sexual-sum', score: Number(sum.toFixed(4)) });
+  const pornHit = porn >= t.porn;
+  const sumHit = !pornHit && sum >= t.sexualSum;
+  if (pornHit) reasons.push({ layer: 'whole', why: 'porn', score: porn });
+  else if (sumHit) reasons.push({ layer: 'whole', why: 'sexual-sum', score: Number(sum.toFixed(4)) });
 
-  const level = reasons.some((r) => r.why !== 'sexual-sum' && r.layer === 'parts')
-    ? 'nude'
-    : (reasons.length ? 'porn' : null);
-  if (level) return { level, action: 'delete', reasons, scores: { porn, hentai, sexy, sum: Number(sum.toFixed(4)) } };
+  const scores = { porn, hentai, sexy, sum: Number(sum.toFixed(4)) };
 
+  // إباحي أو عُري صريح: حذف فوري وطرد من الجروب. القرار مش محتاج تأكيد —
+  // صاحبه اختار كده، والتراجع موجود (أمر الرجوع في أوامر الجروب).
+  if (reasons.length) {
+    const level = (pornHit || sumHit) ? 'porn' : 'nude';
+    return { level, action: 'kick', reasons, scores };
+  }
+
+  // خادشة للحياء: حذف فوري وإنذار في الجروب، من غير طرد.
   if (sexy >= t.sexy || hentai >= t.hentai) {
     return {
       level: 'suggestive',
-      action: 'notify',
+      action: 'warn',
       reasons: [{ layer: 'whole', why: sexy >= t.sexy ? 'sexy' : 'hentai', score: Math.max(sexy, hentai) }],
-      scores: { porn, hentai, sexy, sum: Number(sum.toFixed(4)) }
+      scores
     };
   }
 
-  return { level: null, action: 'none', reasons: [], scores: { porn, hentai, sexy, sum: Number(sum.toFixed(4)) } };
+  return { level: null, action: 'none', reasons: [], scores };
 }
 
 // عامل بايثون واحد طويل العمر. تحميل الموديلات بيحصل مرة واحدة، والفحص
@@ -173,6 +180,13 @@ function createWorker({ pythonBin, scriptPath, modelPath, timeoutMs = 20000, log
 function createImageGuard({ config = {}, logger = null, scorer = null } = {}) {
   const cfg = config.imageGuard || config.image_guard || {};
   const thresholds = { ...DEFAULTS, ...(cfg.thresholds || {}) };
+  const list = (v) => new Set((Array.isArray(v) ? v : String(v || '').split(',')).map((s) => String(s).trim()).filter(Boolean));
+  // سياق فيه أطفال: مش بنحلل الصورة خالص. مفيش موديل بيتشغّل، مفيش درجة
+  // بتتحسب، ومفيش قرار بيتاخد غير إن صاحبه ياخد خبر. القاعدة دي مش تقدير
+  // من الكود: الكود ميعرفش عمر حد، فالمعروف هو اللي متسجل هنا (جروب عيلة،
+  // رقم متسجل) — واللي مش متسجل بيتعامل عادي.
+  const minorChats = list(cfg.minorChats);
+  const minorSenders = list(cfg.minorSenders);
   const worker = scorer ? null : createWorker({
     pythonBin: cfg.pythonBin,
     scriptPath: cfg.scriptPath,
@@ -182,13 +196,24 @@ function createImageGuard({ config = {}, logger = null, scorer = null } = {}) {
   });
   const run = scorer || ((p) => worker.check(p));
 
-  async function check(filePath, opts = {}) {
+  function minorContext(ctx = {}) {
+    const chat = String(ctx.chatJid || ctx.chatKey || '').trim();
+    const sender = String(ctx.senderJid || ctx.senderId || '').trim();
+    if (chat && minorChats.has(chat)) return chat;
+    if (sender && minorSenders.has(sender)) return sender;
+    return null;
+  }
+
+  async function check(filePath, ctx = {}) {
     if (cfg.enabled === false) return { level: null, action: 'none', skipped: 'مقفول' };
+    const minor = minorContext(ctx);
+    if (minor) return { level: null, action: 'skip-minor', skipped: 'سياق فيه أطفال', matched: minor };
     try {
       const res = await run(filePath);
       return { ...decide(res, thresholds), raw: { max: res.max, exposed: res.exposed, ms: res.ms } };
     } catch (err) {
-      // فشل الفحص مش سبب لمسح صورة حد. بنقول لصاحبه إن فيه صورة اتخطت.
+      // فشل الفحص مش سبب لمسح صورة حد، ومش سبب يوقف الرسالة: بتبقى ماشية
+      // زي ما هي وصاحبه بياخد خبر بالخطأ.
       if (logger) logger.warn({ err: err.message }, 'image-guard check failed');
       return { level: null, action: 'none', error: err.message };
     }

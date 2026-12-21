@@ -345,6 +345,10 @@ function load() {
       pythonBin: env.PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3'),
       modelPath: path.resolve(ROOT, env.IMAGE_GUARD_NSFW_MODEL || 'models/nsfw_mobilenet_v2_140.tflite'),
       timeoutMs: num(env.IMAGE_GUARD_TIMEOUT_MS, 20000),
+      // سياق فيه أطفال: الصورة مش بتتحلل خالص (مفيش موديل، مفيش درجة)،
+      // وصاحبه بياخد خبر بس. الكود ميعرفش عمر حد، فالمعروف هو اللي متسجل هنا.
+      minorChats: String(env.IMAGE_GUARD_MINOR_CHATS || '').split(',').map((s) => s.trim()).filter(Boolean),
+      minorSenders: String(env.IMAGE_GUARD_MINOR_SENDERS || '').split(',').map((s) => s.trim()).filter(Boolean),
       thresholds: {
         exposed: num(env.IMAGE_GUARD_EXPOSED, 0.55),
         porn: num(env.IMAGE_GUARD_PORN, 0.6),

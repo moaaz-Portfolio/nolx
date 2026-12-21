@@ -43,6 +43,7 @@ const human = require('./src/bot/human');
 const { createPendingQuestions } = require('./src/bot/pending-questions');
 const { qrToPng } = require('./src/bot/whatsapp-auth');
 const { deleteQuietly } = require('./src/utils/files');
+const { createImageGuard } = require('./src/security/image-guard');
 const fs = require('fs');
 const { RISK } = require('./src/security/permissions');
 const copy = require('./src/bot/copy');
@@ -53,6 +54,13 @@ function fail(message) {
   process.exit(1);
 }
 
+
+// فلتر الصور: عامل واحد لكل عملية، بيتعمل أول صورة ويفضل شغال.
+let imageGuardRef = null;
+function imageGuard() {
+  if (!imageGuardRef) imageGuardRef = createImageGuard({ config, logger });
+  return imageGuardRef;
+}
 
 // ملف أو صورة من صاحب البوت: بننزّلها في الـsandbox، وبندي الموديل مسارها
 // مع أداة المناسبة. من غير كده أي ملف بيضيع والبوت بيقول "ابعت نص".
@@ -78,6 +86,26 @@ async function receiveFile(tg, msg, caption) {
   try {
     const got = await tg.downloadFile(doc.file_id, dest);
     logger.info(`ملف داخل اتحفظ: ${rel} (${got.bytes} بايت)`);
+    // الصور بتتفحص قبل ما الموديل يشوفها. الملفات مش صور، ومش بتتفحص.
+    if (isPhoto) {
+      const verdict = await imageGuard().check(dest, {
+        chatJid: String(msg.chat && msg.chat.id),
+        senderJid: String(msg.from && msg.from.id)
+      });
+      if (verdict.action === 'delete') {
+        deleteQuietly(dest);
+        return copy.model.imageBlocked({ level: verdict.level });
+      }
+      if (verdict.action === 'skip-minor') return copy.model.imageSkippedMinor();
+      if (verdict.action === 'notify') {
+        const head = caption ? `${caption}\n` : '';
+        return `${head}${copy.model.imageSuggestive()}\n${copy.model.fileSavedPhoto({ rel, bytes: got.bytes })}`;
+      }
+      if (verdict.error) {
+        const head = caption ? `${caption}\n` : '';
+        return `${head}${copy.model.imageCheckFailed({ reason: verdict.error })}\n${copy.model.fileSavedPhoto({ rel, bytes: got.bytes })}`;
+      }
+    }
     const note = isPhoto
       ? copy.model.fileSavedPhoto({ rel, bytes: got.bytes })
       : copy.model.fileSavedDoc({ rel, bytes: got.bytes });
@@ -180,17 +208,35 @@ async function main() {
       // رسالة جروب مسموح: بتروح لمسار أوامر الجروب، مش للموديل على طول.
       onGroupMessage: (event) => (groupCommandsRef ? groupCommandsRef.handle(event) : null),
       settings: groupSettings,
-      // حذف رسالة فيها شتيمة: بيتبلغ في الخاص، ومفيش أي كلمة في الجروب.
+      // حذف رسالة فيها شتيمة أو صورة مرفوضة: بيتبلغ في الخاص، ومفيش أي كلمة في الجروب.
       onModerated: async (info) => {
         const to = config.whatsapp.ownerNumbers[0];
         if (!to) return;
         try {
-          await channels.sendMessage(chatKeyOf(`${to}@s.whatsapp.net`), copy.services.groupProfanity({
-            from: info.senderName || '',
-            number: info.senderNumber || '',
-            word: info.word
-          }));
+          const text = info.kind === 'image'
+            ? copy.services.groupImage({
+              from: info.senderName || '',
+              number: info.senderNumber || '',
+              level: info.level || '',
+              action: info.action || '',
+              scores: info.scores || null,
+              error: info.error || null,
+              at: info.ts || Date.now()
+            })
+            : copy.services.groupProfanity({
+              from: info.senderName || '',
+              number: info.senderNumber || '',
+              word: info.word
+            });
+          await channels.sendMessage(chatKeyOf(`${to}@s.whatsapp.net`), text);
         } catch (err) { logger.warn('بلاغ الحذف ما وصلش —', err && err.message); }
+      },
+      // آخر واحد فلتر الصور طرده: بيتسجل عشان أمر الرجوع يلاقيه من غير
+      // تخمين، ويفضل متسجل بعد إعادة التشغيل.
+      onImageKicked: async ({ groupJid, senderNumber, senderName, level, ts }) => {
+        try {
+          groupSettings.set(groupJid, 'last_image_kick', JSON.stringify({ number: senderNumber, name: senderName || '', level, ts }), { by: 'image-filter' });
+        } catch (err) { logger.warn('تسجيل الطرد فشل —', err && err.message); }
       },
       onInbound: (event) => handlerRef.handleInbound(event),
       onQr: (qr, meta) => deliverQr(qr, meta),

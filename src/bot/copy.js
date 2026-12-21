@@ -128,7 +128,14 @@ const model = {
   fileSavedPhoto: ({ rel = '', bytes = 0 } = {}) => `[بعتلك صورة، محفوظة عندك في ${rel} (${bytes} بايت). شوفها بـview_image من المسار ده.]`,
   fileSavedDoc: ({ rel = '', bytes = 0 } = {}) => `[بعتلك ملف، محفوظ عندك في ${rel} (${bytes} بايت). اقراه بـread_file من المسار ده.]`,
   fileTooBig: ({ name = 'الملف', mb = 20 } = {}) => `[الملف ${name} أكبر من ${mb} ميجا، فمش هينفع أستلمه من تليجرام.]`,
-  fileDownloadFailed: ({ kind = 'الملف', reason = '' } = {}) => `[${kind} وصل بس التنزيل فشل: ${String(reason).slice(0, 120)}]`
+  fileDownloadFailed: ({ kind = 'الملف', reason = '' } = {}) => `[${kind} وصل بس التنزيل فشل: ${String(reason).slice(0, 120)}]`,
+  // فلتر الصور: الصورة المرفوضة مش بتوصل للموديل خالص، وبتتمسح من القرص.
+  imageBlocked: ({ level = '' } = {}) => (level === 'nude'
+    ? '[الصورة دي اتقفلت: فيها أجزاء مكشوفة. مسحتها ومش هحللها.]'
+    : '[الصورة دي اتقفلت: الفلتر شافها إباحية. مسحتها ومش هحللها.]'),
+  imageSuggestive: () => '[الفلتر شاف الصورة دي مثير (مش إباحي) — مش مسحتها، بس قلتلك.]',
+  imageSkippedMinor: () => '[الصورة دي في سياق فيه أطفال، فمش بفحصها خالص. مش عملت فيها حاجة.]',
+  imageCheckFailed: ({ reason = '' } = {}) => `[فلتر الصور وقع وأنا بفحص الصورة (${String(reason).slice(0, 100)}) — سيبتها تعدي زي ما هي.]`
 };
 
 // ---------------------------------------------------------------- الأوامر
@@ -472,7 +479,24 @@ const services = {
     const who = from && number && from !== number ? `${from} (${number})` : (from || number || 'حد');
     return `مسحت رسالة من ${who} في الجروب: فيها «${word}».`;
   },
-  // مفتاح الفلتر: بيتقفل ويتشغل بكلامه، والحالة بتتقرا بكلامه كمان.
+  // بلاغ صورة في الجروب. الحذف ساكت في الجروب، والكلام هنا لصاحبه بس —
+  // نص من غير الصورة: مين، الدرجات، اللي حصل، والوقت.
+  groupImage: ({ from = '', number = '', level = '', action = '', scores = null, error = null, at = null } = {}) => {
+    const who = from && number && from !== number ? `${from} (${number})` : (from || number || 'حد');
+    const when = at ? new Date(at).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Cairo' }) : '';
+    const tail = when ? ` — ${when}` : '';
+    if (action === 'skip-minor') return `صورة من ${who} في الجروب — سياق فيه أطفال، مش بفحصها. سيبتها زي ما هي${tail}.`;
+    if (error) return `صورة من ${who} في الجروب — فلتر الصور وقع (${String(error).slice(0, 80)}). سيبتها تعدي${tail}.`;
+    const sc = scores
+      ? ` الدرجات: إباحي ${Number(scores.porn || 0).toFixed(2)}، مثير ${Number(scores.sexy || 0).toFixed(2)}، هنتاي ${Number(scores.hentai || 0).toFixed(2)}.`
+      : '';
+    if (action === 'warn') return `مسحت صورة من ${who} في الجروب: خادشة للحياء، وإنذرته في الجروب.${sc}${tail}`;
+    if (level === 'nude') return `مسحت صورة من ${who} في الجروب وطردته: فيها أجزاء مكشوفة.${sc}${tail}`;
+    return `مسحت صورة من ${who} في الجروب وطردته: الفلتر شافها إباحية.${sc}${tail}`;
+  },
+  // الإنذار اللي بيتكتب في الجروب نفسه. مفيش وصف للصورة ولا درجات هنا:
+  // الجروب كله بيقرا الرسالة دي.
+  groupImageWarning: ({ name = 'العضو' } = {}) => `${name}، الصورة اللي بعتها اتشالت: خادشة للحياء. تكررها = طرد.`,
   groupProfanityOff: () => 'قفلت فلتر الشتيمة في الجروب ده. مش بمسح حاجة ومش ببلغك.',
   groupProfanityOn: () => 'شغّلت فلتر الشتيمة في الجروب ده. اللي فيه شتيمة بيتمسح وبيتبلغلك.',
   groupProfanityStatus: ({ on = true } = {}) => (on ? 'فلتر الشتيمة شغال في الجروب ده.' : 'فلتر الشتيمة مقفول في الجروب ده.'),
@@ -514,6 +538,12 @@ const SAMPLES = {
   'chat.fileSavedDoc': { rel: 'sandbox/a.pdf', bytes: 1200 },
   'chat.fileTooBig': { name: 'a.zip', mb: 20 },
   'chat.fileDownloadFailed': { kind: 'الصورة', reason: 'timeout' },
+  'chat.imageBlocked': { level: 'porn' },
+  'chat.imageSuggestive': {},
+  'chat.imageSkippedMinor': {},
+  'chat.imageCheckFailed': { reason: 'timeout' },
+  'services.groupImage': { from: 'محمد', number: '201000000002', level: 'porn', action: 'kick', scores: { porn: 0.93, sexy: 0.03, hentai: 0.03 }, at: 1766260000000 },
+  'services.groupImageWarning': { name: 'محمد' },
   'chat.greetingWhileBusy': { objective: 'بحث' },
   'chat.askPrefix': { question: 'أي حساب؟' },
   'chat.secretRemoved': { kinds: ['telegram-token'] },

@@ -55,6 +55,7 @@ async function callRealModel(messages) {
     if (DOWN.has(model)) continue;
     for (let attempt = 0; attempt <= RETRY_WAIT_MS.length; attempt++) {
       if (attempt) await new Promise((r) => setTimeout(r, RETRY_WAIT_MS[attempt - 1]));
+      const started = Date.now();
       let res;
       try {
         res = await fetch(`${RECORD_ENDPOINT.baseUrl}/chat/completions`, {
@@ -65,9 +66,11 @@ async function callRealModel(messages) {
         });
       } catch (err) {
         lastError = new Error(`record: ${model}: ${err && err.message}`);
+        process.stderr.write(`  محاولة ${model} #${attempt + 1}: شبكة/مهلة (${Date.now() - started}ms) ${err && err.message}\n`);
         continue;
       }
       const text = await res.text();
+      process.stderr.write(`  محاولة ${model} #${attempt + 1}: HTTP ${res.status} (${Date.now() - started}ms)\n`);
       let json = null;
       try { json = JSON.parse(text); } catch (_) { json = null; }
       if (!res.ok) {
@@ -76,6 +79,7 @@ async function callRealModel(messages) {
         if (!RETRY_STATUS.has(res.status)) throw lastError;
         continue;
       }
+      process.stderr.write(`  ← رد ${String((json && json.model) || model)} على ${model}\n`);
       const choice = ((json && json.choices) || [])[0] || {};
       return {
         content: String((choice.message || {}).content || ''),
@@ -147,7 +151,11 @@ async function main() {
   try {
     h = await boot({
       modelScript: [wrapModel(c.model)],
-      env: c.env || {},
+      // قرار الرد في البوت بيستنى ٨ ثواني (REPLY_DECISION_TIMEOUT_MS). في
+      // التسجيل النداء بيمشي على سلسلة موديلات ومحاولات، فـ٨ ثواني بتخلص
+      // قبل ما الرد يوصل: القرار بيتحول للأرضية، والحالة تطلع «٠ قرار» من
+      // غير ما حد يعرف السبب. التسجيل مش مسار البوت الحقيقي، فمهلته أطول.
+      env: { ...(c.env || {}), ...(RECORD ? { REPLY_DECISION_TIMEOUT_MS: String(process.env.BENCH_RECORD_TIMEOUT_MS || 180000) } : {}) },
       files,
       caseId: c.id,
       recordDecision: RECORD ? recordDecision : null

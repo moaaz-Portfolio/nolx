@@ -25,7 +25,9 @@ jobs:
   record-decisions:
     if: github.event_name == 'workflow_dispatch' && inputs.record
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # ١٢ حالة × سلسلة ٤ موديلات × ٣ محاولات. السقف القديم (٢٠ دقيقة) قفل
+    # الجوب بعد ٧ حالات قبل ما اللوج يقول حاجة.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

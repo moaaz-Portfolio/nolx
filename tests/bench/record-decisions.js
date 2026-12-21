@@ -39,7 +39,11 @@ function runCase(c) {
     let out = '';
     let err = '';
     child.stdout.on('data', (d) => { out += d.toString(); });
-    child.stderr.on('data', (d) => { err += d.toString(); });
+    child.stderr.on('data', (d) => {
+      err += d.toString();
+      // محاولات السلسلة بتطلع في اللوج وقتها، مش بعد ما الجوب يقفل.
+      process.stderr.write(String(d));
+    });
     child.on('close', (code) => {
       const line = out.split('\n').filter((l) => l.trim().startsWith('{')).pop();
       if (!line) return reject(new Error(`${c.id}: مفيش نتيجة (code ${code}) ${err.split('\n').slice(-2).join(' ')}`));
@@ -96,7 +100,9 @@ async function main() {
     const rows = (res.recorded || []).map((r) => ({ key: r.key, request_sha: r.request_sha, content: r.content, model: r.model || process.env.MODEL_NAME }));
     if (rows.length) cases[c.id] = rows;
     else empty.push(c.id);
-    process.stderr.write(`${c.id}: ${rows.length} قرار\n`);
+    // «٠ قرار» لوحدها مش سبب: السبب هو why اللي الحالة رجعته.
+    const why = res.why ? ` — ${res.why}` : '';
+    process.stderr.write(`${c.id}: ${rows.length} قرار (${res.ms || '؟'}ms)${why}\n`);
   }
 
   // تسجيل فاضي مش نجاح. الملف اللي طلع من رن ٥٠٦٧٢٨١٤٠٩١ كان ٤٢١ بايت

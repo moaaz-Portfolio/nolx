@@ -20,8 +20,9 @@ const { createAgent } = require('../ai/agent');
 const { createTelegram } = require('../bot/telegram');
 const { createChannels } = require('../bot/channels');
 const { createApprovals } = require('../bot/approvals');
+const { jobApprovals } = require('./approval-window');
 const { createCostTracker } = require('../services/cost_tracker');
-const { isWhatsAppKey } = require('../bot/whatsapp');
+const { jobScope } = require('./scope');
 const registryLib = require('../tools');
 const stats = require('./stats');
 const copy = require('../bot/copy');
@@ -134,12 +135,44 @@ async function main() {
 
   // الرسايل بترجع على القناة اللي الشغل جاي منها، والبوت الأساسي هو اللي
   // بيبعتها (جلسة واتساب عنده هو). العامل بيكتبها في job_messages وخلاص.
-  const originChat = String(job.chat_id);
-  const originChannel = String(job.channel || (isWhatsAppKey(originChat) ? 'whatsapp' : 'telegram'));
-  // الأسئلة والموافقات بتروح على تليجرام، لأن العامل مالوش جلسة واتساب.
-  const chatId = isWhatsAppKey(originChat) ? String(config.telegram.ownerId || '') : originChat;
+  const scope = jobScope({ job, config });
+  const originChat = scope.chatId;
+  const originChannel = scope.channel;
+  // التنفيذ في شات الشغل نفسه — مفيش تحويل على تليجرام. الشات هو اللي بيحدد
+  // مين يشوف الشغل: صفوف المهمة، والمتصفح، والأسئلة، كلها تحت مفتاحه.
+  const chatId = originChat;
   const tg = config.telegram.token ? createTelegram(config, logger) : null;
   const channels = createChannels({ logger, telegram: tg, whatsapp: null });
+
+  // واجهة الشات اللي العامل بيبعت عليها: تليجرام مباشرة لو هي القناة الأصلية،
+  // وغير كده (واتساب) الرسالة بتدخل صندوق الشغل والمضيف بيبعتها على قناتها.
+  // أي محاولة تبعت على شات غير شات الشغل بترفض.
+  function crossChatError(target) {
+    const err = new Error(`الشغل ده بتاع شات ${originChat}، ومينفعش يبعت على ${target}.`);
+    err.code = 'CROSS_CHAT_ACCESS';
+    return err;
+  }
+  const jobTg = {
+    supportsButtons: (target) => scope.canSendDirect && String(target) === originChat,
+    sendMessage: async (target, text, extra = {}) => {
+      if (String(target) !== originChat) throw crossChatError(target);
+      if (scope.canSendDirect) return channels.sendMessage(originChat, text, extra);
+      jobs.enqueueMessage({ jobId: job.id, chatId: originChat, channel: originChannel, text: String(text || '') });
+      return { message_id: null, queued: true };
+    },
+    sendPhoto: async (target, filePath, caption = '') => {
+      if (String(target) !== originChat) throw crossChatError(target);
+      if (scope.canSendDirect) return channels.sendPhoto(originChat, filePath, caption);
+      jobs.enqueueMessage({ jobId: job.id, chatId: originChat, channel: originChannel, text: String(caption || ''), mediaPath: filePath });
+      return { message_id: null, queued: true };
+    },
+    sendDocument: async (target, filePath, caption = '') => {
+      if (String(target) !== originChat) throw crossChatError(target);
+      if (scope.canSendDirect) return channels.sendDocument(originChat, filePath, caption);
+      jobs.enqueueMessage({ jobId: job.id, chatId: originChat, channel: originChannel, text: String(caption || ''), mediaPath: filePath });
+      return { message_id: null, queued: true };
+    }
+  };
 
   const tasks = createTasks(db);
   const facts = createFacts(db);
@@ -149,7 +182,9 @@ async function main() {
   const resume = createResume({ db });
   const asks = createAsks({ db });
   const cost = createCostTracker({ db, config, logger });
-  const approvals = createApprovals({ db, config, tg: channels, human: null, logger, pollDb: true });
+  const approvals = createApprovals({ db, config, tg: jobTg, human: null, logger, pollDb: true });
+  // مهلة الموافقة في شغل الخلفية ١٠ دقايق بدل ملة الشات (شوف approval-window.js).
+  const approvalsWithJobWindow = jobApprovals(approvals);
 
   const loaded = registryLib.load(config.tools.dir, logger);
   // بنقيس وقت المتصفح لوحده: هو اللي بياكل الوقت والرام في الشغل ده.
@@ -169,7 +204,7 @@ async function main() {
     const q = String(question || '').slice(0, 1000);
     if (!q) return { ok: false, reason: 'empty' };
     try {
-      await channels.sendMessage(String(askChatId || chatId), `❓ شغل #${job.id} مستني ردك:\n${q}\n\nابعت ردك هنا وأنا هكمّل من نفس الخطوة.`);
+      await jobTg.sendMessage(String(askChatId || chatId), `❓ شغل #${job.id} مستني ردك:\n${q}\n\nابعت ردك هنا وأنا هكمّل من نفس الخطوة.`);
     } catch (err) {
       logger.warn(`worker: مقدرتش أبعت سؤال الشغل #${job.id} — ${err.message}`);
       return { ok: false, reason: 'send_failed' };
@@ -195,8 +230,8 @@ async function main() {
     return { ok: false, reason: 'timeout' };
   };
   const agent = createAgent({
-    config, logger, db, tasks, facts, recovery, provider, registry, approvals,
-    tg: channels, cost, loops, resume, asks, jobs,
+    config, logger, db, tasks, facts, recovery, provider, registry, approvals: approvalsWithJobWindow,
+    tg: jobTg, cost, loops, resume, asks, jobs,
     ask: askOwner
   });
 

@@ -38,6 +38,15 @@ function createJobs({ db, config, logger }) {
     return db.all(`SELECT * FROM jobs WHERE status IN (${ACTIVE.map(() => '?').join(',')}) ORDER BY id ASC`, ACTIVE);
   }
 
+  // الشغل الشغال في شات واحد بس. الحالة بتتقرا من جوه شات، ومينفعش شات يشوف
+  // شغل شات تاني — ولا حتى الهدف بتاعه.
+  function activeFor(chatId) {
+    return db.all(
+      `SELECT * FROM jobs WHERE status IN (${ACTIVE.map(() => '?').join(',')}) AND chat_id = ? ORDER BY id ASC`,
+      [...ACTIVE, String(chatId)]
+    );
+  }
+
   function runningCount() {
     const row = db.get("SELECT COUNT(*) AS c FROM jobs WHERE status = 'running'");
     return Number(row && row.c) || 0;
@@ -64,11 +73,13 @@ function createJobs({ db, config, logger }) {
   }
 
   // ---- رسايل الشغل: بتتكتب هنا وبتتبعت من العملية الأساسية على قناتها
-  function enqueueMessage({ jobId, chatId, channel, text }) {
+  // mediaPath: ملف (صورة/مستند) بيتفتح في الشات ده مع النص. الشغل اللي مش
+  // قادر يبعت بنفسه (واتساب) بيسيبه هنا، والمضيف هو اللي بيبعته على القناة.
+  function enqueueMessage({ jobId, chatId, channel, text, mediaPath = null }) {
     const r = db.run(
-      `INSERT INTO job_messages (job_id, chat_id, channel, text, status, created_at)
-       VALUES (?,?,?,?,'pending',?)`,
-      [jobId == null ? null : Number(jobId), String(chatId), String(channel || 'telegram'), String(text || ''), now()]
+      `INSERT INTO job_messages (job_id, chat_id, channel, text, media_path, status, created_at)
+       VALUES (?,?,?,?,?,'pending',?)`,
+      [jobId == null ? null : Number(jobId), String(chatId), String(channel || 'telegram'), String(text || ''), mediaPath ? String(mediaPath) : null, now()]
     );
     return r.lastInsertRowid;
   }
@@ -358,7 +369,7 @@ function createJobs({ db, config, logger }) {
 
   return {
     looksLikeJobQuestion,
-    get, planOf, active, activeCount, runningCount, queuedCount, create, claim, owns, heartbeat, completeStep,
+    get, planOf, active, activeFor, activeCount, runningCount, queuedCount, create, claim, owns, heartbeat, completeStep,
     pidAlive,
     finish, fail, cancel, waitForUser, resume, answer, onOwnerMessage, recover, queued, recent,
     claimRefusal,

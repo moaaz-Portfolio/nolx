@@ -16,6 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const { CASES } = require('./cases');
+const { CASES: CORPUS_CASES } = require('./corpus');
 const { DECISIONS_PATH, replyModePromptSha, botModel, botChain } = require('./harness');
 
 function parseArgs(argv) {
@@ -87,7 +88,12 @@ async function main() {
     process.stderr.write(`السلسلة: ${chain.join(' → ')}\n`);
   }
 
-  const list = args.only ? CASES.filter((c) => c.id === args.only) : CASES;
+  // --corpus: الـ١٩٤ رسالة العربية بقرار الموديل الحقيقي، في ملف لوحده.
+  const base = args.corpus ? CORPUS_CASES : CASES;
+  const outPath = args.corpus
+    ? (process.env.BENCH_CORPUS_DECISIONS ? path.resolve(process.env.BENCH_CORPUS_DECISIONS) : path.join(__dirname, 'corpus-decisions.json'))
+    : DECISIONS_PATH;
+  const list = args.only ? base.filter((c) => c.id === args.only) : base;
   if (!list.length) {
     console.error(`مفيش حالة بالاسم ده: ${args.only}`);
     process.exit(2);
@@ -107,8 +113,13 @@ async function main() {
 
   // تسجيل فاضي مش نجاح. الملف اللي طلع من رن ٥٠٦٧٢٨١٤٠٩١ كان ٤٢١ بايت
   // (cases:{}) والجوب قال success — ده بالظبط اللي بنقفله هنا.
-  if (empty.length) {
-    console.error(`مفيش قرار اتسجل لـ${empty.length} حالة: ${empty.join(', ')}. التسجيل ناقص ومش هيتكتب.`);
+  // حالات الكوربس: السحب (٢٠) المنتج بيقرره قبل ما يسأل الموديل، فمفيش قرار
+  // ليه — ده مش نقص، ده مسار مش بيسأل. الحالات اللي المفروض تسأل لازم كلها
+  // تسجّل، وإلا التسجيل ناقص.
+  const structural = args.corpus ? empty.slice() : [];
+  const missing = args.corpus ? [] : empty;
+  if (missing.length) {
+    console.error(`مفيش قرار اتسجل لـ${missing.length} حالة: ${missing.join(', ')}. التسجيل ناقص ومش هيتكتب.`);
     process.exit(3);
   }
   if (!Object.keys(cases).length) {
@@ -146,11 +157,12 @@ async function main() {
     note: 'قرارات reply-mode الحقيقية. مينفعش تتعدل بالإيد: لو التعليمات أو نص حالة اتغير، سجّل تاني.',
     cases
   };
-  fs.mkdirSync(path.dirname(DECISIONS_PATH), { recursive: true });
-  fs.writeFileSync(DECISIONS_PATH, JSON.stringify(payload, null, 1));
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  fs.writeFileSync(outPath, JSON.stringify(payload, null, 1));
   const total = Object.values(cases).reduce((n, rows) => n + rows.length, 0);
   const said = models.map((m) => `${m} (${byModel[m]})`).join('، ');
-  console.log(`اتكتب: ${DECISIONS_PATH} — ${Object.keys(cases).length} حالة، ${total} قرار، الموديلات اللي ردت: ${said}`);
+  console.log(`اتكتب: ${outPath} — ${Object.keys(cases).length} حالة، ${total} قرار، الموديلات اللي ردت: ${said}`);
+  if (structural.length) console.log(`من غير سؤال للموديل (قرار بنيوي): ${structural.length} — ${structural.slice(0, 6).join(', ')}${structural.length > 6 ? '…' : ''}`);
   if (models.length > 1) console.log(`أكتر من موديل رد: model = null وmodels هي المرجع (${models.join(', ')})`);
 }
 

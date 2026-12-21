@@ -163,7 +163,8 @@ async function main() {
       files,
       caseId: c.id,
       recordDecision: RECORD ? recordDecision : null,
-      caseDecision: c.decision || null
+      // التسجيل لازم ياخد قرار الموديل، مش قرار الكوربس.
+      caseDecision: RECORD ? null : (c.decision || null)
     });
     out = await c.run(h);
   } catch (err) {

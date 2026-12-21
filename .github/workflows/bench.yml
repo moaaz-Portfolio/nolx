@@ -16,6 +16,10 @@ on:
         description: 'لو الأساسي رجّع 503، كمّل على سلسلة MODEL_FALLBACKS من bot.yml (كل قرار بيتسجل بموديله)'
         type: boolean
         default: false
+      corpus:
+        description: 'سجّل قرارات الكوربس العربي (١٩٤ رسالة) بدل الـ١٢ حالة — رقم فهم الموديل'
+        type: boolean
+        default: false
   pull_request:
     paths:
       - 'tests/bench/**'
@@ -56,14 +60,14 @@ jobs:
           # مفتاح صريح: افتراضيًا التسجيل على موديل البوت الأساسي بس، ولو وقع
           # بيفشل بصوت عالي. chain=true هو اللي بيمشّيه على السلسلة.
           BENCH_MODEL_CHAIN: ${{ inputs.chain && '1' || '0' }}
-        run: node tests/bench/record-decisions.js
+        run: node tests/bench/record-decisions.js ${{ inputs.corpus && '--corpus' || '' }}
       - name: show what is unscored
-        run: node tests/bench/run.js || true
+        run: node tests/bench/run.js ${{ inputs.corpus && '--corpus --router' || '' }} || true
       - name: upload the recording
         uses: actions/upload-artifact@v4
         with:
-          name: bench-decisions
-          path: tests/bench/decisions.json
+          name: ${{ inputs.corpus && 'corpus-decisions' || 'bench-decisions' }}
+          path: ${{ inputs.corpus && 'tests/bench/corpus-decisions.json' || 'tests/bench/decisions.json' }}
           if-no-files-found: error
       # التسجيل بيتحط في الريبو بمراجعة بشرية، مش commit تلقائي: القرارات
       # اللي المقياس بيقيس عليها لازم تبقى مرئية في الفرق.

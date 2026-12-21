@@ -104,7 +104,15 @@ async function test(name, fn, opts = {}) {
   }
   const started = Date.now();
   try {
-    await fn();
+    // اختبار بيقرر وهو شغال إنه مش قابل للقياس (زي واحد محتاج شبكة) بيرجع
+    // { skip: true, reason } — وبيتسجل SKIP مش PASS. الاختبار اللي ماعرفش
+    // يقيس حاجة مابيدّيش رقم أخضر.
+    const outcome = await fn();
+    if (outcome && outcome.skip) {
+      results.push({ name, status: 'SKIP', note: outcome.reason });
+      console.log(`SKIP  ${name} — ${outcome.reason}`);
+      return;
+    }
     results.push({ name, status: 'PASS', ms: Date.now() - started });
     console.log(`PASS  ${name} (${Date.now() - started}ms)`);
   } catch (err) {
@@ -8842,6 +8850,54 @@ module.exports = {
     assert.strictEqual(ids.size, CASES.length, 'فيه id مكرر في حالات الكوربس');
   });
 
+  await test('٢٨٥. الراوتر على الكوربس: قرار الموديل المسجّل مقابل التسمية، والغلط بيتحسب', async () => {
+    const { CASES } = require('./bench/corpus');
+    const dir = tmpdir('bench-router-');
+    const file = path.join(dir, 'corpus-decisions.json');
+    const intentFor = (c) => (c.expected.action === 'retract' ? 'withdraw' : (c.expected.route === 'task' ? 'request' : 'chat'));
+    const write = (mutate) => {
+      const cases = {};
+      for (const c of CASES) cases[c.id] = [{ key: `${c.id}#0`, request_sha: 'x', model: 'gemini-3.1-flash-lite', content: JSON.stringify({ intent: intentFor(c), answer: 'text' }) }];
+      if (mutate) mutate(cases);
+      fs.writeFileSync(file, JSON.stringify({ model: 'gemini-3.1-flash-lite', models: ['gemini-3.1-flash-lite'], prompt_sha: 'x', recorded_at: 'x', cases }));
+    };
+    const runRouter = () => new Promise((resolve) => {
+      const child = spawn(process.execPath, [path.join(ROOT, 'tests', 'bench', 'run.js'), '--corpus', '--router'], {
+        env: { ...process.env, BENCH_CORPUS_DECISIONS: file },
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', (d) => { out += d.toString(); });
+      child.stderr.on('data', (d) => { err += d.toString(); });
+      child.on('close', (code) => resolve({ code, out, err }));
+    });
+    try {
+      // كل التسميات صح → ١٠٠.
+      write();
+      const all = await runRouter();
+      assert.strictEqual(all.code, 0, 'الراوتر خرج بفشل والتسجيل كامل: ' + all.err.slice(0, 200));
+      assert.ok(/الرقم: 100 \/ 100/.test(all.out), 'الرقم مش ١٠٠ وكل القرارات صح: ' + (all.out.split('\n').filter((l) => l.includes('الرقم:')).pop() || ''));
+
+      // قرار واحد غلط → الحالة بتتحسب غلط والرقم بينزل.
+      write((cases) => { cases[CASES[0].id][0].content = JSON.stringify({ intent: 'chat', answer: 'text' }); });
+      const one = await runRouter();
+      const line = (one.out.split('\n').filter((l) => l.includes('الرقم:')).pop() || '');
+      assert.ok(!/الرقم: 100 \/ 100/.test(line), 'قرار غلط ما اتحسبش غلط: ' + line);
+      assert.ok(/١٩٣\/١٩٤|193\/194/.test(line), 'العدد الصح مش ١٩٣/١٩٤: ' + line);
+      assert.ok(/✗ ar-0/.test(one.out), 'الحالة الغلط مش مذكورة بالاسم');
+
+      // حالة من غير قرار: بتتستثنى من الحساب، مش بتتحسب غلط.
+      write((cases) => { delete cases[CASES[1].id]; });
+      const missing = await runRouter();
+      const line2 = (missing.out.split('\n').filter((l) => l.includes('الرقم:')).pop() || '');
+      assert.ok(/١٩٣\/١٩٣|193\/193/.test(line2), 'الحالة من غير قرار ما اتستثنتش: ' + line2);
+      assert.ok(/قرار بنيوي|من غير سؤال للموديل/.test(missing.out), 'مفيش سطر بيقول إن فيه حالة من غير سؤال');
+    } finally {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+    }
+  });
+
   // ---------------------------------------- عزل الشاتات (٢٤٤-٢٤٩)
   // الحادثة: صاحب الحساب كان فاتح موقع في محادثة واتساب، وسأل في تليجرام،
   // فالبوت رد بالصفحة اللي في واتساب. الاختبارات دي بتفشل من غير الإصلاح:
@@ -9848,11 +9904,11 @@ module.exports = {
     try {
       out = await tool.handler({ url: 'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf', save: true }, ctx);
     } catch (err) {
-      return { skip: 'الشبكة مش متاحة: ' + err.message };
+      return { skip: true, reason: 'الشبكة مش متاحة: ' + err.message };
     }
     if (typeof out === 'string') {
       // فشل شبكة أو حجب من الموقع مش فشل للكود — بنتخطى وبنقول السبب.
-      return { skip: 'التنزيل الحقيقي مارجعش ملف: ' + out.slice(0, 120) };
+      return { skip: true, reason: 'التنزيل الحقيقي مارجعش ملف: ' + out.slice(0, 120) };
     }
     const bytes = fs.readFileSync(out.documents[0]);
     assert.strictEqual(bytes.length, 13264, 'الحجم الحقيقي ' + bytes.length);

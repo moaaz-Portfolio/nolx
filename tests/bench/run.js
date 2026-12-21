@@ -15,6 +15,67 @@ const { spawn } = require('child_process');
 const { CASES, CATEGORIES } = require('./cases');
 const { CASES: CORPUS_CASES } = require('./corpus');
 
+const CORPUS_DECISIONS_PATH = process.env.BENCH_CORPUS_DECISIONS
+  ? path.resolve(process.env.BENCH_CORPUS_DECISIONS)
+  : path.join(__dirname, 'corpus-decisions.json');
+
+// القرار المتوقع من تسمية الكوربس، بالاسم اللي قرار الرد بيستخدمه.
+function expectedIntent(c) {
+  if (c.expected.action === 'retract') return 'withdraw';
+  return c.expected.route === 'task' ? 'request' : 'chat';
+}
+
+// الراوتر مع الموديل في المسار: قرار الموديل الحقيقي (المسجّل) مقابل تسمية
+// الكوربس. ده مش نفس رقم --corpus: هناك القرار بيدخل من التسمية والمنتج
+// بيتقاس؛ هنا الموديل هو اللي بيقرر، والرقم بيقيس النية.
+function routerReport() {
+  const { instrument } = require('./harness');
+  const tool = instrument();
+  let payload = null;
+  try { payload = JSON.parse(fs.readFileSync(CORPUS_DECISIONS_PATH, 'utf8')); } catch (_) { payload = null; }
+  if (!payload) {
+    console.error(`مفيش تسجيل قرارات للكوربس (${CORPUS_DECISIONS_PATH}). شغّل record-decisions.js --corpus بمفتاح حقيقي الأول.`);
+    process.exit(3);
+  }
+  const by = {};
+  const misses = [];
+  const structural = [];
+  let measured = 0;
+  let hits = 0;
+  for (const c of CORPUS_CASES) {
+    const rows = (payload.cases && payload.cases[c.id]) || [];
+    const want = expectedIntent(c);
+    by[want] = by[want] || { hit: 0, total: 0 };
+    if (!rows.length) { structural.push(c.id); continue; }
+    measured++;
+    by[want].total++;
+    let got = null;
+    try { got = JSON.parse(String(rows[0].content)).intent || null; } catch (_) { got = null; }
+    if (got === want) { hits++; by[want].hit++; }
+    else misses.push({ id: c.id, text: c.text, want, got, why: rows[0].content.slice(0, 120) });
+  }
+  const score = measured ? Math.round((hits / measured) * 100) : 0;
+  console.log(`\nمقياس nolx — الراوتر على الكوربس العربي — الـcommit ${commit()}`);
+  console.log(`الأداة: قرارات موديل حقيقي مسجّلة (${(payload.models || [payload.model]).filter(Boolean).join(', ')}) — مش تسميات. تعليمات reply-mode ${payload.prompt_sha || '؟'}، تسجيل ${payload.recorded_at || '؟'}`);
+  console.log('الرقم ده: النية اللي الموديل اختارها مقابل تسمية الكوربس. مش "البوت فاهم كل حاجة" — التسمية نفسها مبنية على رسايله.');
+  console.log('');
+  console.log('المتوقع'.padEnd(12) + 'النتيجة'.padEnd(14) + 'الحالات');
+  console.log('-'.repeat(44));
+  for (const [k, v] of Object.entries(by)) {
+    if (!v.total) continue;
+    console.log(String(k).padEnd(12) + `${Math.round((v.hit / v.total) * 100)} / 100`.padEnd(14) + `${v.hit}/${v.total}`);
+  }
+  console.log('-'.repeat(44));
+  console.log(`الرقم: ${score} / 100   (${hits}/${measured} حالة)${structural.length ? ` — و${structural.length} حالة من غير سؤال للموديل (قرار بنيوي)` : ''}`);
+  if (misses.length) {
+    console.log('\nاللي الموديل قراه غلط:');
+    for (const m of misses.slice(0, 25)) console.log(`  ✗ ${m.id} «${m.text}» — متوقع ${m.want}، جه ${m.got || 'مفيش'}`);
+    if (misses.length > 25) console.log(`  … و${misses.length - 25} كمان`);
+  }
+  console.log('');
+  process.exit(measured ? 0 : 3);
+}
+
 // الكوربس بيتقاس كتصنيف واحد: نسبة الحالات اللي عدت من ١٩٤. مش بنقسمه
 // تصنيفات فرعية عشان الرقم ما يبقاش متوسط تصنيفات صغيرة.
 const CORPUS_CATEGORIES = [{ id: 'corpus', title: 'الكوربس العربي (١٩٤ رسالة)' }];
@@ -134,6 +195,7 @@ function table(results, scored, cats = CATEGORIES) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  if (args.corpus && args.router) routerReport();
   const all = args.corpus ? CORPUS_CASES : CASES;
   const cats = args.corpus ? CORPUS_CATEGORIES : CATEGORIES;
   let list = args.only ? all.filter((c) => c.id === args.only) : all;

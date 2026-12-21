@@ -4164,8 +4164,11 @@ module.exports = {
     const store = openStore(dbFile);
     let maxRunning = 0;
     try {
+      // كل شغل من شات مختلف: قاعدة ١ بتخلي الشات الواحد يمشي مهمة ورا مهمة،
+      // والسقف هنا سقف شغل الخلفية على مستوى الحساب — فالشغل لازم يتطلب من
+      // أربع شاتات عشان السقف هو اللي يمسك، مش طابور الشات.
       for (const tag of ['a', 'b', 'c', 'd']) {
-        tg.pushMessage(`اعمل شغل ${tag} في الخلفية من خطوتين`);
+        tg.pushMessage(`اعمل شغل ${tag} في الخلفية من خطوتين`, { chatId: 'g' + tag, fromId: '111', chatType: 'group', chatTitle: 'شغل ' + tag });
         await sleep(150);
       }
       const until = Date.now() + 25000;

@@ -3307,7 +3307,8 @@ module.exports = {
     const t96 = h.store.db.get('SELECT objective FROM tasks ORDER BY id DESC LIMIT 1');
     assert.ok(stateReply.includes(String(t96.objective).slice(0, 15)) || /خطوة|دقيقة|شغال على/.test(stateReply),
       'رد سؤال الحالة مش من الحالة: ' + stateReply);
-    assert.ok(!/هبدأه لما أخلص اللي شغال عليه|ضفتها للشغل اللي شغال عليه/.test(stateReply), 'رد استلام بدل إجابة: ' + stateReply);
+    // بنيوي مش على صياغة: الرد مش بيحتوي نص الطلب نفسه ولا هدف المهمة.
+    assert.ok(!stateReply.includes('وصلني «'), 'رد استلام بدل إجابة: ' + stateReply);
 
     const before2 = h.texts.length;
     const req = await h.inbound('وهاتلي كمان ملخص');
@@ -3453,7 +3454,7 @@ module.exports = {
       const notes = control.takeNotes(task.id);
       assert.ok(notes.length >= 1 && String(notes[notes.length - 1]).includes(msg.slice(0, 8)), `${label}: التعليمة ماحصلتش للمهمة: ` + JSON.stringify(notes));
       const said = h.texts.slice(before).map((t) => String(t.text || '')).join(' | ');
-      assert.ok(!/هبدأه لما أخلص اللي شغال عليه/.test(said), `${label}: إقرار طابور بدل إضافة للشغل: ` + said);
+      assert.ok(!said.includes('وصلني «'), `${label}: إقرار طابور بدل إضافة للشغل: ` + said);
       assert.ok(/شغال على|خطوة|دقيقة/.test(said), `${label}: الرد مش من حالة الشغل: ` + said);
       const row = h.store.db.get('SELECT status FROM tasks WHERE id = ?', [task.id]);
       assert.strictEqual(row.status, 'running', `${label}: المهمة اتوقفت`);
@@ -3963,6 +3964,50 @@ module.exports = {
     }
     assert.strictEqual(hosts.checkDestination('http://example.com/').ok, true, 'رابط عام اترفض');
     assert.strictEqual(hosts.isPrivateHost('::ffff:127.0.0.1'), true, 'isPrivateHost مش بيفك اللف');
+  });
+
+  await test('٣٢٣. «لأ خلاص» وفيه أكتر من حاجة شغالة: مفيش إلغاء، وبيسأل عن أنهي واحدة بالاسم مش بالرقم', async () => {
+    const h = steerHarness({
+      provider: { modelName: 'fake', chat: async () => ({ message: { content: '{"intent":"cancel","answer":"text","pending":"","why":"cancel"}' } }) }
+    });
+    const now = new Date().toISOString();
+    // مهمة شغالة + مهمة واقفة مستنية موافقة: التانية مش من حقه يلغيها بالكلام ده
+    h.store.db.run("INSERT INTO tasks (chat_id, user_id, conversation_id, objective, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+      ['111', 1, 1, 'ابني موقع الورشة', 'running', now, now]);
+    h.store.db.run("INSERT INTO tasks (chat_id, user_id, conversation_id, objective, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+      ['111', 1, 1, 'بعت الإيميل لمديري', 'blocked', now, now]);
+    const before = h.store.db.all("SELECT id, status FROM tasks ORDER BY id");
+    const out = await h.inbound('لأ خلاص مش عايزه');
+    assert.strictEqual(out.handled, 'cancel_which', 'الإلغاء نفذ من غير ما يسمّي: ' + JSON.stringify(out));
+    const after = h.store.db.all("SELECT id, status FROM tasks ORDER BY id");
+    assert.deepStrictEqual(after.map((r) => r.status), before.map((r) => r.status), 'حاجة اتلغت: ' + JSON.stringify(after));
+    const said = h.texts.map((t) => String(t.text || '')).join(' | ');
+    assert.ok(said.includes('ابني موقع الورشة') && said.includes('بعت الإيميل'), 'السؤال مش بيسمّي الشغل: ' + said);
+    assert.ok(!/#\d+/.test(said), 'السؤال فيه رقم مهمة داخلي: ' + said);
+    h.store.db.close();
+  });
+
+  await test('٣٢٤. سؤال وهو شغال بيتجاوب، مش بيتحول تعليمة على الشغل', async () => {
+    // القاعدة اللي بتمسك التعليمة من إنها تضيع ممنوع كمان تبلع سؤال.
+    const h = steerHarness({
+      provider: { modelName: 'fake', chat: async ({ messages }) => {
+        const line = String(((messages || []).find((m) => m.role === 'user') || {}).content || '');
+        if (/ليه اخترت/.test(line)) return { message: { content: '{"intent":"chat","answer":"text","pending":"","why":"question"}' } };
+        return { message: { content: '{"intent":"request","answer":"text","pending":"","why":"work"}' } };
+      } }
+    });
+    const control = require('../src/services/control');
+    const first = h.inbound('ابني الموقع');
+    await fakes.waitUntil(() => h.runs.length === 1, 8000);
+    const task = h.store.db.get('SELECT * FROM tasks ORDER BY id DESC LIMIT 1');
+    const out = await h.inbound('ليه اخترت التصميم ده؟');
+    assert.strictEqual(out.handled, 'chat', 'السؤال اتحول تعليمة: ' + JSON.stringify(out));
+    assert.strictEqual(control.takeNotes(task.id).length, 0, 'السؤال اتحط ملاحظة على الشغل');
+    const said = h.texts.map((t) => String(t.text || '')).join(' | ');
+    assert.ok(said.trim().length > 0, 'السؤال عدّى من غير رد');
+    h.release();
+    await first;
+    h.store.db.close();
   });
 
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {

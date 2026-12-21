@@ -358,7 +358,7 @@ async function main() {
           groupSettings.set(groupJid, 'last_image_kick', JSON.stringify({ number: senderNumber, name: senderName || '', level, ts }), { by: 'image-filter' });
         } catch (err) { logger.warn('تسجيل الطرد فشل —', err && err.message); }
       },
-      onInbound: (event) => handlerRef.handleInbound(event),
+      onInbound: (event) => { try { idle.touch(); } catch (_) {} return handlerRef.handleInbound(event); },
       onQr: (qr, meta) => deliverQr(qr, meta),
       onPairingCode: (code, meta) => deliverPairingCode(code, meta),
       onQrBlocked: (info) => deliverQrBlocked(info),
@@ -661,27 +661,17 @@ async function main() {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 
-  // خروج عند السكون: البوت بيتشغّل يدوي وقت التطوير، فمش معقول يفضل ماسك
-  // runner وهو مش مستخدم. المدة ثابتة هنا ومكان واحد لتغييرها — مش input
-  // على زرار التشغيل. مابنقفلش وفيه مهمة شغالة أو شغل مستني.
-  const IDLE_EXIT_MINUTES = 5;
-  let lastInboundAt = Date.now();
-  const idleTimer = setInterval(() => {
-    if (!running) return;
-    if (Date.now() - lastInboundAt < IDLE_EXIT_MINUTES * 60000) return;
-    try {
-      const busy = Number((db.get("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('running','waiting','paused','blocked','interrupted')") || {}).n || 0)
-        + Number((db.get("SELECT COUNT(*) AS n FROM jobs WHERE status IN ('queued','running','waiting_on_user','blocked')") || {}).n || 0);
-      if (busy) return;
-      // تذكير مستحق جوه النافذة: مابنقفلش قبله. التذكيرات بتتنفذ جوه العملية،
-      // فقفل قبلها معناه إنها تتبلع في السكوت.
-      const due = Number((db.get("SELECT COUNT(*) AS n FROM scheduled_tasks WHERE status = 'pending' AND run_at <= ?", [new Date(Date.now() + IDLE_EXIT_MINUTES * 60000).toISOString()]) || {}).n || 0);
-      if (due) return;
-    } catch (_) { return; }
-    logger.info(`خرجت للسكون: مفيش رسالة بقالي ${IDLE_EXIT_MINUTES} دقيقة — بحفظ الحالة وبقفل`);
-    shutdown().catch(() => process.exit(0));
-  }, 60000);
-  if (idleTimer.unref) idleTimer.unref();
+  // خروج عند السكون: العدّاد بيتحرك من مسار الوصول المشترك تحت (onInbound)،
+  // فمفيش قناة بتفضل «ساكتة» وهي شغالة. المنطق كله في src/bot/idle.js عشان
+  // يتّست من غير ما نشغّل البوت.
+  const IDLE_EXIT_MINUTES = Number(process.env.IDLE_EXIT_MINUTES || 5);
+  const idle = require('./src/bot/idle').startIdleExit({
+    db,
+    logger,
+    shutdown,
+    minutes: IDLE_EXIT_MINUTES,
+    tickMs: Number(process.env.IDLE_EXIT_TICK_MS || 60000)
+  });
 
   if (!tg) {
     // من غير حلقة تليجرام مفيش حاجة ماسكة العملية. السوكت بيمسكها، بس
@@ -726,7 +716,7 @@ async function main() {
       continue;
     }
     for (const update of updates) {
-      lastInboundAt = Date.now();
+      idle.touch();
       offset = update.update_id + 1;
       conversations.setSession('tg_offset', offset);
       if (update.callback_query) {

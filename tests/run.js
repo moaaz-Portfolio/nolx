@@ -11745,6 +11745,109 @@ process.exit(1);
   for (const r of results) {
     if (r.status !== 'PASS') console.log(`${r.status}: ${r.name} — ${r.note || ''}`);
   }
+  await test('٣٣٧. الخروج للسكون: بيقفل بعد السكون، وبيمنعه شغل شغال أو تذكير مستحق، وأي رسالة بتصفّر العدّاد', async () => {
+    const { startIdleExit } = require('../src/bot/idle');
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const makeDb = ({ tasks = 0, jobs = 0, due = 0 } = {}) => ({
+      get(sql) {
+        if (/FROM tasks/.test(sql)) return { n: tasks };
+        if (/FROM jobs/.test(sql)) return { n: jobs };
+        if (/scheduled_tasks/.test(sql)) return { n: due };
+        return { n: 0 };
+      }
+    });
+    const flush = () => new Promise((r) => setImmediate(r));
+    let t = 0;
+    const now = () => t;
+    const run = async (opts, advanceMs) => {
+      let exits = 0;
+      const idle = startIdleExit({ db: opts.db, logger: quiet, shutdown: () => { exits++; }, minutes: 5, tickMs: 1000000, now });
+      t += advanceMs;
+      idle.check();
+      await flush();
+      idle.stop();
+      return { exits, idle };
+    };
+
+    // ١) سكون ٥ دقايق → خروج واحد، ومش أكتر من مرة
+    let exits = 0;
+    const a = startIdleExit({ db: makeDb(), logger: quiet, shutdown: () => { exits++; }, minutes: 5, tickMs: 1000000, now });
+    t = 5 * 60000 + 1;
+    a.check(); await flush();
+    assert.strictEqual(exits, 1, 'السكون ماقفلش البوت');
+    a.check(); await flush();
+    assert.strictEqual(exits, 1, 'قفل أكتر من مرة على نفس السكون');
+    a.stop();
+
+    // ٢) مهمة شغالة بتمنع الخروج
+    t = 0;
+    const busyTask = await run({ db: makeDb({ tasks: 1 }) }, 6 * 60000);
+    assert.strictEqual(busyTask.exits, 0, 'قفل وفيه مهمة شغالة');
+    // وشغل في الخلفية كمان
+    t = 0;
+    const busyJob = await run({ db: makeDb({ jobs: 1 }) }, 6 * 60000);
+    assert.strictEqual(busyJob.exits, 0, 'قفل وفيه شغل في الخلفية');
+    // ٣) تذكير مستحق جوه النافذة بيمنع الخروج
+    t = 0;
+    const due = await run({ db: makeDb({ due: 1 }) }, 6 * 60000);
+    assert.strictEqual(due.exits, 0, 'قفل قبل تذكير مستحق');
+    // ٤) رسالة داخلة بتصفّر العدّاد
+    t = 0;
+    let exits2 = 0;
+    const b = startIdleExit({ db: makeDb(), logger: quiet, shutdown: () => { exits2++; }, minutes: 5, tickMs: 1000000, now });
+    t = 4 * 60000;
+    b.touch();          // رسالة جت
+    t = 8 * 60000;      // ٤ دقايق بعدها
+    b.check(); await flush();
+    assert.strictEqual(exits2, 0, 'الرسالة ماصفّرتش العدّاد');
+    t = 9 * 60000 + 1000; // ٥ دقايق وشوية بعد الرسالة
+    b.check(); await flush();
+    assert.strictEqual(exits2, 1, 'بعد ٥ دقايق من الرسالة ماقفلش');
+    b.stop();
+  });
+
+  await test('٣٣٦. الفحص البصري: موديل تاني بيبص على الصورة، ولو مش متاح بيقول كده', async () => {
+    const vision = require('../src/ai/vision');
+    const dir = tmpdir('vision-');
+    const png = path.join(dir, 'shot.png');
+    fs.writeFileSync(png, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.alloc(3000, 7)]));
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const model = await fakes.startFakeModel([{ role: 'assistant', content: 'الشكل سليم. العنوان كبير شوية.' }]);
+    const cfg = (visionBits) => ({
+      model: { baseUrl: model.baseUrl, apiKey: 'k', name: 'main-model', temperature: 0.1, timeoutMs: 8000 },
+      vision: visionBits
+    });
+    try {
+      // الفحص بيشتغل بموديل نظر منفصل، والنص بيرجع
+      const out = await vision.review({ file: png, brief: 'صفحة سوق', config: cfg({ model: 'vision-test', baseUrl: model.baseUrl, apiKey: 'k' }), logger: quiet });
+      assert.strictEqual(out.ok, true, 'الفحص مارجعش نص: ' + JSON.stringify(out));
+      assert.ok(String(out.text).includes('الشكل سليم'), 'نص الفحص مش راجع: ' + out.text);
+      assert.strictEqual(out.model, 'vision-test', 'الفحص مشي على موديل تاني: ' + out.model);
+
+      // مفيش موديل نظر → بيقول كده، مش بيسكت ومش بيدّعي إنه بص
+      const none = await vision.review({ file: png, brief: 'x', config: cfg({}), logger: quiet });
+      assert.strictEqual(none.ok, false, 'من غير موديل نظر الفحص قال إنه نجح');
+      assert.ok(String(none.reason).includes('موديل نظر'), 'السبب مش واضح: ' + none.reason);
+
+      // صورة فاضية → بيقول فاضية، مش «تمام»
+      const blank = path.join(dir, 'blank.png');
+      fs.writeFileSync(blank, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      const b = await vision.review({ file: blank, brief: 'x', config: cfg({ model: 'vision-test', baseUrl: model.baseUrl, apiKey: 'k' }), logger: quiet });
+      assert.strictEqual(b.ok, false, 'الصورة الفاضية عدّت كأنها اتفحصت');
+      assert.ok(String(b.reason).includes('فاضية'), 'الصورة الفاضية مش مسمّاة: ' + b.reason);
+
+      // مزوّد واقع → فشل واضح، مش نجاح صامت
+      const deadCfg = cfg({ model: 'vision-test', baseUrl: 'http://127.0.0.1:1', apiKey: 'k' });
+      deadCfg.model.timeoutMs = 1200;
+      const dead = await vision.review({ file: png, brief: 'x', config: deadCfg, logger: quiet });
+      assert.strictEqual(dead.ok, false, 'المزوّد الواقع عدّى');
+      assert.ok(/فشل|مش متاح/.test(String(dead.reason)), 'سبب الفشل مش مفهوم: ' + dead.reason);
+    } finally {
+      await model.close();
+    }
+  });
+
+
   // في الـCI: SKIP مش أخضر. اختبار ماقاسش حاجة ماينفعش يعدّي البوابة.
   // الوضع الصارم: كل SKIP فشل، إلا skip المتصفح في جوب مالوش متصفح — ده
   // بيغطيه جوب الـbrowser-tests. أي skip تاني معناه اختبار ماقاسش حاجة.

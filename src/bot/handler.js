@@ -155,9 +155,17 @@ function createHandler({
   // إيه اللي بيحصل دلوقتي فعلاً: شغال، واقف مستني موافقة، واقف مش شغال، أو مفيش حاجة.
   function busyState(chatId, task) {
     const pending = db.get(
-      `SELECT id FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [String(chatId)]
+      `SELECT id, expires_at FROM approvals WHERE chat_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`, [String(chatId)]
     );
-    if (pending) return 'approval';
+    if (pending) {
+      // صف منتهي وقته ولسه 'pending' = مفيش حد مستني، ومفيش حاجة هتحسمه.
+      // قبل كده الشات كان بيفضل يقول «واقف مستني موافقتك» للأبد على صف ميت.
+      if (pending.expires_at && Date.parse(pending.expires_at) < Date.now()) {
+        try { db.run("UPDATE approvals SET status = 'expired', decided_at = ? WHERE id = ? AND status = 'pending'", [new Date().toISOString(), pending.id]); } catch (_) {}
+      } else {
+        return 'approval';
+      }
+    }
     if (task && task.status === 'running') return 'running';
     if (task) return 'paused';
     return 'idle';

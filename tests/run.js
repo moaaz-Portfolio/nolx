@@ -4068,6 +4068,20 @@ module.exports = {
     store.db.close();
   });
 
+  await test('٣٢٧. موافقة انتهى وقتها ولسه معلّقة: الشات مبيقولش «واقف مستني موافقتك» للأبد', async () => {
+    const h = steerHarness();
+    const old = new Date(Date.now() - 60000).toISOString();
+    h.store.db.run("INSERT INTO approvals (task_id, chat_id, tool_name, args_json, risk, status, reason, requested_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?)",
+      [1, '111', 'run_python', '{}', 2, 'pending', 'test', old, old]);
+    const out = await h.inbound('وصلت لفين؟');
+    const said = h.texts.map((t) => String(t.text || '')).join(' | ');
+    assert.ok(!/مستني موافقتك/.test(said), 'الشات لسه بيقول مستني موافقة ميتة: ' + said);
+    const row = h.store.db.get("SELECT status FROM approvals WHERE chat_id = '111'");
+    assert.strictEqual(String(row.status), 'expired', 'الصف الميت فضل pending: ' + JSON.stringify(row));
+    assert.ok(out && out.handled, 'الرسالة ماخدتش مسار: ' + JSON.stringify(out));
+    h.store.db.close();
+  });
+
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';

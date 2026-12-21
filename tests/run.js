@@ -3890,6 +3890,22 @@ module.exports = {
     assert.strictEqual(settle.allowResend, false, 'نهاية المهمة لازم تمنع إعادة الإرسال: ' + JSON.stringify(settle));
   });
 
+  await test('٣٢١. بايثون مفتوح للمالك ومقفول للعضو، والقدرة بتتقرا من نفس الإعداد', async () => {
+    const py = require('../src/tools/python');
+    assert.strictEqual(py.available({ config: { python: { enabled: true } } }), true, 'المفتوح اتقرا مقفول');
+    assert.strictEqual(py.available({ config: { python: { enabled: false } } }), false, 'المقفول اتقرا مفتوح');
+    assert.ok(String(py.unavailable()).includes('مقفول'), 'نص الرفض مش بيقول مقفول: ' + py.unavailable());
+    // العضو في الجروب: الأداة أصلاً مش بتوصله (خطر ٢، ومش معلنة للعضو)
+    const audience = require('../src/security/audience');
+    assert.strictEqual(audience.allows(audience.ROLES.GUEST, py), false, 'run_python وصل لعضو جروب');
+    assert.strictEqual(audience.allows(audience.ROLES.OWNER, py), true, 'run_python مش متاح للمالك');
+    // وملف التشغيل بيفتحه للمالك
+    const fs = require('fs');
+    const wf = fs.readFileSync('.github/workflows/bot.yml', 'utf8');
+    assert.ok(/PYTHON_ENABLED:\s*'1'/.test(wf), 'بايثون مش مفتوح في تشغيل البوت');
+    assert.ok(!/SHELL_ENABLED:\s*'1'/.test(wf), 'الشل اتفتح من غير قرار');
+  });
+
   await test('٩٧. بحث من غير ولا مصدر: مبيتسلمش كبحث، وبيقوال حقيقة إنه مش قادر يتحقق', async () => {
     const tg = await fakes.startFakeTelegram();
     const invented = 'أحدث اتجاهات الأمن السيبراني: 43% زيادة في الهجمات سنة 2026 حسب دراسة من معهد Gartner.';

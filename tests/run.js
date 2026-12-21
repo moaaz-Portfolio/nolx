@@ -7907,7 +7907,9 @@ module.exports = {
       { text: 'ج', kind: 'message_sent', call: 1, field: null },
       { text: 'د', kind: 'رسالة', call: 1, field: null },
       { text: 'ه', kind: 'sent', call: 1, field: 'text' },
-      { text: 'و', kind: 'sent', call: 2, field: 'message_id' }
+      { text: 'و', kind: 'sent', call: 2, field: 'message_id' },
+      { text: 'ز', kind: 'Sent', call: 2, field: 'message_id' },
+      { text: 'ح', kind: ' SENT ', call: 2, field: 'message_id' }
     ]);
     const byText = Object.fromEntries(out.claims.map((c) => [c.text, c]));
     assert.strictEqual(byText['أ'].proven, false, '"Sent" بحرف كبير عدّى');
@@ -7918,6 +7920,10 @@ module.exports = {
     assert.strictEqual(byText['ه'].proven, false, 'حقل text في استدعاء قراءة عدّى كدليل إرسال');
     assert.strictEqual(byText['ه'].reason, 'tool_cannot', 'أداة مش قادرة على الفعل ليه حكم غلط: ' + byText['ه'].reason);
     assert.strictEqual(byText['و'].proven, true, 'ادعاء إرسال حقيقي بحقل message_id ما اتحققش');
+    // النوع بيتقري زي ما هو مكتوب: نفس الادعاء الحقيقي بحروف كبيرة أو بمسافات
+    // لازم يفضل مثبت، وإلا يكون قراءة النوع بالحرف بترجّع تصنيف غلط.
+    assert.strictEqual(byText['ز'].proven, true, '"Sent" مع إرسال حقيقي ما اتحققش — قراءة النوع بقت بالحرف');
+    assert.strictEqual(byText['ح'].proven, true, '" SENT " مع إرسال حقيقي ما اتحققش — المسافات مش بتتشال');
   });
 
 

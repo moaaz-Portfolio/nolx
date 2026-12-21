@@ -8231,6 +8231,25 @@ module.exports = {
     h.store.db.close();
 
   });
+  // ------------------------------ 243) عضو جروب مش صاحب الحساب
+  await test('٢٤٣. عضو جروب: البرومبت مبيقولهوش إن اللي بيسأل هو صاحب الحساب', async () => {
+    // سطر الجروبات بيقول «اللي بيسألك عضو في جروب مش صاحب الحساب»، وكتلة
+    // الهوية كانت بتفتح بـ«المساعد الشخصي بتاع اللي قدامك في الشات» — يعني
+    // الاثنين بيقولوا عكس بعض، والموديل بياخد أول سطر على إنه الحقيقة.
+    const { buildSystemPrompt } = require('../src/ai/prompts');
+    const group = { type: 'group', channel: 'telegram', title: 'جروب الشغل' };
+    const guest = buildSystemPrompt({ config: {}, facts: [], tools: [], role: 'guest', chat: group });
+    assert.ok(!/بتاع اللي قدامك/.test(guest), 'برومبت العضو بيقول إن اللي قدامه هو صاحب الحساب');
+    assert.ok(/المساعد الشخصي بتاع صاحب الحساب/.test(guest), 'برومبت العضو مش بيقول إنه مساعد صاحب الحساب');
+    assert.ok(/مش صاحب الحساب/.test(guest), 'برومبت العضو مش بيقول مين اللي بيسأل');
+    assert.ok(guest.includes('NOLX'), 'برومبت العضو مش فيه الهوية');
+
+    // وصاحب الحساب زي ما هو: بيقول إنه مساعد اللي قدامه.
+    const owner = buildSystemPrompt({ config: {}, facts: [], tools: [], chat: { type: 'private', channel: 'telegram' } });
+    assert.ok(/بتاع اللي قدامك في الشات/.test(owner), 'برومبت صاحب الحساب اتغير');
+    assert.ok(!/بتاع صاحب الحساب/.test(owner), 'برومبت صاحب الحساب بقى بيتكلم عنه بصيغة الغائب');
+  });
+
 
   // ------------------------------------------------------------ التقرير
   const pass = results.filter((r) => r.status === 'PASS').length;

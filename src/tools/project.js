@@ -264,7 +264,8 @@ module.exports = [
         path: { type: 'string', maxLength: 200, description: 'مسار الصفحة جوه المشروع (افتراضي index.html)' },
         width: { type: 'integer', minimum: 320, maximum: 1920, description: 'عرض الشاشة بالبكسل (٣٧٥ موبايل، ٧٦٨ تابلت، ١٤٤٠ ديسك)' },
         height: { type: 'integer', minimum: 400, maximum: 4000, description: 'ارتفاع الشاشة بالبكسل (افتراضي ٩٠٠)' },
-        full_page: { type: 'boolean', description: 'الصفحة كلها في لقطة واحدة بدل الشاشة الأولى' }
+        full_page: { type: 'boolean', description: 'الصفحة كلها في لقطة واحدة بدل الشاشة الأولى' },
+        brief: { type: 'string', maxLength: 400, description: 'الصفحة المفروض تعمل إيه (اختياري) — الفحص البصري بيحكم على المطلوب' }
       },
       required: ['project']
     },
@@ -296,6 +297,23 @@ module.exports = [
       out.photos = [file];
       if (img) out.images = [img];
       else out.text += '\n(الصورة اتحفظت بس مش هتوصل لك كصورة — قول لصاحبه يفتحها.)';
+      // عين تانية بتبص على الصورة: الموديل الأساسي مش لازم يكون بيشوف.
+      // لو الفحص مش متاح، بنقول إن الصفحة اتصورت وماتراجعتش — مش بنسكت
+      // ونسيب حد يفهم إنها اتفحصت.
+      let look = { ok: false, reason: 'الفحص البصري مش متاح.' };
+      try {
+        look = await require('../ai/vision').review({
+          file,
+          brief: args.brief || (ctx.task && ctx.task.objective) || '',
+          config: ctx.config,
+          logger: ctx.logger
+        });
+      } catch (err) {
+        look = { ok: false, reason: 'الفحص البصري وقع: ' + (err.message || err) };
+      }
+      out.text += look.ok
+        ? `\n\nفحص بصري (${look.model}):\n${look.text}`
+        : `\n\nفحص بصري: مفيش — ${look.reason}`;
       return out;
     }
   },

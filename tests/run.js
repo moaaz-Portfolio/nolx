@@ -11745,6 +11745,8 @@ process.exit(1);
   for (const r of results) {
     if (r.status !== 'PASS') console.log(`${r.status}: ${r.name} — ${r.note || ''}`);
   }
+
+
   await test('٣٣٧. الخروج للسكون: بيقفل بعد السكون، وبيمنعه شغل شغال أو تذكير مستحق، وأي رسالة بتصفّر العدّاد', async () => {
     const { startIdleExit } = require('../src/bot/idle');
     const quiet = { info() {}, warn() {}, error() {}, debug() {} };
@@ -11846,7 +11848,6 @@ process.exit(1);
       await model.close();
     }
   });
-
 
   // في الـCI: SKIP مش أخضر. اختبار ماقاسش حاجة ماينفعش يعدّي البوابة.
   // الوضع الصارم: كل SKIP فشل، إلا skip المتصفح في جوب مالوش متصفح — ده

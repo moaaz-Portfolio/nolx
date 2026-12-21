@@ -298,7 +298,13 @@ function load() {
       // صورة الصفحة للموديل. لو الموديل مش بيقبل صور، الكود بيكمّل نص لوحده.
       enabled: env.VISION_ENABLED !== '0',
       maxWidth: num(env.VISION_MAX_WIDTH, 1100),
-      quality: num(env.VISION_QUALITY, 60)
+      quality: num(env.VISION_QUALITY, 60),
+      // موديل النظر: بيبص على لقطة الصفحة ويرجّع كلام. منفصل عن الموديل
+      // الأساسي، عشان الأساسي مش لازم يكون بيشوف. الترتيب: الموديل المضبوط،
+      // وبعده أي مزوّد بيقبل صور من قايمة الاحتياطي.
+      model: env.VISION_MODEL || 'gemini-helium',
+      baseUrl: env.VISION_BASE_URL || '',
+      apiKey: env.VISION_API_KEY || ''
     },
     security: {
       // فاضي = كل النطاقات مسموحة. أول ما تحدد نطاقات، البوت يرفض أي رابط برّاها.

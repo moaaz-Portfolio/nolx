@@ -5,6 +5,142 @@ const arabic = require('../ai/arabic');
 const DEEPSEEK_SEARCH_PATH = '/v1/tools/search';
 const DDG_URL = 'https://api.duckduckgo.com/';
 
+
+/**
+ * بحث ويب مؤسس على Google Search عبر Gemini Interactions API.
+ * Gemini ينشئ استعلاماته ويبحث ويجمع الإجابة مع إحالات المصادر في طلب واحد.
+ * نستخدم نفس مفتاح Gemini الموجود، من غير مفتاح بحث إضافي.
+ */
+async function searchGeminiGrounded({ query, extraQueries = [], ctx }) {
+  const model = String(ctx.config.model && ctx.config.model.name || '').trim();
+  const apiKey = String(ctx.config.model && ctx.config.model.apiKey || '').trim();
+  const baseUrl = String(ctx.config.model && ctx.config.model.baseUrl || '');
+  if (!model || !apiKey || !/generativelanguage\\.googleapis\\.com/i.test(baseUrl)) {
+    throw new Error('Google grounding مش متاح: إعداد Gemini أو المفتاح ناقص');
+  }
+
+  const base = new URL(baseUrl);
+  const endpoint = `${base.protocol}//${base.host}/v1beta/interactions`;
+  const subQuestions = (extraQueries || []).map((q) => String(q || '').trim()).filter(Boolean).slice(0, 3);
+  const prompt = [
+    'أنت باحث ويب دقيق. استخدم أداة Google Search للبحث الفعلي قبل الإجابة.',
+    'أجب بلغة المستخدم وبأسلوب واضح ومباشر.',
+    'اعتمد على المصادر التي وجدتها فقط، ولا تخترع معلومة أو رابطًا أو تاريخًا.',
+    'للمعلومات الحديثة: ميّز بين تاريخ نشر المصدر وتاريخ وقوع الحدث، وفضّل المصادر الرسمية والأصلية والمصادر الحديثة.',
+    'قارن المصادر المستقلة عند وجود معلومة مهمة أو متضاربة، واذكر بوضوح أي اختلاف أو عدم يقين.',
+    'قدّم إجابة مفيدة ومركزة، مع إحالات المصادر التي تسند الادعاءات.',
+    `طلب المستخدم: ${String(query || '').trim()}`,
+    subQuestions.length ? `نقاط إضافية للتحقق:\\n${subQuestions.map((q, i) => `${i + 1}. ${q}`).join('\\n')}` : ''
+  ].filter(Boolean).join('\\n\\n');
+
+  const controller = new AbortController();
+  const timeoutMs = Math.max(15000, Math.min(60000, Number(ctx.config.model.timeoutMs) || 60000));
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const started = Date.now();
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
+      },
+      body: JSON.stringify({
+        model,
+        input: prompt,
+        tools: [{ type: 'google_search' }]
+      }),
+      signal: controller.signal
+    });
+
+    const raw = await res.text();
+    let json = null;
+    try { json = raw ? JSON.parse(raw) : null; } catch (_) {}
+    if (!res.ok) {
+      const detail = json && json.error && json.error.message || raw.slice(0, 500);
+      throw new Error(`Google Search grounding HTTP ${res.status}: ${detail}`);
+    }
+
+    const steps = Array.isArray(json && json.steps) ? json.steps : [];
+    const sources = [];
+    const sourceIndex = new Map();
+    const queries = [];
+    const outputParts = [];
+
+    for (const step of steps) {
+      if (step && step.type === 'google_search_call') {
+        const found = step.arguments && step.arguments.queries;
+        if (Array.isArray(found)) {
+          for (const q of found) if (typeof q === 'string' && q.trim() && !queries.includes(q.trim())) queries.push(q.trim());
+        }
+      }
+      if (!step || step.type !== 'model_output' || !Array.isArray(step.content)) continue;
+
+      for (const block of step.content) {
+        if (!block || block.type !== 'text' || typeof block.text !== 'string') continue;
+        let text = block.text.trim();
+        if (!text) continue;
+
+        const annotations = Array.isArray(block.annotations) ? block.annotations : [];
+        const marks = new Map();
+        for (const annotation of annotations) {
+          if (!annotation || annotation.type !== 'url_citation') continue;
+          const rawUrl = annotation.url || annotation.uri;
+          let url = '';
+          try {
+            const parsed = new URL(String(rawUrl || ''));
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') url = parsed.toString();
+          } catch (_) {}
+          if (!url) continue;
+
+          let number = sourceIndex.get(url);
+          if (!number) {
+            number = sources.length + 1;
+            sourceIndex.set(url, number);
+            sources.push({ title: String(annotation.title || new URL(url).hostname).slice(0, 120), url });
+          }
+
+          const end = Number(annotation.endIndex !== undefined ? annotation.endIndex : annotation.end_index);
+          if (Number.isInteger(end) && end >= 0 && end <= text.length) {
+            if (!marks.has(end)) marks.set(end, new Set());
+            marks.get(end).add(number);
+          }
+        }
+
+        // مواضع الإحالات من واجهة Gemini هي مواضع نصية؛ نضيف أرقام المصادر من
+        // النهاية للبداية حتى لا تتغير إحداثيات الإحالات التالية.
+        for (const [position, numbers] of [...marks.entries()].sort((a, b) => b[0] - a[0])) {
+          const marker = ` [${[...numbers].sort((a, b) => a - b).join(',')}]`;
+          text = text.slice(0, position) + marker + text.slice(position);
+        }
+        outputParts.push(text);
+      }
+    }
+
+    if (!outputParts.length && json && typeof json.output_text === 'string') {
+      outputParts.push(json.output_text.trim());
+    }
+    const answer = outputParts.join('\\n\\n').trim();
+    if (!answer) throw new Error('Google Search رجّع ردًا فارغًا');
+
+    const lines = [answer];
+    if (sources.length) {
+      lines.push('', 'المصادر:');
+      sources.slice(0, 12).forEach((source, i) => lines.push(`[${i + 1}] ${source.title} — ${source.url}`));
+    }
+    if (queries.length) {
+      lines.push('', `عمليات البحث: ${queries.slice(0, 5).join(' | ')}`);
+    }
+
+    if (ctx.logger) {
+      ctx.logger.info(`search: Google grounding نجح — ${queries.length} استعلام، ${sources.length} مصدر، ${Date.now() - started}ms`);
+    }
+    return lines.join('\\n');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function searchDeepSeek({ query, count, ctx }) {
   const modelBase = String((ctx.config.model && ctx.config.model.baseUrl) || '');
   const key = ctx.config.search.deepseekKey || (modelBase.includes('deepseek') && ctx.config.model ? ctx.config.model.apiKey : '');
@@ -302,6 +438,18 @@ module.exports = {
   },
   async handler(args, ctx) {
     const count = Math.min(10, Math.max(1, args.count || ctx.config.search.count || 5));
+
+    // في إعداد Gemini التلقائي: استخدم البحث الأصلي من Google بدل إعادة
+    // صياغة السؤال ثم تجربة المحركات واحدًا واحدًا ثم تصفية النتائج بنداءات أخرى.
+    const searchProvider = String(ctx.config.search.provider || 'auto').toLowerCase();
+    const isGoogleGemini = /generativelanguage\\.googleapis\\.com/i.test(String(ctx.config.model && ctx.config.model.baseUrl || ''));
+    if (isGoogleGemini && ['auto', 'google', 'gemini'].includes(searchProvider)) {
+      try {
+        return await searchGeminiGrounded({ query: args.query, extraQueries: args.extra_queries || [], ctx });
+      } catch (err) {
+        ctx.logger && ctx.logger.warn('search: Google grounding فشل — هجرّب المسار الاحتياطي —', String(err.message || err).slice(0, 220));
+      }
+    }
     // طلب عربي: بيتحوّل لاستعلامات بلغة المصادر قبل البحث. الأصل بيفضل آخر
     // بديل، فلو التحويل وقع أو رجع فاضي البحث بيكمل زي ما كان.
     const rewritten = await rewriteQueries({ query: args.query, ctx });

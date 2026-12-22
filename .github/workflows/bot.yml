@@ -97,6 +97,7 @@ jobs:
           LOG_CORR_KEY: ${{ secrets.LOG_CORR_KEY }}
           OWNER_TELEGRAM_ID: ${{ secrets.OWNER_TELEGRAM_ID }}
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
           # helium: الـAPI أكد إن المفتاح الحالي بيغطيه (HTTP 200 على نفس
           # الـendpoint)، وhe­lium-lite مش موجود (404). الاحتياطي flash-lite
           # المُقاس، عشان لو helium رفض الطلب البوت يكمّل بدل ما يقف.

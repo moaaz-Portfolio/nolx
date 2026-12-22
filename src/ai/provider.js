@@ -141,9 +141,6 @@ function createProvider(config, logger) {
       body.tool_choice = toolChoice;
     }
     if (config.model.reasoningEffort) body.reasoning_effort = config.model.reasoningEffort;
-    // مفتاح وضع التفكير لكل طلب: {thinking:{type:'disabled'|'enabled'}}.
-    // undefined = سيب المزوّد على افتراضيه، ومش بنبعت الحقل خالص.
-    if (thinking !== undefined) body.thinking = { type: thinking ? 'enabled' : 'disabled' };
     Object.assign(body, config.model.extraBody || {});
 
     const attemptCall = async (payload) => request('/chat/completions', payload);

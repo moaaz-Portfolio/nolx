@@ -276,7 +276,10 @@ function load() {
       provider: env.SEARCH_PROVIDER || 'auto',
       count: num(env.SEARCH_COUNT, 5),
       deepseekBaseUrl: env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com',
-      deepseekKey: env.DEEPSEEK_API_KEY || ''
+      deepseekKey: env.DEEPSEEK_API_KEY || '',
+      tavilyKey: env.TAVILY_API_KEY || '',
+      // Google Search grounding يحتاج مشروع Gemini مدفوعًا؛ لا يتفعل افتراضيًا.
+      googleGrounding: env.GEMINI_SEARCH_GROUNDING === '1'
     },
     credentials: {
       username: env.LOGIN_USERNAME || '',

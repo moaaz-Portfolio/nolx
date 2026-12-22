@@ -48,7 +48,7 @@ async function searchGeminiGrounded({ query, extraQueries = [], ctx }) {
       body: JSON.stringify({
         model,
         input: prompt,
-        tools: [{ type: 'google_search' }]
+        tools: [{ type: 'google_search' }, { type: 'url_context' }]
       }),
       signal: controller.signal
     });
@@ -410,6 +410,7 @@ function fallbackRelevance({ results, query, usedQueries }) {
 }
 
 module.exports = {
+  searchGeminiGrounded,
   modelRelevance,
   rewriteQueries,
   QUERY_REWRITE_MARKER,

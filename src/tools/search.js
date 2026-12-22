@@ -15,7 +15,7 @@ async function searchGeminiGrounded({ query, extraQueries = [], ctx }) {
   const model = String(ctx.config.model && ctx.config.model.name || '').trim();
   const apiKey = String(ctx.config.model && ctx.config.model.apiKey || '').trim();
   const baseUrl = String(ctx.config.model && ctx.config.model.baseUrl || '');
-  if (!model || !apiKey || !/generativelanguage\\.googleapis\\.com/i.test(baseUrl)) {
+  if (!model || !apiKey || !/generativelanguage\.googleapis\.com/i.test(baseUrl)) {
     throw new Error('Google grounding مش متاح: إعداد Gemini أو المفتاح ناقص');
   }
 
@@ -30,8 +30,8 @@ async function searchGeminiGrounded({ query, extraQueries = [], ctx }) {
     'قارن المصادر المستقلة عند وجود معلومة مهمة أو متضاربة، واذكر بوضوح أي اختلاف أو عدم يقين.',
     'قدّم إجابة مفيدة ومركزة، مع إحالات المصادر التي تسند الادعاءات.',
     `طلب المستخدم: ${String(query || '').trim()}`,
-    subQuestions.length ? `نقاط إضافية للتحقق:\\n${subQuestions.map((q, i) => `${i + 1}. ${q}`).join('\\n')}` : ''
-  ].filter(Boolean).join('\\n\\n');
+    subQuestions.length ? `نقاط إضافية للتحقق:\n${subQuestions.map((q, i) => `${i + 1}. ${q}`).join('\n')}` : ''
+  ].filter(Boolean).join('\n\n');
 
   const controller = new AbortController();
   const timeoutMs = Math.max(15000, Math.min(60000, Number(ctx.config.model.timeoutMs) || 60000));
@@ -78,8 +78,8 @@ async function searchGeminiGrounded({ query, extraQueries = [], ctx }) {
 
       for (const block of step.content) {
         if (!block || block.type !== 'text' || typeof block.text !== 'string') continue;
-        let text = block.text.trim();
-        if (!text) continue;
+        let text = block.text;
+        if (!text.trim()) continue;
 
         const annotations = Array.isArray(block.annotations) ? block.annotations : [];
         const marks = new Map();
@@ -113,14 +113,14 @@ async function searchGeminiGrounded({ query, extraQueries = [], ctx }) {
           const marker = ` [${[...numbers].sort((a, b) => a - b).join(',')}]`;
           text = text.slice(0, position) + marker + text.slice(position);
         }
-        outputParts.push(text);
+        outputParts.push(text.trim());
       }
     }
 
     if (!outputParts.length && json && typeof json.output_text === 'string') {
       outputParts.push(json.output_text.trim());
     }
-    const answer = outputParts.join('\\n\\n').trim();
+    const answer = outputParts.join('\n\n').trim();
     if (!answer) throw new Error('Google Search رجّع ردًا فارغًا');
 
     const lines = [answer];
@@ -135,7 +135,7 @@ async function searchGeminiGrounded({ query, extraQueries = [], ctx }) {
     if (ctx.logger) {
       ctx.logger.info(`search: Google grounding نجح — ${queries.length} استعلام، ${sources.length} مصدر، ${Date.now() - started}ms`);
     }
-    return lines.join('\\n');
+    return lines.join('\n');
   } finally {
     clearTimeout(timer);
   }

@@ -7,6 +7,123 @@ const DDG_URL = 'https://api.duckduckgo.com/';
 
 
 /**
+ * Tavily search: بيرجع روابط ومقاطع محتوى وتواريخ نشر جاهزة للوكيل.
+ * الاستعلامات الإضافية تُنفذ بالتوازي حتى لا يطول البحث تسلسليًا.
+ */
+async function searchTavily({ query, extraQueries = [], count, searchDepth = 'basic', topic = null, timeRange = null, ctx }) {
+  const key = String(ctx.config.search && ctx.config.search.tavilyKey || '').trim();
+  if (!key) throw new Error('مفتاح TAVILY_API_KEY مش متضبط');
+
+  const queries = [query, ...(extraQueries || [])]
+    .map((q) => String(q || '').trim())
+    .filter(Boolean)
+    .filter((q, i, all) => all.indexOf(q) === i)
+    .slice(0, 4);
+  if (!queries.length) throw new Error('استعلام البحث فاضي');
+
+  const depth = ['fast', 'basic', 'advanced'].includes(searchDepth) ? searchDepth : 'basic';
+  const newsHint = /\b(news|latest|breaking|today|current|recent|update)\b|أخبار|اخبار|خبر|أحدث|احدث|آخر|اخر|اليوم|النهارده|دلوقتي|حالي|مستجدات/i;
+  const financeHint = /stock|share price|exchange rate|currency|market|financial|أسهم|سهم|بورصة|سعر الصرف|عملة|دولار|اقتصاد/i;
+  const selectedTopic = ['general', 'news', 'finance'].includes(topic)
+    ? topic
+    : (financeHint.test(query) ? 'finance' : (newsHint.test(query) ? 'news' : 'general'));
+  const selectedRange = ['day', 'week', 'month', 'year'].includes(timeRange)
+    ? timeRange
+    : (/today|breaking|النهارده|اليوم/i.test(query) ? 'day'
+      : (/latest|this week|recent|أحدث|آخر|اخر|مستجدات/i.test(query) ? 'week' : undefined));
+
+  const started = Date.now();
+  const failures = [];
+  const batches = await Promise.all(queries.map(async (q) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+    try {
+      const body = {
+        query: q,
+        search_depth: depth,
+        topic: selectedTopic,
+        max_results: Math.max(3, Math.min(10, Number(count) || 5)),
+        include_answer: false,
+        include_raw_content: false,
+        include_images: false,
+        include_published_date: true,
+        include_usage: true
+      };
+      if (selectedRange) body.time_range = selectedRange;
+      const res = await fetch('https://api.tavily.com/search', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + key
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal
+      });
+      const raw = await res.text();
+      let json = null;
+      try { json = raw ? JSON.parse(raw) : null; } catch (_) {}
+      if (!res.ok) {
+        const detail = (json && (json.detail || json.message)) || raw.slice(0, 350);
+        throw new Error('Tavily HTTP ' + res.status + ': ' + detail);
+      }
+      return {
+        query: q,
+        results: Array.isArray(json && json.results) ? json.results : [],
+        credits: Number(json && json.usage && json.usage.credits) || null
+      };
+    } catch (err) {
+      failures.push(q + ': ' + String(err.message || err).slice(0, 160));
+      return { query: q, results: [], credits: null };
+    } finally {
+      clearTimeout(timer);
+    }
+  }));
+
+  const seen = new Set();
+  const merged = [];
+  let credits = 0;
+  for (const batch of batches) {
+    if (batch.credits !== null) credits += batch.credits;
+    for (const item of batch.results) {
+      const url = String(item && item.url || '').trim();
+      if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+      seen.add(url);
+      let site = null;
+      try { site = new URL(url).hostname; } catch (_) {}
+      merged.push({
+        title: String(item.title || url).trim(),
+        url,
+        snippet: String(item.content || item.snippet || '').replace(/\s+/g, ' ').trim().slice(0, 900),
+        date: item.published_date || null,
+        site,
+        score: Number(item.score) || 0
+      });
+    }
+  }
+
+  if (!merged.length) {
+    throw new Error(failures.length ? failures.join(' | ') : 'Tavily لم يرجع نتائج');
+  }
+  merged.sort((a, b) => b.score - a.score);
+  const used = batches.filter((b) => b.results.length).map((b) => b.query);
+  const resultCount = Math.min(12, Math.max(Number(count) || 5, (Number(count) || 5) * used.length));
+  const resultText = format(merged.slice(0, resultCount), used.join(' + '));
+  const prefix = failures.length
+    ? 'تعذر تنفيذ بعض الاستعلامات (' + failures.length + ')، لكن البحث الأساسي نجح.\n\n'
+    : '';
+
+  if (ctx.logger) {
+    ctx.logger.info(
+      'search: Tavily نجح — ' + used.length + '/' + queries.length +
+      ' استعلام، ' + merged.length + ' نتيجة، ' + (credits || 'credits غير متاحة') +
+      ' credits، ' + (Date.now() - started) + 'ms'
+    );
+  }
+  return prefix + resultText;
+}
+
+
+/**
  * بحث ويب مؤسس على Google Search عبر Gemini Interactions API.
  * Gemini ينشئ استعلاماته ويبحث ويجمع الإجابة مع إحالات المصادر في طلب واحد.
  * نستخدم نفس مفتاح Gemini الموجود، من غير مفتاح بحث إضافي.
@@ -410,6 +527,7 @@ function fallbackRelevance({ results, query, usedQueries }) {
 }
 
 module.exports = {
+  searchTavily,
   searchGeminiGrounded,
   modelRelevance,
   rewriteQueries,
@@ -433,7 +551,10 @@ module.exports = {
     properties: {
       query: { type: 'string', description: 'استعلام البحث', minLength: 2, maxLength: 400 },
       extra_queries: { type: 'array', description: 'استعلامات إضافية (اختياري)', items: { type: 'string', maxLength: 400 }, maxItems: 3 },
-      count: { type: 'integer', description: 'عدد النتائج لكل استعلام (1-10)', minimum: 1, maximum: 10 }
+      count: { type: 'integer', description: 'عدد النتائج لكل استعلام (1-10)', minimum: 1, maximum: 10 },
+      search_depth: { type: 'string', enum: ['fast', 'basic', 'advanced'], description: 'سرعة أو عمق البحث؛ basic افتراضي وadvanced للبحث المتشعب' },
+      topic: { type: 'string', enum: ['general', 'news', 'finance'], description: 'نوع المصدر المطلوب' },
+      time_range: { type: 'string', enum: ['day', 'week', 'month', 'year'], description: 'تصفية النتائج حسب تاريخ النشر عند الحاجة' }
     },
     required: ['query']
   },
@@ -443,8 +564,26 @@ module.exports = {
     // في إعداد Gemini التلقائي: استخدم البحث الأصلي من Google بدل إعادة
     // صياغة السؤال ثم تجربة المحركات واحدًا واحدًا ثم تصفية النتائج بنداءات أخرى.
     const searchProvider = String(ctx.config.search.provider || 'auto').toLowerCase();
+    const tavilyKey = String(ctx.config.search.tavilyKey || '').trim();
+    if (tavilyKey && ['auto', 'tavily'].includes(searchProvider)) {
+      try {
+        return await searchTavily({
+          query: args.query,
+          extraQueries: args.extra_queries || [],
+          count,
+          searchDepth: args.search_depth || 'basic',
+          topic: args.topic || null,
+          timeRange: args.time_range || null,
+          ctx
+        });
+      } catch (err) {
+        ctx.logger && ctx.logger.warn('search: Tavily فشل — هجرّب المسار الاحتياطي —', String(err.message || err).slice(0, 220));
+      }
+    }
+
+    // Google Grounding اختياري فقط؛ Gemini 3 على الخطة المجانية لا يدعمه.
     const isGoogleGemini = /generativelanguage\.googleapis\.com/i.test(String(ctx.config.model && ctx.config.model.baseUrl || ''));
-    if (isGoogleGemini && ['auto', 'google', 'gemini'].includes(searchProvider)) {
+    if (ctx.config.search.googleGrounding === true && isGoogleGemini && ['auto', 'google', 'gemini'].includes(searchProvider)) {
       try {
         return await searchGeminiGrounded({ query: args.query, extraQueries: args.extra_queries || [], ctx });
       } catch (err) {

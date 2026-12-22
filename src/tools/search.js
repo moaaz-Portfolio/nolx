@@ -442,7 +442,7 @@ module.exports = {
     // في إعداد Gemini التلقائي: استخدم البحث الأصلي من Google بدل إعادة
     // صياغة السؤال ثم تجربة المحركات واحدًا واحدًا ثم تصفية النتائج بنداءات أخرى.
     const searchProvider = String(ctx.config.search.provider || 'auto').toLowerCase();
-    const isGoogleGemini = /generativelanguage\\.googleapis\\.com/i.test(String(ctx.config.model && ctx.config.model.baseUrl || ''));
+    const isGoogleGemini = /generativelanguage\.googleapis\.com/i.test(String(ctx.config.model && ctx.config.model.baseUrl || ''));
     if (isGoogleGemini && ['auto', 'google', 'gemini'].includes(searchProvider)) {
       try {
         return await searchGeminiGrounded({ query: args.query, extraQueries: args.extra_queries || [], ctx });
